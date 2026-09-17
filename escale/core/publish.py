@@ -1,0 +1,201 @@
+"""Export/publish — copy product files into versioned Export subfolders."""
+
+from __future__ import annotations
+
+import re
+import shutil
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from escale.core import entity as _entity
+from escale.core.config import Config
+from escale.core.exceptions import PublishError
+
+# ---------------------------------------------------------------------------
+# Product type tables (copied verbatim from design spec section 5.4)
+# ---------------------------------------------------------------------------
+
+# Asset product types
+ASSET_PRODUCTS = {
+    "usdModeling":          {"ext": ".usd",  "dept": "Modeling",  "dcc": "houdini"},
+    "abcModeling":          {"ext": ".abc",  "dept": "Modeling",  "dcc": "maya"},
+    "usdLookdev":           {"ext": ".usd",  "dept": "Lookdev",  "dcc": "houdini"},
+    "usdStaticFur":         {"ext": ".usd",  "dept": "Fur",      "dcc": "houdini"},
+    "usdStaticFurLookdev":  {"ext": ".usd",  "dept": "Fur",      "dcc": "houdini"},
+    "abcStaticFurGuide":    {"ext": ".abc",  "dept": "Fur",      "dcc": "houdini"},
+    "usdDynamicFur":        {"ext": ".usd",  "dept": "CFX",      "dcc": "houdini"},
+    "maRigging":            {"ext": ".ma",   "dept": "Rigging",  "dcc": "maya"},
+}
+
+# Shot product types
+SHOT_PRODUCTS = {
+    "abcLayout":                 {"ext": ".abc",     "dept": "Layout"},
+    "abcMasterLayout":           {"ext": ".abc",     "dept": "Layout"},
+    "usdLayerMasterLayout":      {"ext": ".usd",     "dept": "Layout"},
+    "fbxCamera":                 {"ext": ".fbx",     "dept": "Layout"},
+    "abcCamera":                 {"ext": ".abc",     "dept": "Layout"},
+    "abcAnimation":              {"ext": ".abc",     "dept": "Animation",      "suffix": "{charaName}"},
+    "usdAnimation":              {"ext": ".usd",     "dept": "Animation",      "suffix": "{charaName}"},
+    "abcMattePainting":          {"ext": ".abc",     "dept": "MattePainting"},
+    "usdLayerMasterEnvironment": {"ext": ".usd",     "dept": "Environment"},
+    "usdLayerMasterLighting":    {"ext": ".usd",     "dept": "Lighting"},
+    "bgeoFX":                    {"ext": ".bgeo.sc", "dept": "FX",             "suffix": "{fxName}"},
+    "usdFX":                     {"ext": ".usd",     "dept": "FX",             "suffix": "{fxName}"},
+    "usdLayerEnvironment":       {"ext": ".usd",     "dept": "Environment"},
+    "usdLayerLighting":          {"ext": ".usd",     "dept": "Lighting"},
+    "usdCFX":                    {"ext": ".usd",     "dept": "CFX",            "suffix": "{type}{chara}"},
+}
+
+_VERSION_DIR_RE = re.compile(r"^v(\d{4})$")
+_META_FILENAME = ".escale.yaml"
+
+
+@dataclass
+class PublishInfo:
+    product_type: str
+    version: int
+    path: Path
+    files: list
+    date: datetime
+    comment: str = ""
+
+
+def products_for(entity) -> dict:
+    """Return the product-type table appropriate for *entity*."""
+    if _entity.is_asset(entity):
+        return ASSET_PRODUCTS
+    return SHOT_PRODUCTS
+
+
+def _product_dir(entity, product_type: str) -> Path:
+    """Return ``<entity>/Export/<product_type>``."""
+    return entity.export_path() / product_type
+
+
+def _next_publish_version(product_dir: Path) -> int:
+    """Scan existing ``v####`` dirs and return the next version number."""
+    if not product_dir.exists():
+        return 1
+    versions = [
+        int(m.group(1))
+        for child in product_dir.iterdir()
+        if child.is_dir() and (m := _VERSION_DIR_RE.match(child.name))
+    ]
+    return (max(versions) + 1) if versions else 1
+
+
+def publish(entity, product_type: str, source_files, comment: str = "") -> PublishInfo:
+    """Publish *source_files* into ``Export/<product_type>/v####/``.
+
+    The publish version auto-increments independently of scene versions.
+    Source files are copied into the new version directory and a metadata
+    sidecar records the comment, date and copied file list.
+
+    Raises :class:`PublishError` if *product_type* is unknown for the entity
+    or if no source files are provided.
+    """
+    products = products_for(entity)
+    if product_type not in products:
+        raise PublishError(
+            f"Unknown product type '{product_type}' for this entity. "
+            f"Valid types: {sorted(products)}"
+        )
+
+    sources = [Path(s) for s in source_files]
+    if not sources:
+        raise PublishError("No source files provided to publish")
+    missing = [s for s in sources if not s.exists()]
+    if missing:
+        raise PublishError(f"Source file(s) not found: {missing}")
+
+    product_dir = _product_dir(entity, product_type)
+    version = _next_publish_version(product_dir)
+    version_dir = product_dir / f"v{version:04d}"
+    version_dir.mkdir(parents=True, exist_ok=True)
+
+    copied: list[Path] = []
+    for src in sources:
+        dest = version_dir / src.name
+        shutil.copy2(src, dest)
+        copied.append(dest)
+
+    date = datetime.now()
+    Config.set_entity_metadata(
+        version_dir,
+        {
+            "product_type": product_type,
+            "version": version,
+            "comment": comment,
+            "date": date.isoformat(),
+            "files": [f.name for f in copied],
+        },
+    )
+
+    return PublishInfo(
+        product_type=product_type,
+        version=version,
+        path=version_dir,
+        files=copied,
+        date=date,
+        comment=comment,
+    )
+
+
+def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]:
+    """Return :class:`PublishInfo` for published versions, sorted by type then version.
+
+    With *product_type* given, only that product's publishes are returned.
+    """
+    export_root = entity.export_path()
+    if not export_root.exists():
+        return []
+
+    if product_type is not None:
+        product_dirs = [export_root / product_type] if (export_root / product_type).is_dir() else []
+    else:
+        product_dirs = [d for d in sorted(export_root.iterdir(), key=lambda p: p.name) if d.is_dir()]
+
+    results: list[PublishInfo] = []
+    for product_dir in product_dirs:
+        ptype = product_dir.name
+        for version_dir in sorted(product_dir.iterdir(), key=lambda p: p.name):
+            if not version_dir.is_dir():
+                continue
+            m = _VERSION_DIR_RE.match(version_dir.name)
+            if not m:
+                continue
+            version = int(m.group(1))
+            meta = Config.get_entity_metadata(version_dir)
+            files = [
+                f for f in sorted(version_dir.iterdir(), key=lambda p: p.name)
+                if f.is_file() and f.name != _META_FILENAME
+            ]
+            date = _resolve_date(meta, version_dir)
+            results.append(
+                PublishInfo(
+                    product_type=ptype,
+                    version=version,
+                    path=version_dir,
+                    files=files,
+                    date=date,
+                    comment=meta.get("comment", "") if isinstance(meta, dict) else "",
+                )
+            )
+
+    results.sort(key=lambda p: (p.product_type, p.version))
+    return results
+
+
+def _resolve_date(meta: dict, version_dir: Path) -> datetime:
+    """Prefer the sidecar ISO date; fall back to directory mtime."""
+    if isinstance(meta, dict):
+        raw = meta.get("date")
+        if isinstance(raw, datetime):
+            return raw
+        if isinstance(raw, str):
+            try:
+                return datetime.fromisoformat(raw)
+            except ValueError:
+                pass
+    return datetime.fromtimestamp(version_dir.stat().st_mtime)

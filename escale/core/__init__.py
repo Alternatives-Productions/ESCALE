@@ -1,0 +1,48 @@
+"""Core library for ESCALE. Pure Python, no GUI or DCC dependencies."""
+
+from escale.core import folder_ops, media, naming, versioning
+from escale.core.entity import Asset, Shot, is_asset, is_shot
+from escale.core.exceptions import (
+    ConfigError,
+    EntityExistsError,
+    NamingError,
+    OpenPipelineError,
+    ProjectNotFoundError,
+    PublishError,
+)
+from escale.core.project import Project
+from escale.core.publish import PublishInfo, list_publishes, products_for, publish
+from escale.core.versioning import (
+    VersionInfo,
+    get_latest_version,
+    get_next_version,
+    list_versions,
+    save_version,
+)
+
+__all__ = [
+    "Asset",
+    "ConfigError",
+    "EntityExistsError",
+    "NamingError",
+    "OpenPipelineError",
+    "Project",
+    "ProjectNotFoundError",
+    "PublishError",
+    "PublishInfo",
+    "Shot",
+    "VersionInfo",
+    "folder_ops",
+    "get_latest_version",
+    "get_next_version",
+    "is_asset",
+    "is_shot",
+    "list_publishes",
+    "list_versions",
+    "media",
+    "naming",
+    "products_for",
+    "publish",
+    "save_version",
+    "versioning",
+]
