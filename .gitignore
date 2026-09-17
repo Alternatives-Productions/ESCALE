@@ -10,6 +10,8 @@ dist/
 venv/
 *.qss~
 .DS_Store
-
+/docs
+/claude
 # local Claude/agent session settings
 .claude/
+PROTOCOL.md
