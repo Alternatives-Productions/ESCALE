@@ -1,0 +1,171 @@
+"""Project management: create, load, and enumerate assets/shots/sequences."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from escale.core import folder_ops
+from escale.core.config import Config
+from escale.core.exceptions import ProjectNotFoundError
+
+_PIPELINE_DIR = "00_Pipeline"
+_CONFIG_FILENAME = "project_config.yaml"
+_PRODUCTION_DIR = "03_Production"
+
+_SEQUENCE_RE = re.compile(r"^sq\d{4}$")
+
+
+class Project:
+    """A VFX project rooted at a folder on disk.
+
+    Attributes:
+        name: Human-readable project name.
+        abbreviation: 3-letter project code used as a name prefix.
+        root: Project root directory.
+        config: The loaded project configuration dict.
+    """
+
+    def __init__(self, name: str, abbreviation: str, root: Path | str, config: dict):
+        self.name = name
+        self.abbreviation = abbreviation
+        self.root = Path(root)
+        self.config = config
+
+    # -- construction ------------------------------------------------------
+
+    @classmethod
+    def create(
+        cls,
+        root: Path | str,
+        name: str,
+        abbreviation: str,
+        config: dict | None = None,
+    ) -> "Project":
+        """Create a new project: build config, scaffold the folder tree, return instance."""
+        root_path = Path(root)
+        if config is None:
+            config = Config.get_default_config()
+        config.setdefault("project", {})
+        config["project"]["name"] = name
+        config["project"]["abbreviation"] = abbreviation.upper()
+
+        folder_ops.scaffold_project(root_path, config)
+
+        return cls(name=name, abbreviation=abbreviation.upper(), root=root_path, config=config)
+
+    @classmethod
+    def load(cls, root: Path | str) -> "Project":
+        """Load an existing project from its ``00_Pipeline/project_config.yaml``.
+
+        Raises :class:`ProjectNotFoundError` if no config is present.
+        """
+        root_path = Path(root)
+        config_path = root_path / _PIPELINE_DIR / _CONFIG_FILENAME
+        if not config_path.exists():
+            raise ProjectNotFoundError(f"No project found at {root_path} (missing {config_path})")
+        config = Config.load(root_path)
+        project_section = config.get("project", {})
+        name = project_section.get("name", "")
+        abbreviation = project_section.get("abbreviation", "")
+        return cls(name=name, abbreviation=abbreviation, root=root_path, config=config)
+
+    def save_config(self) -> None:
+        """Persist the current config to disk."""
+        Config.save(self.root, self.config)
+
+    # -- properties --------------------------------------------------------
+
+    @property
+    def assets_root(self) -> Path:
+        return self.root / _PRODUCTION_DIR / "Assets"
+
+    @property
+    def shots_root(self) -> Path:
+        return self.root / _PRODUCTION_DIR / "Shots"
+
+    @property
+    def asset_departments(self) -> list[str]:
+        return self.config.get("departments", {}).get("asset", [])
+
+    @property
+    def shot_departments(self) -> list[str]:
+        return self.config.get("departments", {}).get("shot", [])
+
+    @property
+    def default_tasks(self) -> list[str]:
+        return self.config.get("tasks", {}).get("default", [])
+
+    # -- enumeration -------------------------------------------------------
+
+    def list_sequences(self) -> list[str]:
+        """Return sorted ``sqXXXX`` sequence directory names under Shots."""
+        shots_root = self.shots_root
+        if not shots_root.exists():
+            return []
+        sequences = [
+            child.name
+            for child in shots_root.iterdir()
+            if child.is_dir() and _SEQUENCE_RE.match(child.name)
+        ]
+        return sorted(sequences)
+
+    def list_assets(self, category: str | None = None) -> list:
+        """Return :class:`Asset` instances found on disk.
+
+        If *category* is given (a category code such as ``char``) only assets
+        of that category are returned.
+        """
+        from escale.core.entity import Asset
+
+        assets_root = self.assets_root
+        if not assets_root.exists():
+            return []
+
+        category_folders = self.config.get("asset_category_folders", {})
+        # Map display folder name -> category code, for optional filtering.
+        folder_to_code = {v: k for k, v in category_folders.items()}
+
+        results: list = []
+        for category_dir in sorted(assets_root.iterdir(), key=lambda p: p.name.lower()):
+            if not category_dir.is_dir():
+                continue
+            dir_code = folder_to_code.get(category_dir.name)
+            if category is not None and dir_code != category:
+                continue
+            for asset_dir in sorted(category_dir.iterdir(), key=lambda p: p.name.lower()):
+                if not asset_dir.is_dir() or asset_dir.name.startswith("."):
+                    continue
+                try:
+                    results.append(Asset.from_path(self, asset_dir))
+                except Exception:
+                    # Skip directories that don't parse as valid asset names.
+                    continue
+        return results
+
+    def list_shots(self, sequence: str | None = None) -> list:
+        """Return :class:`Shot` instances found on disk, optionally for one *sequence*."""
+        from escale.core.entity import Shot
+
+        shots_root = self.shots_root
+        if not shots_root.exists():
+            return []
+
+        if sequence is not None:
+            sequences = [sequence] if (shots_root / sequence).is_dir() else []
+        else:
+            sequences = self.list_sequences()
+
+        results: list = []
+        for seq in sequences:
+            seq_dir = shots_root / seq
+            if not seq_dir.is_dir():
+                continue
+            for shot_dir in sorted(seq_dir.iterdir(), key=lambda p: p.name.lower()):
+                if not shot_dir.is_dir() or shot_dir.name.startswith("."):
+                    continue
+                try:
+                    results.append(Shot.from_path(self, shot_dir))
+                except Exception:
+                    continue
+        return results

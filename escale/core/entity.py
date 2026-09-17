@@ -1,0 +1,242 @@
+"""Asset & Shot entities — creation, paths, departments/tasks, thumbnails."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from escale.core import folder_ops, naming
+from escale.core.config import Config
+from escale.core.exceptions import EntityExistsError, NamingError
+
+_SCENEFILES_DIR = "Scenefiles"
+_EXPORT_DIR = "Export"
+_TEXTURES_DIR = "Textures"
+_RENDERS_DIR = "Renders"
+_PLAYBLASTS_DIR = "Playblasts"
+
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+
+
+def _list_subdirs(path: Path) -> list[str]:
+    """Return sorted names of immediate subdirectories of *path* (skipping dotdirs)."""
+    if not path.exists():
+        return []
+    return sorted(
+        child.name
+        for child in path.iterdir()
+        if child.is_dir() and not child.name.startswith(".")
+    )
+
+
+def _newest_image(directory: Path) -> Path | None:
+    """Return the most recently modified image file under *directory* (recursive)."""
+    if not directory.exists():
+        return None
+    images = [
+        f
+        for f in directory.rglob("*")
+        if f.is_file() and f.suffix.lower() in _IMAGE_EXTENSIONS
+    ]
+    if not images:
+        return None
+    return max(images, key=lambda f: f.stat().st_mtime)
+
+
+class _EntityBase:
+    """Shared path/department/task/thumbnail behaviour for Asset and Shot."""
+
+    project: object
+    name: str
+
+    @property
+    def full_name(self) -> str:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    @property
+    def path(self) -> Path:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    # -- subfolder paths ---------------------------------------------------
+
+    def scenefiles_path(self, department: str, task: str) -> Path:
+        return self.path / _SCENEFILES_DIR / department / task
+
+    def export_path(self) -> Path:
+        return self.path / _EXPORT_DIR
+
+    def renders_path(self) -> Path:
+        return self.path / _RENDERS_DIR
+
+    def playblasts_path(self) -> Path:
+        return self.path / _PLAYBLASTS_DIR
+
+    # -- enumeration -------------------------------------------------------
+
+    def list_departments(self) -> list[str]:
+        return _list_subdirs(self.path / _SCENEFILES_DIR)
+
+    def list_tasks(self, department: str) -> list[str]:
+        return _list_subdirs(self.path / _SCENEFILES_DIR / department)
+
+    # -- media -------------------------------------------------------------
+
+    def thumbnail(self) -> Path | None:
+        """Return the newest image in Playblasts, or ``None``."""
+        return _newest_image(self.playblasts_path())
+
+    # -- deletion ----------------------------------------------------------
+
+    def delete(self, trash: bool = True) -> None:
+        folder_ops.delete_directory(self.path, trash=trash)
+
+    # -- internal scaffolding helper --------------------------------------
+
+    def _scaffold(self, created_by: str = "") -> None:
+        """Build the subfolder tree and write the metadata sidecar."""
+        subfolders = self.project.config.get("entity_subfolders", [])
+        folder_ops.scaffold_entity(self.path, subfolders)
+        Config.set_entity_metadata(
+            self.path,
+            {
+                "created": datetime.now().isoformat(),
+                "created_by": created_by,
+            },
+        )
+
+
+class Asset(_EntityBase):
+    """An asset (character, prop, environment, cluster, or library item)."""
+
+    def __init__(self, project, category: str, name: str, variant: dict | None = None):
+        self.project = project
+        self.category = category
+        self.name = name
+        self.variant = variant
+
+    # -- identity ----------------------------------------------------------
+
+    @property
+    def full_name(self) -> str:
+        base = naming.build_asset_name(self.project.abbreviation, self.category, self.name)
+        if self.variant:
+            base = f"{base}_{self.variant['lod']}{self.variant['geo']}"
+        return base
+
+    @property
+    def display_category(self) -> str:
+        folders = self.project.config.get("asset_category_folders", {})
+        return folders.get(self.category, self.category)
+
+    @property
+    def path(self) -> Path:
+        return self.project.assets_root / self.display_category / self.full_name
+
+    # -- construction ------------------------------------------------------
+
+    @classmethod
+    def create(cls, project, category: str, name: str, variant: dict | None = None) -> "Asset":
+        asset = cls(project, category, name, variant)
+        if asset.path.exists():
+            raise EntityExistsError(f"Asset already exists: {asset.full_name}")
+        asset._scaffold()
+        return asset
+
+    @classmethod
+    def from_path(cls, project, path: Path | str) -> "Asset":
+        """Reconstruct an :class:`Asset` from a folder path by parsing its name."""
+        p = Path(path)
+        parsed = naming.parse_asset_name(p.name)
+        return cls(
+            project,
+            category=parsed["category"],
+            name=parsed["name"],
+            variant=parsed["variant"],
+        )
+
+    # -- asset-specific paths ---------------------------------------------
+
+    def textures_path(self) -> Path:
+        return self.path / _TEXTURES_DIR
+
+
+class Shot(_EntityBase):
+    """A shot, identified by sequence + shot number (``sq0010_sh0010``)."""
+
+    def __init__(self, project, sequence, shot):
+        self.project = project
+        self.sequence = _normalize_sequence(sequence)
+        self.name = _normalize_shot(shot)
+
+    # -- identity ----------------------------------------------------------
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.sequence}_{self.name}"
+
+    @property
+    def path(self) -> Path:
+        return self.project.shots_root / self.sequence / self.full_name
+
+    # -- construction ------------------------------------------------------
+
+    @classmethod
+    def create(cls, project, sequence, shot) -> "Shot":
+        shot_obj = cls(project, sequence, shot)
+        if shot_obj.path.exists():
+            raise EntityExistsError(f"Shot already exists: {shot_obj.full_name}")
+        shot_obj._scaffold()
+        return shot_obj
+
+    @classmethod
+    def from_path(cls, project, path: Path | str) -> "Shot":
+        """Reconstruct a :class:`Shot` from a folder path (``<seq>_<shot>``)."""
+        p = Path(path)
+        parsed = naming.parse_shot_name(p.name)
+        return cls(project, parsed["sequence"], parsed["shot"])
+
+
+# ---------------------------------------------------------------------------
+# Normalization helpers (accept ints or strings -> sqXXXX / shXXXX)
+# ---------------------------------------------------------------------------
+
+def _normalize_sequence(value) -> str:
+    """Normalize a sequence identifier to ``sqXXXX``."""
+    if isinstance(value, int):
+        return f"sq{value:04d}"
+    text = str(value).strip()
+    if text.startswith("sq"):
+        digits = text[2:]
+        if not digits.isdigit():
+            raise NamingError(f"Invalid sequence '{value}'")
+        return f"sq{int(digits):04d}"
+    if text.isdigit():
+        return f"sq{int(text):04d}"
+    raise NamingError(f"Invalid sequence '{value}'")
+
+
+def _normalize_shot(value) -> str:
+    """Normalize a shot identifier to ``shXXXX``."""
+    if isinstance(value, int):
+        return f"sh{value:04d}"
+    text = str(value).strip()
+    if text.startswith("sh"):
+        digits = text[2:]
+        if not digits.isdigit():
+            raise NamingError(f"Invalid shot '{value}'")
+        return f"sh{int(digits):04d}"
+    if text.isdigit():
+        return f"sh{int(text):04d}"
+    raise NamingError(f"Invalid shot '{value}'")
+
+
+# ---------------------------------------------------------------------------
+# Type helpers
+# ---------------------------------------------------------------------------
+
+def is_asset(entity) -> bool:
+    return isinstance(entity, Asset)
+
+
+def is_shot(entity) -> bool:
+    return isinstance(entity, Shot)

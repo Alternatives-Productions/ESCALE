@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "escale"
+version = "0.1.0"
+description = "Open-source VFX pipeline management tool"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+gui = [
+    "qtpy>=2.0",
+    "PySide2>=5.15",
+    "Pillow>=9.0",
+]
+dev = [
+    "pytest>=7.0",
+    "pytest-qt>=4.0",
+    "ruff>=0.1.0",
+]
+
+[project.scripts]
+escale = "escale.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["escale*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"

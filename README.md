@@ -1,0 +1,77 @@
+# ESCALE
+
+Open-source VFX/animation pipeline manager following the **PROTOCOL** naming
+conventions. USD-first, built for a Houdini/Solaris · Maya · NukeX · DaVinci
+Resolve workflow with RenderMan.
+
+ESCALE gives you a standalone desktop browser, a CLI, and (next) embedded
+DCC panels for navigating project folders, creating correctly-named assets/shots,
+and versioning + publishing scene files automatically.
+
+## Status
+
+| Layer | State |
+|-------|-------|
+| `core/` — naming, config, folders, project, entity, versioning, publish, media | ✅ done, 187 tests |
+| `gui/` — standalone PySide6 project browser | ✅ done (this build) |
+| `cli.py` — command line | ✅ done |
+| `plugins/` — Houdini · Maya · Nuke · Resolve | ⏳ next |
+
+## Install & run (Windows)
+
+Python 3.9+ is required. From the repo root (`D:\SCRIPT\ESCALE`):
+
+```bat
+py -m pip install -e ".[gui]"
+escale gui
+```
+
+Or without installing the package:
+
+```bat
+py -m pip install qtpy PySide6 pyyaml
+py -m escale.gui
+```
+
+The GUI uses **qtpy**, so it runs on PySide6 standalone and will also embed inside
+Houdini 21 / Maya 2026 (both ship PySide6) when the DCC plugins land.
+
+## GUI quick tour
+
+- **New Project / Open Project** in the toolbar. New scaffolds the full PROTOCOL
+  hierarchy (`00_Pipeline … 05_Tasks`) and writes `00_Pipeline/project_config.yaml`.
+- **Left tree** — assets grouped by category, shots grouped by sequence.
+- **Center grid** — entity cards with thumbnails (from each entity's `Playblasts/`).
+- **Right panel** — pick a department + task, see version history, and:
+  - **Save Version** — reserves the next `v####` scene file (auto-incremented).
+  - **Open / Open Folder** — open a version or the entity folder in your OS.
+  - **Publish…** — copy files into `Export/<product>/v####` using the product
+    types from the spec (`usdModeling`, `abcLayout`, …).
+- **＋ Asset / ＋ Shot** — dialogs with live camelCase / PROTOCOL validation and a
+  real-time name preview (e.g. `ADP_char_battleTank_1A`, `sq0020_sh0010`).
+
+The last project you opened reopens automatically on next launch.
+
+## CLI
+
+```bat
+escale create-project --name ADEPT --abbr ADP --root D:\Projects\ADEPT
+escale create-asset  --project D:\Projects\ADEPT --category char --name spaceMarine
+escale create-shot   --project D:\Projects\ADEPT --sequence 10 --shot 10
+escale list-assets   --project D:\Projects\ADEPT
+escale gui           --project D:\Projects\ADEPT
+```
+
+## Develop / test
+
+```bat
+py -m pip install -e ".[dev,gui]"
+py -m pytest -q
+```
+
+`tools/screenshot_harness.py` renders the GUI offscreen for headless visual QA.
+
+## Naming conventions
+
+See `docs/design-spec.md` (full design spec, including the complete PROTOCOL
+naming reference: assets, shots, scene files, textures, materials, HDAs, renders).
