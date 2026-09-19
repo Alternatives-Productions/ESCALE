@@ -1,173 +1,210 @@
-"""ESCALE theme — design_handoff v01 ("Operator / Comfortable").
+"""v02 "Browser" design tokens, fonts, and the application stylesheet.
 
-Dark near-black surfaces, single red accent, Space Grotesk display + Geist /
-Geist Mono. All widgets read from ``Palette`` and ``category_color()`` so the
-whole app re-skins from this one module.
+Single source of truth for colors, hues, and type. All values come from the
+v02 design handoff (`design_handoff_escale_v02`).
 """
 
 from __future__ import annotations
 
-import glob
-import os
+import re
+from pathlib import Path
+
+from qtpy.QtGui import QFontDatabase
+
+ASSETS_DIR = Path(__file__).parent / "assets"
+
+# ---------------------------------------------------------------------------
+# Tokens (handoff: "Design tokens")
+# ---------------------------------------------------------------------------
+
+BG = "#1C1D21"
+SIDE = "#171819"
+PANEL = "#222327"
+PANEL2 = "#292A2F"
+HOVER = "rgba(255,255,255,0.045)"
+LINE = "rgba(255,255,255,0.08)"
+LINE2 = "rgba(255,255,255,0.14)"
+INK = "#ECEDEF"
+MUTE = "#A2A5AC"
+FAINT = "#6E7178"
+RED = "#E0252C"
+RED_HOVER = "#E9424E"
+RED_SOFT = "rgba(224,37,44,0.16)"
+OK = "#5CBF6E"
+WARN = "#E2B34A"
+
+SHOT_HUE = "#5B8DEF"
+CATEGORY_HUES = {
+    "char": "#D6A53C",
+    "prop": "#A371F7",
+    "env": "#3FB950",
+    "clus": "#39C5CF",
+    "lib": "#9A9AA0",
+}
+_EXTRA_HUES = ["#D6A53C", "#A371F7", "#3FB950", "#39C5CF", "#E2B34A", "#4CC2C9"]
+
+TYPE_COLORS = {"render": "#E2B34A", "playblast": "#4CC2C9", "mov": "#E0252C", "still": "#5CBF6E"}
+TYPE_LABELS = {"render": "Render", "playblast": "Playblast", "mov": "Movie", "still": "Still"}
+FMT_COLORS = {
+    "usd": "#5B8DEF", "abc": "#A98BF5", "exr": "#E2B34A", "tex": "#5CBF6E",
+    "mov": "#E0252C", "ma": "#4CC2C9", "fbx": "#E2B34A", "bgeo": "#A371F7",
+}
+SCOPE_COLORS = {"project": "#5B8DEF", "context": "#E2B34A", "derived": "#A98BF5", "user": "#5CBF6E"}
 
 
-class Palette:
-    # --- core surfaces (v01 tokens) ---
-    BG = "#06070B"
-    PANEL = "#0A0C12"
-    PANEL2 = "#0D0F17"
-    CARD = "#0F1320"
-    ELEV = "#161A26"
-    INPUT = "#07080E"
-    HOVER = "#12141C"
-
-    HAIR = "#1B1D22"        # solid approx of rgba(236,236,234,.075)
-    HAIR2 = "#292B30"       # solid approx of rgba(236,236,234,.14)
-
-    INK = "#ECECEA"
-    MUTE = "#8C8D94"
-    FAINT = "#585A63"
-
-    RED = "#E0252C"
-    RED_HI = "#F0343B"
-    RED_DIM = "#2A1219"     # solid approx of rgba(224,37,44,.14) over panel
-    OK = "#45B662"
-    WARN = "#D6A53C"
-
-    CATEGORY = {
-        "char": "#D6A53C", "prop": "#A371F7", "env": "#3FB950",
-        "clus": "#39C5CF", "lib": "#9A9AA0", "shot": "#2D6BFF",
-    }
-    FORMAT = {
-        "usd": "#2D6BFF", "abc": "#A371F7", "exr": "#D6A53C",
-        "tex": "#3FB950", "mov": "#E0252C",
-    }
-
-    DISPLAY = "'Space Grotesk', 'Geist', 'DejaVu Sans', sans-serif"
-    BODY = "'Geist', 'Inter', 'Segoe UI', 'DejaVu Sans', sans-serif"
-    MONO = "'Geist Mono', 'JetBrains Mono', 'Consolas', 'DejaVu Sans Mono', monospace"
-
-    # --- backward-compatible aliases (older widgets/dialogs) ---
-    BG_WINDOW = BG
-    BG_PANEL = PANEL
-    BG_ELEVATED = ELEV
-    BG_CARD = CARD
-    BG_INPUT = INPUT
-    BG_HOVER = HOVER
-    BG_SELECTED = RED_DIM
-    BORDER = HAIR
-    BORDER_STRONG = HAIR2
-    TEXT = INK
-    TEXT_DIM = MUTE
-    TEXT_FAINT = FAINT
-    ACCENT = RED
-    ACCENT_HOVER = RED_HI
-    ACCENT_PRESSED = "#B81E24"
-    ERROR = RED_HI
+def category_hue(code: str, index: int = 0) -> str:
+    return CATEGORY_HUES.get(code, _EXTRA_HUES[index % len(_EXTRA_HUES)])
 
 
-def category_color(code: str) -> str:
-    return Palette.CATEGORY.get(code, Palette.RED)
+def hexa(color: str, alpha: float) -> str:
+    """'#RRGGBB' -> 'rgba(r,g,b,a)' (accepts rgba() strings unchanged)."""
+    if color.startswith("rgba"):
+        return color
+    m = color.lstrip("#")
+    r, g, b = int(m[0:2], 16), int(m[2:4], 16), int(m[4:6], 16)
+    return f"rgba({r},{g},{b},{alpha})"
 
 
-def format_color(fmt: str) -> str:
-    return Palette.FORMAT.get(fmt.lower(), Palette.MUTE)
+def mix(color: str, other: str, t: float) -> str:
+    """Blend two hex colors (t = share of *other*)."""
+    a, b = color.lstrip("#"), other.lstrip("#")
+    out = "".join(
+        f"{round(int(a[i:i+2], 16) * (1 - t) + int(b[i:i+2], 16) * t):02x}"
+        for i in (0, 2, 4)
+    )
+    return "#" + out
 
 
-def register_fonts():
-    """Register bundled + dropped-in fonts. No-op before a QApplication exists."""
-    try:
-        from qtpy.QtGui import QFontDatabase, QGuiApplication
-        if QGuiApplication.instance() is None:
-            return []
-        families = []
-        dirs = [
-            os.path.join(os.path.dirname(__file__), "assets", "fonts"),
-            os.path.join(os.path.dirname(__file__), "altui", "assets", "fonts"),
-        ]
-        for d in dirs:
-            for path in sorted(glob.glob(os.path.join(d, "*.ttf")) + glob.glob(os.path.join(d, "*.otf"))):
-                fid = QFontDatabase.addApplicationFont(path)
-                if fid != -1:
-                    families.extend(QFontDatabase.applicationFontFamilies(fid))
-        return families
-    except Exception:
-        return []
+# ---------------------------------------------------------------------------
+# Fonts
+# ---------------------------------------------------------------------------
+
+SANS = "IBM Plex Sans"
+MONO = "IBM Plex Mono"
 
 
-def stylesheet() -> str:
-    p = Palette
+def register_fonts() -> tuple[str, str]:
+    """Register the bundled fonts and resolve the sans/mono families.
+
+    The canonical faces are IBM Plex Sans / IBM Plex Mono, bundled in
+    ``assets/fonts`` under the SIL OFL 1.1 (license files ship alongside),
+    so every install renders identically. System fonts are only fallbacks.
+    """
+    global SANS, MONO
+    fonts_dir = ASSETS_DIR / "fonts"
+    if fonts_dir.exists():
+        for f in sorted(fonts_dir.rglob("*")):
+            if f.suffix.lower() in (".ttf", ".otf"):
+                QFontDatabase.addApplicationFont(str(f))
+
+    available = set(QFontDatabase.families())
+
+    def pick(candidates, fallback):
+        for name in candidates:
+            if name in available:
+                return name
+        return fallback
+
+    SANS = pick(["IBM Plex Sans", "Inter", "DejaVu Sans"], "sans-serif")
+    MONO = pick(
+        ["IBM Plex Mono", "JetBrains Mono", "JetBrainsMono Nerd Font",
+         "DejaVu Sans Mono"],
+        "monospace",
+    )
+    return SANS, MONO
+
+
+# ---------------------------------------------------------------------------
+# Stylesheet
+# ---------------------------------------------------------------------------
+
+def stylesheet(base_px: float = 14.5) -> str:
+    """Build the application QSS from the tokens.
+
+    Components style themselves through dynamic ``cls`` properties
+    (``QLabel[cls="dim"]``…), mirroring the handoff's CSS class names.
+    """
+    fs = round(base_px)
+    fs_small = round(base_px * 0.92)
+    fs_mono = round(base_px * 0.93)
+    fs_sec = round(base_px * 0.78)
+    fs_title = round(base_px * 1.15)
     return f"""
-* {{ color: {p.INK}; font-family: {p.BODY}; font-size: 13px; outline: 0; }}
-QWidget {{ background: {p.BG}; }}
-QMainWindow, QDialog {{ background: {p.BG}; }}
+* {{ outline: none; }}
+QWidget {{
+    background: transparent;
+    color: {INK};
+    font-family: "{SANS}";
+    font-size: {fs}px;
+    font-weight: 500;
+}}
+QMainWindow, QDialog {{ background: {BG}; }}
 
-QLabel[role="eyebrow"] {{ font-family: {p.MONO}; font-size: 10px; font-weight: 600;
-    color: {p.FAINT}; }}
-QLabel[role="display"] {{ font-family: {p.DISPLAY}; font-weight: 600; color: {p.INK}; }}
-QLabel[role="dim"] {{ color: {p.MUTE}; }}
-QLabel[role="faint"] {{ color: {p.FAINT}; }}
-QLabel[role="mono"] {{ font-family: {p.MONO}; color: {p.MUTE}; }}
+/* -- text roles ---------------------------------------------------- */
+QLabel[cls~="dim"] {{ color: {MUTE}; }}
+QLabel[cls~="faint"] {{ color: {FAINT}; }}
+QLabel[cls~="small"] {{ font-size: {fs_small}px; }}
+QLabel[cls~="strong"] {{ font-weight: 700; }}
+QLabel[cls~="mono"] {{ font-family: "{MONO}"; font-size: {fs_mono}px; }}
+QLabel[cls~="sec-title"] {{
+    color: {FAINT}; font-size: {fs_sec}px; font-weight: 700;
+    letter-spacing: 1px;
+}}
+QLabel[cls~="lvl-title"] {{ font-size: {fs_title}px; font-weight: 800; }}
+QLabel[cls~="lvl-sub"] {{ color: {MUTE}; font-size: {fs_small}px; }}
+QLabel[cls~="tb-title"] {{ font-size: {fs_title}px; font-weight: 800; }}
+QLabel[cls~="insp-kind"] {{
+    color: {FAINT}; font-size: {fs_sec}px; font-weight: 700; letter-spacing: 1px;
+}}
+QLabel[cls~="insp-title"] {{ font-size: {fs_title}px; font-weight: 800; }}
+QLabel[cls~="insp-title-mono"] {{ font-family: "{MONO}"; font-size: {fs}px; font-weight: 600; }}
 
-/* default + variant buttons */
-QPushButton {{ background: {p.ELEV}; color: {p.INK}; border: 1px solid {p.HAIR2};
-    border-radius: 9px; padding: 8px 14px; font-weight: 600; }}
-QPushButton:hover {{ background: #1b2030; border-color: {p.HAIR2}; }}
-QPushButton:pressed {{ background: {p.PANEL2}; }}
-QPushButton:disabled {{ color: {p.FAINT}; background: {p.PANEL}; border-color: {p.HAIR}; }}
-QPushButton[variant="accent"] {{ background: {p.RED}; border: 1px solid {p.RED}; color: white;
-    font-weight: 700; }}
-QPushButton[variant="accent"]:hover {{ background: {p.RED_HI}; border-color: {p.RED_HI}; }}
-QPushButton[variant="accent"]:pressed {{ background: {p.ACCENT_PRESSED}; }}
-QPushButton[variant="accent"]:disabled {{ background: {p.ELEV}; border-color: {p.HAIR}; color: {p.FAINT}; }}
-QPushButton[variant="ghost"] {{ background: transparent; border: 1px solid {p.HAIR2}; }}
-QPushButton[variant="ghost"]:hover {{ background: {p.PANEL2}; }}
+/* -- buttons -------------------------------------------------------- */
+QPushButton[cls~="btn2"] {{
+    background: {PANEL2}; border: 1px solid {LINE}; border-radius: 8px;
+    padding: 0 13px; min-height: 32px; max-height: 32px;
+    font-weight: 600; color: {INK};
+}}
+QPushButton[cls~="btn2"]:hover {{ background: #31323A; border-color: {LINE2}; }}
+QPushButton[cls~="btn2"]:disabled {{ color: {FAINT}; }}
+QPushButton[cls~="primary"] {{ background: {RED}; border-color: {RED}; color: white; }}
+QPushButton[cls~="primary"]:hover {{ background: {RED_HOVER}; border-color: {RED_HOVER}; }}
+QPushButton[cls~="sm"] {{ min-height: 26px; max-height: 26px; padding: 0 10px; font-size: {fs_small}px; }}
+QPushButton[cls~="ghost"] {{
+    background: transparent; border: 1px solid {LINE2}; border-radius: 8px;
+    padding: 0 18px; min-height: 34px; font-weight: 700;
+}}
+QPushButton[cls~="ghost"]:hover {{ background: {PANEL2}; }}
+QPushButton[cls~="accent"] {{
+    background: {RED}; border: 1px solid {RED}; border-radius: 8px; color: white;
+    padding: 0 18px; min-height: 34px; font-weight: 700;
+}}
+QPushButton[cls~="accent"]:hover {{ background: {RED_HOVER}; }}
+QPushButton[cls~="accent"]:disabled {{ background: {hexa(RED, 0.4)}; border-color: transparent; color: rgba(255,255,255,0.5); }}
 
-/* legacy accent flag still used by create dialogs */
-QPushButton[accent="true"] {{ background: {p.RED}; border: 1px solid {p.RED}; color: white; font-weight: 700; }}
-QPushButton[accent="true"]:hover {{ background: {p.RED_HI}; border-color: {p.RED_HI}; }}
-QPushButton[accent="true"]:disabled {{ background: {p.ELEV}; border-color: {p.HAIR}; color: {p.FAINT}; }}
+/* -- inputs ---------------------------------------------------------- */
+QLineEdit {{
+    background: {BG}; border: 1px solid {LINE2}; border-radius: 8px;
+    padding: 7px 12px; color: {INK}; selection-background-color: {hexa(RED, 0.35)};
+}}
+QLineEdit:focus {{ border-color: {RED}; }}
+QLineEdit[cls~="mono"] {{ font-family: "{MONO}"; font-size: {fs_mono}px; }}
+QLineEdit[cls~="sm"] {{ padding: 5px 9px; font-size: {fs_small}px; }}
+QLineEdit[state="valid"] {{ border-color: rgba(92,191,110,0.55); }}
+QLineEdit[state="invalid"] {{ border-color: rgba(224,37,44,0.6); }}
+QLineEdit:disabled {{ color: {FAINT}; }}
 
-/* inputs */
-QLineEdit, QComboBox, QSpinBox {{ background: {p.INPUT}; border: 1px solid {p.HAIR2};
-    border-radius: 9px; padding: 8px 10px; color: {p.INK}; selection-background-color: {p.RED}; }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {p.RED}; }}
-QLineEdit[invalid="true"] {{ border-color: {p.RED_HI}; }}
-QLineEdit[valid="true"] {{ border-color: {p.OK}; }}
-QComboBox::drop-down {{ border: 0; width: 22px; }}
-QComboBox::down-arrow {{ width: 0; height: 0; border-left: 5px solid transparent;
-    border-right: 5px solid transparent; border-top: 6px solid {p.MUTE}; margin-right: 8px; }}
-QComboBox QAbstractItemView {{ background: {p.ELEV}; border: 1px solid {p.HAIR2};
-    border-radius: 9px; selection-background-color: {p.RED}; padding: 4px; }}
-QSpinBox::up-button, QSpinBox::down-button {{ width: 16px; background: {p.ELEV}; border-left: 1px solid {p.HAIR}; }}
-QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1px solid {p.HAIR2}; background: {p.INPUT}; }}
-QCheckBox::indicator:checked {{ background: {p.RED}; border-color: {p.RED}; }}
-
-/* menus */
-QMenuBar {{ background: {p.PANEL}; border-bottom: 1px solid {p.HAIR}; padding: 2px; }}
-QMenuBar::item {{ background: transparent; padding: 5px 10px; border-radius: 5px; }}
-QMenuBar::item:selected {{ background: {p.HOVER}; }}
-QMenu {{ background: {p.ELEV}; border: 1px solid {p.HAIR2}; border-radius: 9px; padding: 5px; }}
-QMenu::item {{ padding: 6px 22px; border-radius: 5px; }}
-QMenu::item:selected {{ background: {p.RED}; color: white; }}
-QMenu::separator {{ height: 1px; background: {p.HAIR}; margin: 5px 8px; }}
-
-/* tables (scene files) */
-QTableWidget, QTableView {{ background: {p.BG}; border: 0; gridline-color: transparent;
-    selection-background-color: {p.RED_DIM}; selection-color: {p.INK}; }}
-QHeaderView::section {{ background: {p.BG}; color: {p.FAINT}; padding: 8px 10px; border: 0;
-    border-bottom: 1px solid {p.HAIR}; font-family: {p.MONO}; font-size: 10px; font-weight: 600; }}
-
-/* scrollbars */
-QScrollArea {{ border: 0; background: transparent; }}
+/* -- scroll areas ----------------------------------------------------- */
+QScrollArea {{ border: none; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: #20242e; border-radius: 5px; min-height: 30px; }}
-QScrollBar::handle:vertical:hover {{ background: #2c313d; }}
-QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QScrollBar::handle:vertical {{ background: #3a3b41; border-radius: 4px; min-height: 30px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
-QScrollBar::handle:horizontal {{ background: #20242e; border-radius: 5px; min-width: 30px; }}
+QScrollBar::handle:horizontal {{ background: #3a3b41; border-radius: 4px; min-width: 30px; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 
-QToolTip {{ background: {p.ELEV}; color: {p.INK}; border: 1px solid {p.HAIR2}; border-radius: 6px; padding: 5px 8px; }}
-QSplitter::handle {{ background: {p.HAIR}; }}
-QSplitter::handle:horizontal {{ width: 1px; }}
+QToolTip {{
+    background: {PANEL2}; color: {INK}; border: 1px solid {LINE2};
+    padding: 4px 8px;
+}}
 """

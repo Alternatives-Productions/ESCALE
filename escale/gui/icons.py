@@ -1,116 +1,76 @@
-"""Lightweight vector icons drawn with QPainter — no external icon files needed."""
+"""Line icons — the v02 icon set, rendered from inline SVG.
+
+Each icon is the exact path data from the handoff's ``Ico`` component
+(24x24 viewBox, 1.7 stroke, round caps/joins), colorized at render time.
+"""
 
 from __future__ import annotations
 
-from qtpy.QtCore import QRectF, Qt
-from qtpy.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from qtpy.QtCore import QByteArray, QRectF, Qt
+from qtpy.QtGui import QIcon, QPainter, QPixmap
+from qtpy.QtSvg import QSvgRenderer
 
-from escale.gui.theme import Palette
+_PATHS = {
+    "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
+    "folderOpen": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3V7z"/><path d="M3 10h18l-2 8H5z"/>',
+    "chev": '<path d="M9 6l6 6-6 6"/>',
+    "search": '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.2-4.2"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "grid": '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    "list": '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    "cube": '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
+    "clap": '<rect x="3" y="9" width="18" height="11" rx="2"/><path d="M3 9l2-5h14l2 5M8 4l3 5M13 4l3 5"/>',
+    "film": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M16 4v16M3 9h5M16 9h5M3 15h5M16 15h5"/>',
+    "box": '<path d="M12 16V4M8 8l4-4 4 4"/><path d="M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/>',
+    "save": '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 14h8v6H8z"/>',
+    "open": '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/>',
+    "play": '<path d="M8 5.5v13l11-6.5z"/>',
+    "image": '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-7 7"/>',
+    "layers": '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
+    "file": '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
+    "refresh": '<path d="M20 11a8 8 0 0 0-14-4.5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14 4.5L20 16"/><path d="M20 20v-4h-4"/>',
+    "check": '<path d="M5 12l5 5L20 7"/>',
+    "clock": '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+    "download": '<path d="M12 4v11m0 0l-4-4m4 4l4-4"/><path d="M5 19h14"/>',
+    "home": '<path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/>',
+    "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+    "gear": '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    "x": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "var": '<path d="M4 6c3 0 3 12 8 12s5-12 8-12"/><path d="M4 18c3 0 3-12 8-12s5 12 8 12" opacity="0.45"/>',
+    "macro": '<path d="M4 17l4-10 4 10"/><path d="M5.5 13.5h5"/><path d="M14 7h6M14 12h6M14 17h6"/>',
+    "stack": '<rect x="3" y="14" width="18" height="5" rx="1.5"/><rect x="5" y="9.5" width="14" height="4" rx="1.5"/><rect x="7" y="5" width="10" height="3.5" rx="1.5"/>',
+    "user": '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    "copy": '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',
+    "tag": '<path d="M3 12V4h8l9 9-8 8-9-9z"/><circle cx="7.5" cy="8.5" r="1.2"/>',
+    "dots": '<circle cx="6" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="18" cy="12" r="1.2" fill="currentColor"/>',
+}
 
-
-def _canvas(size: int = 32) -> tuple[QPixmap, QPainter]:
-    pm = QPixmap(size, size)
-    pm.fill(Qt.GlobalColor.transparent)
-    pt = QPainter(pm)
-    pt.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    return pm, pt
-
-
-def _pen(pt: QPainter, color: str, width: float = 2.2) -> None:
-    pen = QPen(QColor(color))
-    pen.setWidthF(width)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    pt.setPen(pen)
-    pt.setBrush(Qt.BrushStyle.NoBrush)
-
-
-def icon(kind: str, color: str = Palette.TEXT, size: int = 32) -> QIcon:
-    pm, pt = _canvas(size)
-    s = size
-    _pen(pt, color)
-
-    if kind == "plus":
-        pt.drawLine(int(s * 0.5), int(s * 0.25), int(s * 0.5), int(s * 0.75))
-        pt.drawLine(int(s * 0.25), int(s * 0.5), int(s * 0.75), int(s * 0.5))
-    elif kind == "folder":
-        path = QPainterPath()
-        path.moveTo(s * 0.16, s * 0.30)
-        path.lineTo(s * 0.42, s * 0.30)
-        path.lineTo(s * 0.50, s * 0.40)
-        path.lineTo(s * 0.84, s * 0.40)
-        path.lineTo(s * 0.84, s * 0.74)
-        path.lineTo(s * 0.16, s * 0.74)
-        path.closeSubpath()
-        pt.drawPath(path)
-    elif kind == "refresh":
-        rect = QRectF(s * 0.24, s * 0.24, s * 0.52, s * 0.52)
-        pt.drawArc(rect, 40 * 16, 280 * 16)
-        # arrow head
-        pt.drawLine(int(s * 0.74), int(s * 0.24), int(s * 0.74), int(s * 0.40))
-        pt.drawLine(int(s * 0.74), int(s * 0.40), int(s * 0.60), int(s * 0.38))
-    elif kind == "asset":  # cube
-        path = QPainterPath()
-        path.moveTo(s * 0.5, s * 0.18)
-        path.lineTo(s * 0.82, s * 0.34)
-        path.lineTo(s * 0.82, s * 0.66)
-        path.lineTo(s * 0.5, s * 0.82)
-        path.lineTo(s * 0.18, s * 0.66)
-        path.lineTo(s * 0.18, s * 0.34)
-        path.closeSubpath()
-        pt.drawPath(path)
-        pt.drawLine(int(s * 0.18), int(s * 0.34), int(s * 0.5), int(s * 0.5))
-        pt.drawLine(int(s * 0.82), int(s * 0.34), int(s * 0.5), int(s * 0.5))
-        pt.drawLine(int(s * 0.5), int(s * 0.5), int(s * 0.5), int(s * 0.82))
-    elif kind == "shot":  # film clapper / frames
-        pt.drawRect(QRectF(s * 0.18, s * 0.30, s * 0.64, s * 0.42))
-        pt.drawLine(int(s * 0.38), int(s * 0.30), int(s * 0.38), int(s * 0.72))
-        pt.drawLine(int(s * 0.62), int(s * 0.30), int(s * 0.62), int(s * 0.72))
-        pt.drawLine(int(s * 0.18), int(s * 0.51), int(s * 0.82), int(s * 0.51))
-    elif kind == "open":  # external / play
-        path = QPainterPath()
-        path.moveTo(s * 0.36, s * 0.26)
-        path.lineTo(s * 0.74, s * 0.5)
-        path.lineTo(s * 0.36, s * 0.74)
-        path.closeSubpath()
-        pt.setBrush(QColor(color))
-        pt.drawPath(path)
-    elif kind == "save":
-        pt.drawRect(QRectF(s * 0.24, s * 0.24, s * 0.52, s * 0.52))
-        pt.drawRect(QRectF(s * 0.36, s * 0.24, s * 0.28, s * 0.16))
-        pt.drawRect(QRectF(s * 0.34, s * 0.52, s * 0.32, s * 0.22))
-    elif kind == "settings":
-        pt.drawEllipse(QRectF(s * 0.38, s * 0.38, s * 0.24, s * 0.24))
-        for ang in range(0, 360, 60):
-            import math
-            a = math.radians(ang)
-            x0 = s * 0.5 + math.cos(a) * s * 0.18
-            y0 = s * 0.5 + math.sin(a) * s * 0.18
-            x1 = s * 0.5 + math.cos(a) * s * 0.30
-            y1 = s * 0.5 + math.sin(a) * s * 0.30
-            pt.drawLine(int(x0), int(y0), int(x1), int(y1))
-
-    pt.end()
-    return QIcon(pm)
+_CACHE: dict = {}
 
 
-def category_glyph(letter: str, color: str, size: int = 88) -> QPixmap:
-    """A rounded square 'placeholder thumbnail' with a category letter."""
-    pm, pt = _canvas(size)
-    rect = QRectF(2, 2, size - 4, size - 4)
-    c = QColor(color)
-    fill = QColor(color)
-    fill.setAlpha(40)
-    pt.setBrush(fill)
-    pen = QPen(c)
-    pen.setWidthF(1.5)
-    pt.setPen(pen)
-    pt.drawRoundedRect(rect, 12, 12)
-    f = pt.font()
-    f.setPixelSize(int(size * 0.42))
-    f.setBold(True)
-    pt.setFont(f)
-    pt.setPen(QPen(c))
-    pt.drawText(rect, Qt.AlignmentFlag.AlignCenter, letter.upper())
-    pt.end()
-    return pm
+def icon_pixmap(name: str, color: str, size: int = 16,
+                stroke: float = 1.7, dpr: float = 2.0) -> QPixmap:
+    """Render icon *name* in *color* at *size* logical pixels."""
+    key = (name, color, size, stroke, dpr)
+    if key in _CACHE:
+        return _CACHE[key]
+    body = _PATHS.get(name, _PATHS["info"]).replace("currentColor", color)
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{color}" stroke-width="{stroke}" stroke-linecap="round" '
+        f'stroke-linejoin="round">{body}</svg>'
+    )
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    px = QPixmap(int(size * dpr), int(size * dpr))
+    px.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(px)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter, QRectF(0, 0, size * dpr, size * dpr))
+    painter.end()
+    px.setDevicePixelRatio(dpr)
+    _CACHE[key] = px
+    return px
+
+
+def icon(name: str, color: str, size: int = 16, stroke: float = 1.7) -> QIcon:
+    return QIcon(icon_pixmap(name, color, size, stroke))

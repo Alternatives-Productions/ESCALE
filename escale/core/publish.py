@@ -59,6 +59,7 @@ class PublishInfo:
     files: list
     date: datetime
     comment: str = ""
+    user: str = ""
 
 
 def products_for(entity) -> dict:
@@ -85,7 +86,8 @@ def _next_publish_version(product_dir: Path) -> int:
     return (max(versions) + 1) if versions else 1
 
 
-def publish(entity, product_type: str, source_files, comment: str = "") -> PublishInfo:
+def publish(entity, product_type: str, source_files, comment: str = "",
+            user: str = "") -> PublishInfo:
     """Publish *source_files* into ``Export/<product_type>/v####/``.
 
     The publish version auto-increments independently of scene versions.
@@ -127,6 +129,7 @@ def publish(entity, product_type: str, source_files, comment: str = "") -> Publi
             "product_type": product_type,
             "version": version,
             "comment": comment,
+            "user": user,
             "date": date.isoformat(),
             "files": [f.name for f in copied],
         },
@@ -139,6 +142,7 @@ def publish(entity, product_type: str, source_files, comment: str = "") -> Publi
         files=copied,
         date=date,
         comment=comment,
+        user=user,
     )
 
 
@@ -180,6 +184,7 @@ def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]
                     files=files,
                     date=date,
                     comment=meta.get("comment", "") if isinstance(meta, dict) else "",
+                    user=meta.get("user", "") if isinstance(meta, dict) else "",
                 )
             )
 

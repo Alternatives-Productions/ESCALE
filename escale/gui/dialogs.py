@@ -1,0 +1,468 @@
+"""Modal dialogs — New Asset / New Shot / New Project / Save version /
+Publish / New variable. Modal over a dimmed scrim, live validation,
+primary disabled until valid."""
+
+from __future__ import annotations
+
+import re
+
+from qtpy.QtCore import Qt, Signal
+from qtpy.QtWidgets import (
+    QDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from escale.gui import icons, theme
+from escale.gui.widgets import btn, label, set_cls
+
+_CAMEL_RE = re.compile(r"^[a-z][a-zA-Z0-9]*$")
+_VARIANT_RE = re.compile(r"^[0-9]+[A-Z]?$")
+
+
+class Modal(QDialog):
+    """Frameless rounded modal, centered on the parent window."""
+
+    def __init__(self, parent, title: str, eyebrow: str = "", wide: bool = False):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setModal(True)
+        width = 540 if wide else 460
+        self.setFixedWidth(width)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QFrame()
+        card.setObjectName("modalCard")
+        card.setStyleSheet(
+            f"#modalCard {{ background: {theme.PANEL};"
+            f"border: 1px solid {theme.LINE2}; border-radius: 14px; }}")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(22, 20, 22, 0)
+        head_txt = QVBoxLayout()
+        head_txt.setSpacing(2)
+        if eyebrow:
+            head_txt.addWidget(label(eyebrow.upper(), "insp-kind"))
+        t = label(title)
+        t.setStyleSheet("font-size: 19px; font-weight: 800;")
+        head_txt.addWidget(t)
+        head.addLayout(head_txt, 1)
+        x = QPushButton()
+        x.setIcon(icons.icon("x", theme.MUTE, 14))
+        x.setFixedSize(30, 30)
+        x.setCursor(Qt.CursorShape.PointingHandCursor)
+        x.setStyleSheet(
+            f"QPushButton {{ background: {theme.PANEL2}; border: 1px solid {theme.LINE};"
+            f"border-radius: 8px; }} QPushButton:hover {{ border-color: {theme.LINE2}; }}")
+        x.clicked.connect(self.reject)
+        head.addWidget(x, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(head)
+
+        self.body = QVBoxLayout()
+        self.body.setContentsMargins(22, 18, 22, 4)
+        self.body.setSpacing(16)
+        lay.addLayout(self.body)
+
+        self.foot = QHBoxLayout()
+        self.foot.setContentsMargins(22, 16, 22, 20)
+        self.foot.setSpacing(10)
+        self.foot.addStretch(1)
+        lay.addLayout(self.foot)
+
+    def showEvent(self, event) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            geo = parent.window().geometry()
+            self.move(geo.center().x() - self.width() // 2,
+                      geo.center().y() - self.height() // 2)
+        super().showEvent(event)
+
+
+def field(label_text: str, widget: QWidget, hint: str = "") -> QWidget:
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(7)
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    lab = label(label_text)
+    lab.setStyleSheet(f"color: {theme.MUTE}; font-weight: 600;")
+    row.addWidget(lab)
+    if hint:
+        row.addWidget(label(hint, "faint small"))
+    row.addStretch(1)
+    box_l = QWidget()
+    box_l.setLayout(row)
+    lay.addWidget(box_l)
+    lay.addWidget(widget)
+    return box
+
+
+def line_edit(placeholder: str = "", mono: bool = False, text: str = "") -> QLineEdit:
+    e = QLineEdit(text)
+    e.setPlaceholderText(placeholder)
+    if mono:
+        set_cls(e, "mono")
+    return e
+
+
+def mark_state(edit: QLineEdit, state: str) -> None:
+    edit.setProperty("state", state)
+    edit.style().unpolish(edit)
+    edit.style().polish(edit)
+
+
+class PillRow(QWidget):
+    """Selectable pill buttons (category picker, product picker…)."""
+
+    changed = Signal(str)
+
+    def __init__(self, options: list[tuple[str, str, str | None]],
+                 value: str, mono: bool = False, parent=None):
+        super().__init__(parent)
+        self._value = value
+        self._mono = mono
+        self._options = options
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self._buttons = {}
+        for oid, text, hue in options:
+            b = QPushButton(text)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, i=oid: self.set_value(i, emit=True))
+            self._buttons[oid] = (b, hue)
+            lay.addWidget(b)
+        lay.addStretch(1)
+        self._sync()
+
+    def value(self) -> str:
+        return self._value
+
+    def set_value(self, value: str, emit: bool = False) -> None:
+        self._value = value
+        self._sync()
+        if emit:
+            self.changed.emit(value)
+
+    def _sync(self) -> None:
+        for oid, (b, hue) in self._buttons.items():
+            on = oid == self._value
+            accent = hue or theme.RED
+            font = f'font-family: "{theme.MONO}"; font-size: 12px;' if self._mono else ""
+            if on:
+                bg = theme.mix(theme.PANEL2, accent, 0.16)
+                b.setStyleSheet(
+                    f"QPushButton {{ background: {bg}; color: {theme.INK};"
+                    f"border: 1px solid {accent}; border-radius: 8px;"
+                    f"padding: 6px 12px; font-weight: 600; {font} }}")
+            else:
+                b.setStyleSheet(
+                    f"QPushButton {{ background: {theme.PANEL2}; color: {theme.MUTE};"
+                    f"border: 1px solid {theme.LINE}; border-radius: 8px;"
+                    f"padding: 6px 12px; font-weight: 600; {font} }}"
+                    f"QPushButton:hover {{ color: {theme.INK};"
+                    f"border-color: {theme.LINE2}; }}")
+
+
+class NamePreview(QFrame):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet(
+            f"NamePreview {{ background: {theme.BG}; border: 1px solid {theme.LINE};"
+            f"border-radius: 10px; }}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(7)
+        lay.addWidget(label("NAME PREVIEW", "insp-kind"))
+        self._code = QLabel()
+        self._code.setTextFormat(Qt.TextFormat.RichText)
+        self._code.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 14px;')
+        lay.addWidget(self._code)
+
+    def set_parts(self, parts: list[tuple[str, bool, str | None]]) -> None:
+        html = []
+        for i, (text, ok, hue) in enumerate(parts):
+            color = hue or (theme.INK if ok else theme.FAINT)
+            html.append(f'<span style="color:{color}">{text}</span>')
+            if i < len(parts) - 1:
+                html.append(f'<span style="color:{theme.FAINT}">_</span>')
+        self._code.setText("".join(html))
+
+
+class CreateAssetDialog(Modal):
+    """Category pills → camelCase name → optional variant → live preview."""
+
+    def __init__(self, parent, pvm):
+        super().__init__(parent, "New Asset", "Create")
+        self.pvm = pvm
+        self.result_data = None
+        cats = [(c["code"], c["code"], c["hue"]) for c in pvm.categories]
+        self.cat = PillRow(cats, cats[0][0] if cats else "char")
+        self.cat.changed.connect(lambda _: self._sync())
+        self.body.addWidget(field("Category", self.cat))
+        self.name = line_edit("battleTank", mono=True)
+        self.name.textChanged.connect(lambda _: self._sync())
+        self.body.addWidget(field("Name", self.name, "camelCase"))
+        self.variant = line_edit("1A", mono=True)
+        self.variant.textChanged.connect(lambda _: self._sync())
+        self.body.addWidget(field("Variant", self.variant, "optional · e.g. 1A"))
+        self.preview = NamePreview()
+        self.body.addWidget(self.preview)
+
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create Asset", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.name.setFocus()
+        self._sync()
+
+    def _sync(self) -> None:
+        name = self.name.text()
+        variant = self.variant.text()
+        name_ok = bool(_CAMEL_RE.match(name))
+        var_ok = variant == "" or bool(_VARIANT_RE.match(variant))
+        mark_state(self.name, "" if name == "" else ("valid" if name_ok else "invalid"))
+        mark_state(self.variant,
+                   "" if variant == "" else ("valid" if var_ok else "invalid"))
+        hue = self.pvm.category_hue(self.cat.value())
+        parts = [(self.pvm.abbr, True, None), (self.cat.value(), True, hue),
+                 (name or "name", name_ok, None)]
+        if variant:
+            parts.append((variant, var_ok, None))
+        self.preview.set_parts(parts)
+        self.create.setEnabled(name_ok and var_ok)
+
+    def _create(self) -> None:
+        self.result_data = {
+            "category": self.cat.value(),
+            "name": self.name.text(),
+            "variant": self.variant.text() or None,
+        }
+        self.accept()
+
+
+class CreateShotDialog(Modal):
+    def __init__(self, parent, pvm):
+        super().__init__(parent, "New Shot", "Create")
+        self.pvm = pvm
+        self.result_data = None
+        grid = QHBoxLayout()
+        grid.setSpacing(14)
+        self.seq = line_edit("20", mono=True)
+        self.seq.textChanged.connect(lambda _: self._sync())
+        grid.addWidget(field("Sequence", self.seq, "number"), 1)
+        self.shot = line_edit("10", mono=True)
+        self.shot.textChanged.connect(lambda _: self._sync())
+        grid.addWidget(field("Shot", self.shot, "number"), 1)
+        host = QWidget()
+        host.setLayout(grid)
+        self.body.addWidget(host)
+
+        if pvm.sequences:
+            sug = QVBoxLayout()
+            sug.setSpacing(8)
+            sug.addWidget(label("EXISTING SEQUENCES", "insp-kind"))
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            for s in pvm.sequences:
+                b = btn(s["code"], sm=True)
+                b.clicked.connect(
+                    lambda _=False, c=s["code"]: self.seq.setText(str(int(c[2:]))))
+                row.addWidget(b)
+            row.addStretch(1)
+            sug.addLayout(row)
+            host2 = QWidget()
+            host2.setLayout(sug)
+            self.body.addWidget(host2)
+
+        self.preview = NamePreview()
+        self.body.addWidget(self.preview)
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create Shot", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.seq.setFocus()
+        self._sync()
+
+    def _sync(self) -> None:
+        seq, shot = self.seq.text(), self.shot.text()
+        seq_ok, shot_ok = seq.isdigit(), shot.isdigit()
+        mark_state(self.seq, "" if not seq else ("valid" if seq_ok else "invalid"))
+        mark_state(self.shot, "" if not shot else ("valid" if shot_ok else "invalid"))
+        seq_code = f"sq{int(seq):04d}" if seq_ok else "sq____"
+        shot_code = f"sh{int(shot):04d}" if shot_ok else "sh____"
+        self.preview.set_parts([(seq_code, seq_ok, theme.SHOT_HUE),
+                                (shot_code, shot_ok, None)])
+        self.create.setEnabled(seq_ok and shot_ok)
+
+    def _create(self) -> None:
+        self.result_data = {"sequence": int(self.seq.text()),
+                            "shot": int(self.shot.text())}
+        self.accept()
+
+
+class NewProjectDialog(Modal):
+    def __init__(self, parent, default_root: str = ""):
+        super().__init__(parent, "New Project", "Project", wide=True)
+        self.result_data = None
+        grid = QHBoxLayout()
+        grid.setSpacing(14)
+        self.name = line_edit("Adept")
+        self.name.textChanged.connect(lambda _: self._sync())
+        grid.addWidget(field("Project name", self.name, "PascalCase"), 1)
+        self.abbr = line_edit("ADP", mono=True)
+        self.abbr.setMaxLength(4)
+        self.abbr.textChanged.connect(self._upper)
+        grid.addWidget(field("Abbreviation", self.abbr, "3 caps"), 1)
+        host = QWidget()
+        host.setLayout(grid)
+        self.body.addWidget(host)
+        self.root = line_edit(text=default_root, mono=True)
+        self.root.textChanged.connect(lambda _: self._sync())
+        self.body.addWidget(field("Root folder", self.root))
+
+        self.scaffold = QFrame()
+        self.scaffold.setObjectName("scaffold")
+        self.scaffold.setStyleSheet(
+            f"#scaffold {{ background: {theme.BG}; border: 1px solid {theme.LINE};"
+            f"border-radius: 10px; }}")
+        sl = QVBoxLayout(self.scaffold)
+        sl.setContentsMargins(14, 12, 14, 12)
+        sl.setSpacing(2)
+        self._tree_labels = QLabel()
+        self._tree_labels.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; line-height: 1.7;')
+        sl.addWidget(label("WILL SCAFFOLD", "insp-kind"))
+        sl.addWidget(self._tree_labels)
+        self.body.addWidget(self.scaffold)
+
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create Project", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.name.setFocus()
+        self._sync()
+
+    def _upper(self, text: str) -> None:
+        self.abbr.blockSignals(True)
+        self.abbr.setText(text.upper())
+        self.abbr.blockSignals(False)
+        self._sync()
+
+    def _sync(self) -> None:
+        from escale.core.config import Config
+        name_ok = bool(re.match(r"^[A-Z][A-Za-z0-9]+$", self.name.text()))
+        abbr_ok = bool(re.match(r"^[A-Z]{3}$", self.abbr.text()))
+        mark_state(self.name, "" if not self.name.text()
+                   else ("valid" if name_ok else "invalid"))
+        mark_state(self.abbr, "" if not self.abbr.text()
+                   else ("valid" if abbr_ok else "invalid"))
+        folders = Config.get_default_config()["folder_hierarchy"]
+        root = f"{self.name.text() or 'Project'}/"
+        rows = [f'<span style="color:{theme.INK}">{root}</span>']
+        for f in folders:
+            rows.append(f'<span style="color:{theme.FAINT}">└─ </span>'
+                        f'<span style="color:{theme.MUTE}">{f}</span>')
+        self._tree_labels.setText("<br>".join(rows))
+        self.create.setEnabled(name_ok and abbr_ok and bool(self.root.text()))
+
+    def _create(self) -> None:
+        self.result_data = {"name": self.name.text(), "abbr": self.abbr.text(),
+                            "root": self.root.text()}
+        self.accept()
+
+
+class SimplePrompt(Modal):
+    """Save-version / Publish prompt: optional pill options + a comment."""
+
+    def __init__(self, parent, title: str, eyebrow: str, placeholder: str,
+                 submit_label: str, options: list[str] | None = None,
+                 options_label: str = ""):
+        super().__init__(parent, title, eyebrow)
+        self.result_data = None
+        self.options = None
+        if options:
+            self.options = PillRow([(o, o, None) for o in options],
+                                   options[0], mono=True)
+            self.body.addWidget(field(options_label or "Type", self.options))
+        self.comment = line_edit(placeholder)
+        self.body.addWidget(field("Comment", self.comment, "optional"))
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        submit = btn(submit_label, accent=True)
+        submit.clicked.connect(self._submit)
+        self.foot.addWidget(submit)
+        self.comment.setFocus()
+
+    def _submit(self) -> None:
+        self.result_data = {
+            "value": self.options.value() if self.options else "",
+            "comment": self.comment.text(),
+        }
+        self.accept()
+
+
+class NewVariableDialog(Modal):
+    def __init__(self, parent, existing_keys: set):
+        super().__init__(parent, "New Variable", "Variables")
+        self.result_data = None
+        self._existing = existing_keys
+        self.key = line_edit("MY_TOKEN", mono=True)
+        self.key.textChanged.connect(self._upper)
+        self.body.addWidget(field("Name", self.key, "UPPER_SNAKE, used as $NAME"))
+        self.value = line_edit(mono=True)
+        self.body.addWidget(field("Value", self.value))
+        self.desc = line_edit()
+        self.body.addWidget(field("Description", self.desc, "optional"))
+        self.scope = PillRow([("project", "project", theme.SCOPE_COLORS["project"]),
+                              ("user", "user", theme.SCOPE_COLORS["user"])], "project")
+        self.body.addWidget(field("Scope", self.scope))
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create Variable", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.key.setFocus()
+        self._sync()
+
+    def _upper(self, text: str) -> None:
+        self.key.blockSignals(True)
+        self.key.setText(re.sub(r"[^A-Z0-9_]", "", text.upper()))
+        self.key.blockSignals(False)
+        self._sync()
+
+    def _sync(self) -> None:
+        from escale.core.variables import is_valid_key
+        key = self.key.text()
+        ok = is_valid_key(key) and key not in self._existing
+        mark_state(self.key, "" if not key else ("valid" if ok else "invalid"))
+        self.create.setEnabled(ok)
+
+    def _create(self) -> None:
+        self.result_data = {
+            "key": self.key.text(), "value": self.value.text(),
+            "desc": self.desc.text(), "scope": self.scope.value(),
+        }
+        self.accept()

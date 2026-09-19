@@ -83,6 +83,14 @@ class Config:
                 "2d": ["slapComp", "wipComp", "rotoPrep", "roto", "finalComp"],
             },
             "versioning": {"padding": 4, "prefix": "v"},
+            "fps": 24,
+            "resolution": [3840, 2160],
+            "colorspace": "ACEScg",
+            "start_frame": 1001,
+            "frame_padding": 4,
+            "sequence_labels": {},
+            "variables": {},
+            "naming_templates": {},
         }
 
     @staticmethod
