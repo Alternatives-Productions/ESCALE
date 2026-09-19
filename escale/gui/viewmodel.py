@@ -1,186 +1,220 @@
-"""Adapter: turn real core entities (Asset/Shot) into the view-model the v01
-Production UI renders — department rows, tasks, scene-file rows, completion,
-stat grid values and the history timeline.
+"""View-model layer — shapes core data the way the v02 pages consume it.
 
-Pure-ish (imports core + theme only, no widgets) so it can be unit-tested.
+`ProjectVM` loads once and caches; `EntityVM` lazy-loads its department /
+version / product / media data on first access and can be invalidated
+after a write (save version, publish…).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
+from pathlib import Path
 
-from escale.core import is_asset, list_versions
+from escale.core import media as core_media
+from escale.core.publish import list_publishes, products_for
+from escale.core import status as core_status
+from escale.core import versioning
 from escale.core.config import Config
+from escale.core.entity import Asset
+from escale.gui import theme
+
+_FMT_BUCKETS = {
+    ".usd": "usd", ".usda": "usd", ".usdc": "usd",
+    ".abc": "abc",
+    ".exr": "exr",
+    ".tif": "tex", ".tiff": "tex", ".tex": "tex", ".png": "tex", ".jpg": "tex",
+    ".mov": "mov", ".mp4": "mov",
+    ".ma": "ma", ".mb": "ma",
+    ".fbx": "fbx",
+    ".sc": "bgeo", ".bgeo": "bgeo",
+}
 
 
-def entity_hue(entity) -> str:
-    from escale.gui.theme import category_color
-    return category_color(entity.category) if is_asset(entity) else category_color("shot")
+def product_format(product_type: str, products: dict, files: list) -> str:
+    """Format bucket (usd/abc/exr/tex/mov/…) for a product."""
+    spec = products.get(product_type, {})
+    ext = str(spec.get("ext", ""))
+    if not ext and files:
+        ext = Path(files[0]).suffix
+    ext = "." + ext.split(".")[-1].lower() if ext else ""
+    return _FMT_BUCKETS.get(ext, ext.lstrip(".") or "file")
 
 
-def entity_sub(entity) -> str:
-    return entity.display_category if is_asset(entity) else entity.sequence
+class ProductVM:
+    def __init__(self, name: str, fmt: str, dept: str, versions: list):
+        self.name = name
+        self.fmt = fmt
+        self.dept = dept
+        self.versions = versions          # list[PublishInfo], ascending
+        self.latest = versions[-1]
 
 
-def _dept_status_map(entity) -> dict:
-    """Optional per-department approval read from the entity sidecar
-    (``dept_status: {model: done, ...}``). Absent → all non-empty depts are 'wip'."""
-    try:
-        meta = Config.get_entity_metadata(entity.path)
-        return dict(meta.get("dept_status", {}))
-    except Exception:
-        return {}
+class EntityVM:
+    """One asset or shot, with everything its pages need."""
 
-
-@dataclass
-class DeptRow:
-    name: str
-    status: str           # empty | wip | done
-    versions: int
-
-
-def departments(entity) -> list:
-    """Return one DeptRow per configured department for the entity."""
-    if is_asset(entity):
-        depts = list(entity.project.asset_departments)
-    else:
-        depts = list(entity.project.shot_departments)
-    # include any extra departments that exist on disk
-    for d in entity.list_departments():
-        if d not in depts:
-            depts.append(d)
-    approved = _dept_status_map(entity)
-    rows = []
-    for d in depts:
-        n = _dept_version_count(entity, d)
-        if n == 0:
-            status = "empty"
-        elif str(approved.get(d, "")).lower() == "done":
-            status = "done"
+    def __init__(self, project_vm: "ProjectVM", entity):
+        self.pvm = project_vm
+        self.entity = entity
+        self.kind = "asset" if isinstance(entity, Asset) else "shot"
+        self.full_name = entity.full_name
+        self.id = f"{self.kind}:{self.full_name}"
+        self.path: Path = entity.path
+        if self.kind == "asset":
+            self.category = entity.category
+            self.name = entity.name + (
+                f"_{entity.variant['lod']}{entity.variant['geo']}" if entity.variant else "")
+            self.sub = project_vm.category_label(entity.category).rstrip("s")
+            self.hue = project_vm.category_hue(entity.category)
+            self.sequence = None
         else:
-            status = "wip"
-        rows.append(DeptRow(name=d, status=status, versions=n))
-    return rows
+            self.category = None
+            self.sequence = entity.sequence
+            self.name = entity.name
+            self.sub = entity.sequence
+            self.hue = theme.SHOT_HUE
+        self._loaded = False
+
+    # -- lazy data ---------------------------------------------------------
+
+    def invalidate(self) -> None:
+        self._loaded = False
+
+    def _load(self) -> None:
+        if self._loaded:
+            return
+        entity = self.entity
+        kind_key = "asset" if self.kind == "asset" else "shot"
+        configured = self.pvm.project.config.get("departments", {}).get(kind_key, [])
+        on_disk = entity.list_departments()
+        self.dept_order = list(configured) + [d for d in on_disk if d not in configured]
+
+        self.depts: dict[str, dict[str, list]] = {}
+        for dept in self.dept_order:
+            tasks = {}
+            for task in entity.list_tasks(dept):
+                tasks[task] = versioning.list_versions(entity, dept, task)
+            self.depts[dept] = tasks
+
+        self.dept_status = core_status.dept_statuses(entity, self.dept_order)
+        self.completion = core_status.completion(self.dept_status)
+        self.total_versions = sum(
+            len(vs) for tasks in self.depts.values() for vs in tasks.values())
+
+        products_table = products_for(entity)
+        grouped: dict[str, list] = {}
+        for info in list_publishes(entity):
+            grouped.setdefault(info.product_type, []).append(info)
+        self.products = []
+        for ptype, infos in grouped.items():
+            infos.sort(key=lambda i: i.version)
+            spec = products_table.get(ptype, {})
+            fmt = product_format(ptype, products_table, infos[-1].files)
+            dept = str(spec.get("dept", "")) or "media"
+            self.products.append(ProductVM(ptype, fmt, dept, infos))
+
+        self.media = core_media.list_media(entity)
+        meta = Config.get_entity_metadata(entity.path)
+        self.frames = meta.get("frames") if isinstance(meta, dict) else None
+        self._loaded = True
+
+    # -- convenience -------------------------------------------------------
+
+    def __getattr__(self, item):
+        if item in ("dept_order", "depts", "dept_status", "completion",
+                    "total_versions", "products", "media", "frames"):
+            self._load()
+            return self.__dict__[item]
+        raise AttributeError(item)
+
+    def latest_version(self):
+        latest = None
+        for tasks in self.depts.values():
+            for vs in tasks.values():
+                for v in vs:
+                    if latest is None or v.date > latest.date:
+                        latest = v
+        return latest
+
+    def versions_for(self, dept: str | None, task: str | None) -> list:
+        if not dept or not task:
+            return []
+        return self.depts.get(dept, {}).get(task, [])
+
+    def scene_filename(self, dept: str, task: str, version: int) -> str:
+        pad = self.pvm.version_padding
+        return f"{self.full_name}_{dept.lower()}_{task.lower()}_v{version:0{pad}d}.hip"
+
+    def thumbnail_image(self) -> Path | None:
+        return self.entity.thumbnail()
 
 
-def _dept_version_count(entity, dept) -> int:
-    total = 0
-    for task in entity.list_tasks(dept):
-        total += len(list_versions(entity, dept, task))
-    return total
+class ProjectVM:
+    def __init__(self, project):
+        self.project = project
+        self._entities: dict[str, EntityVM] = {}
+        self.reload()
 
+    # -- refresh -----------------------------------------------------------
 
-def tasks(entity, dept) -> list:
-    """[(task_name, version_count)] for tasks that exist in the department,
-    falling back to the project default tasks (0 versions) when none exist."""
-    found = entity.list_tasks(dept)
-    if not found:
-        return [(t, 0) for t in entity.project.default_tasks]
-    return [(t, len(list_versions(entity, dept, task=t))) for t in found]
+    def reload(self) -> None:
+        cfg = self.project.config
+        folders = cfg.get("asset_category_folders", {})
+        self.categories = [
+            {"code": code, "label": folders.get(code, code),
+             "hue": theme.category_hue(code, i)}
+            for i, code in enumerate(cfg.get("asset_categories", list(folders)))
+        ]
+        self.assets = [self._vm(a) for a in self.project.list_assets()]
+        self.shots = [self._vm(s) for s in self.project.list_shots()]
+        labels = cfg.get("sequence_labels", {})
+        self.sequences = [
+            {"code": seq, "label": labels.get(seq, "")}
+            for seq in self.project.list_sequences()
+        ]
 
+    def _vm(self, entity) -> EntityVM:
+        vm = EntityVM(self, entity)
+        cached = self._entities.get(vm.id)
+        if cached is not None:
+            cached.entity = entity
+            cached.invalidate()
+            return cached
+        self._entities[vm.id] = vm
+        return vm
 
-@dataclass
-class SceneRow:
-    version: int
-    filename: str
-    user: str
-    date: datetime
-    size: int
-    status: str           # ok | wip
-    latest: bool
+    # -- lookups -----------------------------------------------------------
 
+    @property
+    def name(self) -> str:
+        return self.project.name
 
-def scenefiles(entity, dept, task) -> list:
-    vers = list_versions(entity, dept, task)
-    if not vers:
-        return []
-    approved = str(_dept_status_map(entity).get(dept, "")).lower() == "done"
-    top = max(v.version for v in vers)
-    rows = []
-    for v in vers:
-        is_latest = v.version == top
-        status = "ok" if (not is_latest or approved) else "wip"
-        rows.append(SceneRow(v.version, v.filename, v.user or "", v.date,
-                             v.size, status, is_latest))
-    rows.sort(key=lambda r: r.version, reverse=True)
-    return rows
+    @property
+    def abbr(self) -> str:
+        return self.project.abbreviation
 
+    @property
+    def version_padding(self) -> int:
+        return int(self.project.config.get("versioning", {}).get("padding", 4))
 
-_STATUS_WEIGHT = {"done": 1.0, "wip": 0.5, "empty": 0.0}
+    def category_label(self, code: str) -> str:
+        for c in self.categories:
+            if c["code"] == code:
+                return c["label"]
+        return code
 
+    def category_hue(self, code: str) -> str:
+        for c in self.categories:
+            if c["code"] == code:
+                return c["hue"]
+        return theme.category_hue(code)
 
-def completion(entity):
-    """Return (percent:int, segments:list[str]) where each segment is a dept status."""
-    rows = departments(entity)
-    if not rows:
-        return 0, []
-    avg = sum(_STATUS_WEIGHT[r.status] for r in rows) / len(rows)
-    return round(avg * 100), [r.status for r in rows]
+    def assets_in(self, code: str) -> list[EntityVM]:
+        return [a for a in self.assets if a.category == code]
 
+    def shots_in(self, seq: str) -> list[EntityVM]:
+        return [s for s in self.shots if s.sequence == seq]
 
-def _all_versions(entity):
-    out = []
-    for r in departments(entity):
-        for task in entity.list_tasks(r.name):
-            out.extend(list_versions(entity, r.name, task))
-    return out
-
-
-def stats(entity) -> dict:
-    from escale.gui.format_utils import relative_time
-    rows = departments(entity)
-    allv = _all_versions(entity)
-    total = len(allv)
-    done = sum(1 for r in rows if r.status == "done")
-    newest = max((v.date for v in allv if v.date), default=None)
-    latest_ver = max((v.version for v in allv), default=0)
-    out = {
-        "versions": str(total),
-        "departments": f"{done}/{len(rows)}",
-        "updated": relative_time(newest) if newest else "—",
-        "latest": f"v{latest_ver:04d}" if latest_ver else "—",
-    }
-    if not is_asset(entity):
-        out["frames"] = str(getattr(entity, "frames", "")) or "—"
-    return out
-
-
-@dataclass
-class TimelineItem:
-    version: int
-    date: datetime
-    user: str
-    comment: str
-    size: int
-    status: str
-    latest: bool
-
-
-def timeline(entity, dept, task) -> list:
-    rows = scenefiles(entity, dept, task)
-    vers = {v.version: v for v in list_versions(entity, dept, task)}
-    out = []
-    for r in rows:
-        v = vers.get(r.version)
-        out.append(TimelineItem(r.version, r.date, r.user,
-                                (v.comment if v else "") or "", r.size, r.status, r.latest))
-    return out
-
-
-def sparkline(entity, dept, task, bars: int = 16) -> list:
-    """Return up to *bars* normalized heights (0..1) from version sizes (cadence)."""
-    vers = sorted(list_versions(entity, dept, task), key=lambda v: v.version)
-    if not vers:
-        return []
-    sizes = [max(v.size, 1) for v in vers][-bars:]
-    hi = max(sizes)
-    return [0.25 + 0.75 * (s / hi) for s in sizes]
-
-
-def first_nonempty_department(entity):
-    for r in departments(entity):
-        if r.status != "empty":
-            return r.name
-    rows = departments(entity)
-    return rows[0].name if rows else None
+    def subtitle(self) -> str:
+        cfg = self.project.config
+        from escale.core.variables import project_resolution
+        w, h = project_resolution(cfg)
+        return f"{self.abbr} · {cfg.get('fps', 24)} fps · {w} × {h}"

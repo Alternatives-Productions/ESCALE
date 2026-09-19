@@ -18,7 +18,7 @@ from pathlib import Path
 
 from escale import __version__
 from escale.core import Asset, Project, Shot
-from escale.core.exceptions import OpenPipelineError
+from escale.core.exceptions import EscaleError
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(s.full_name)
             return 0
 
-    except OpenPipelineError as exc:
+    except EscaleError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

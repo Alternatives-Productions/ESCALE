@@ -15,3 +15,9 @@ venv/
 # local Claude/agent session settings
 .claude/
 PROTOCOL.md
+
+# machine-local fonts (non-redistributable faces like Satoshi): never commit
+escale/gui/assets/fonts/local/
+
+# CIFS/SMB silly-rename ghosts (working tree lives on a network share)
+.__smbfile*

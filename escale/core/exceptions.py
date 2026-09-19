@@ -1,36 +1,36 @@
 """Custom exception classes for ESCALE."""
 
 
-class OpenPipelineError(Exception):
+class EscaleError(Exception):
     """Base exception for all ESCALE errors."""
     pass
 
 
-class NamingError(OpenPipelineError):
+class NamingError(EscaleError):
     """Raised when a name violates PROTOCOL naming conventions."""
     pass
 
 
-class VersionError(OpenPipelineError):
+class VersionError(EscaleError):
     """Raised when a versioning operation fails."""
     pass
 
 
-class ProjectNotFoundError(OpenPipelineError):
+class ProjectNotFoundError(EscaleError):
     """Raised when a project directory or config cannot be found."""
     pass
 
 
-class EntityExistsError(OpenPipelineError):
+class EntityExistsError(EscaleError):
     """Raised when attempting to create an entity that already exists."""
     pass
 
 
-class PublishError(OpenPipelineError):
+class PublishError(EscaleError):
     """Raised when a publish operation fails."""
     pass
 
 
-class ConfigError(OpenPipelineError):
+class ConfigError(EscaleError):
     """Raised when project configuration is invalid or missing."""
     pass

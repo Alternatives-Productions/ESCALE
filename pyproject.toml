@@ -16,7 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 gui = [
     "qtpy>=2.0",
-    "PySide2>=5.15",
+    "PySide6>=6.5",
     "Pillow>=9.0",
 ]
 dev = [

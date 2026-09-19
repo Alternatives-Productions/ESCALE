@@ -1,0 +1,101 @@
+"""Per-user settings — profile, DCC paths, preferences.
+
+Stored outside any project, per machine/user:
+
+- Linux/macOS: ``$XDG_CONFIG_HOME/escale/settings.yaml`` (default ``~/.config``)
+- Windows:     ``%APPDATA%/ESCALE/settings.yaml``
+- Override:    ``$ESCALE_USER_CONFIG`` (full path to the YAML file)
+"""
+
+from __future__ import annotations
+
+import copy
+import getpass
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+_FILENAME = "settings.yaml"
+
+
+def defaults() -> dict:
+    """Fresh default user settings."""
+    try:
+        login = getpass.getuser()
+    except Exception:  # pragma: no cover - exotic environments
+        login = "user"
+    return {
+        "display_name": "",
+        "login": login,
+        "email": "",
+        "role": "",
+        "dcc": {"houdini": "", "maya": "", "nuke": "", "resolve": ""},
+        "preferences": {
+            "default_view": "list",        # list | grid
+            "open_after_save": "stay",     # stay | open
+            "text_size": 14.5,             # px, 13-16
+        },
+        "variables": {},
+        "last_project": "",
+    }
+
+
+def settings_path() -> Path:
+    """Where the user settings file lives on this machine."""
+    override = os.environ.get("ESCALE_USER_CONFIG")
+    if override:
+        return Path(override)
+    if sys.platform == "win32":  # pragma: no cover - not exercised on CI
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+        return base / "ESCALE" / _FILENAME
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "escale" / _FILENAME
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    """Recursively merge *extra* over *base* (dicts only)."""
+    out = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def load() -> dict:
+    """Load user settings, merged over defaults. Missing/broken file -> defaults."""
+    path = settings_path()
+    base = defaults()
+    if not path.exists():
+        return base
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except Exception:
+        return base
+    if not isinstance(data, dict):
+        return base
+    return _merge(base, data)
+
+
+def save(settings: dict) -> Path | None:
+    """Write *settings* to disk. Returns the path, or None if unwritable."""
+    path = settings_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            yaml.dump(settings, f, default_flow_style=False, sort_keys=False,
+                      allow_unicode=True)
+        return path
+    except OSError:
+        return None
+
+
+def update(**changes) -> dict:
+    """Load, apply top-level *changes*, save, and return the result."""
+    settings = _merge(load(), copy.deepcopy(changes))
+    save(settings)
+    return settings

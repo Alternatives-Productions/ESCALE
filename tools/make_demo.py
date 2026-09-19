@@ -47,9 +47,65 @@ def _backdate(dirpath: Path, n: int):
     f.write_text(yaml.safe_dump(data, sort_keys=False))
 
 
+def _fill(path: Path, kb: int):
+    """Give a demo file a plausible size (deterministic, cheap)."""
+    path.write_bytes(b"ESCALE-demo\n" * max(1, kb * 1024 // 12))
+
+
+def _publish_some(entity, dept_status: dict, rng, users):
+    """Publish 1-2 products for departments the demo marks done."""
+    from escale.core.publish import products_for, publish
+    from escale.core.versioning import list_versions
+
+    table = products_for(entity)
+    dept_map = {}
+    for ptype, spec in table.items():
+        dept_map.setdefault(str(spec.get("dept", "")).lower(), []).append(ptype)
+    alias = {"model": "modeling", "anim": "animation", "light": "lighting",
+             "comp": "compositing", "fx": "fx", "layout": "layout",
+             "lookdev": "lookdev", "rig": "rigging", "texture": "texturing"}
+    for dept, st in dept_status.items():
+        if st != "done":
+            continue
+        ptypes = dept_map.get(alias.get(dept, dept), [])
+        if not ptypes:
+            continue
+        versions = list_versions(entity, dept, "main")
+        if not versions:
+            continue
+        for i in range(rng.randint(1, 2)):
+            publish(entity, ptypes[0], [versions[-1].path],
+                    comment=f"published from {dept}/main v{versions[-1].version:04d}",
+                    user=users[rng.randint(0, len(users) - 1)])
+
+
+def _media_for_asset(asset, rng):
+    pb = asset.playblasts_path()
+    pb.mkdir(parents=True, exist_ok=True)
+    _fill(pb / f"{asset.full_name}_lookdev_main_v0004.mp4", 88)
+    _fill(pb / f"{asset.full_name}_model_main_v0002.mp4", 26)
+    _fill(pb / "beauty_hero.png", 41)
+
+
+def _media_for_shot(shot, rng):
+    pb = shot.playblasts_path()
+    pb.mkdir(parents=True, exist_ok=True)
+    _fill(pb / f"{shot.full_name}_anim_main_v0003.mp4", 64)
+    aov = shot.renders_path() / "light" / "v0002" / "beauty"
+    aov.mkdir(parents=True, exist_ok=True)
+    for frame in range(1001, 1006):
+        _fill(aov / f"{shot.full_name}_beauty.{frame}.exr", 18)
+    rd = shot.renders_path()
+    _fill(rd / f"{shot.full_name}_comp_main_v0001.mov", 120)
+
+
 def build(root: Path) -> Path:
+    import random
+
     from escale.core import Asset, Project, Shot, save_version
     from escale.core.config import Config
+
+    rng = random.Random(7)
 
     root = Path(root)
     if root.exists():
@@ -91,11 +147,15 @@ def build(root: Path) -> Path:
             status[dep] = "done" if n >= 6 else "wip"
             pool = _COMMENTS[dep]
             for k in range(n):
-                save_version(a, dep, "main", ".hip", comment=pool[min(k, len(pool) - 1)], user=_USERS[(k + i) % len(_USERS)])
+                sf = save_version(a, dep, "main", ".hip", comment=pool[min(k, len(pool) - 1)], user=_USERS[(k + i) % len(_USERS)])
+                _fill(sf, rng.randint(2, 60))
             _backdate(a.scenefiles_path(dep, "main"), i)
         meta = Config.get_entity_metadata(a.path)
         meta["dept_status"] = status
         Config.set_entity_metadata(a.path, meta)
+        _publish_some(a, status, rng, _USERS)
+        if name in ("battleTank", "spaceMarine", "hangarBay"):
+            _media_for_asset(a, rng)
 
     sdepts = cfg["departments"]["shot"]
     seqdefs = {"sq0010": [10, 20, 30, 40], "sq0020": [10, 20, 30], "sq0030": [10, 20, 30, 40, 50]}
@@ -112,11 +172,16 @@ def build(root: Path) -> Path:
                 status[dep] = "done" if n >= 5 else "wip"
                 pool = _COMMENTS[dep]
                 for k in range(n):
-                    save_version(sh, dep, "main", ".hip", comment=pool[min(k, len(pool) - 1)], user=_USERS[(k + i) % len(_USERS)])
+                    sf = save_version(sh, dep, "main", ".hip", comment=pool[min(k, len(pool) - 1)], user=_USERS[(k + i) % len(_USERS)])
+                    _fill(sf, rng.randint(2, 60))
                 _backdate(sh.scenefiles_path(dep, "main"), i)
             meta = Config.get_entity_metadata(sh.path)
             meta["dept_status"] = status
+            meta["frames"] = rng.randint(48, 160)
             Config.set_entity_metadata(sh.path, meta)
+            _publish_some(sh, status, rng, _USERS)
+            if sq == "sq0010" and shn in (10, 20):
+                _media_for_shot(sh, rng)
     return root
 
 

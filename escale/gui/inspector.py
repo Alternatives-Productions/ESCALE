@@ -1,0 +1,347 @@
+"""Inspector — right panel with Details / Activity for the current selection."""
+
+from __future__ import annotations
+
+from qtpy.QtCore import Qt, Signal
+from qtpy.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from escale.core.status import STATUS_LABELS
+from escale.gui import icons, theme
+from escale.gui.browser import cap
+from escale.gui.thumb import ThumbWidget
+from escale.gui.widgets import (
+    Avatar,
+    EmptyState,
+    KVRow,
+    LatestTag,
+    Pill,
+    ProgressSegments,
+    Tag,
+    btn,
+    clear_layout,
+    fmt_bytes,
+    hline,
+    label,
+    rel_time,
+    set_cls,
+    vstr,
+)
+
+
+class TimelineEntry(QWidget):
+    clicked = Signal()
+
+    def __init__(self, version, pad: int, latest: bool, wip: bool,
+                 selected: bool, first: bool, last: bool, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet(
+            f"TimelineEntry {{ background: {theme.RED_SOFT if selected else 'transparent'};"
+            f"border-radius: 8px; }}"
+            + ("" if selected else
+               f"TimelineEntry:hover {{ background: {theme.HOVER}; }}"))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(10)
+
+        rail = QWidget()
+        rail.setFixedWidth(20)
+        rl = QVBoxLayout(rail)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+        top_line = QFrame()
+        top_line.setFixedSize(2, 13)
+        top_line.setStyleSheet(
+            f"background: {'transparent' if first else theme.LINE};")
+        rl.addWidget(top_line, 0, Qt.AlignmentFlag.AlignHCenter)
+        dot = QFrame()
+        dot.setFixedSize(10, 10)
+        dot.setStyleSheet(
+            f"background: {theme.WARN if wip else theme.OK};"
+            f"border: 2px solid {theme.PANEL}; border-radius: 5px;")
+        rl.addWidget(dot, 0, Qt.AlignmentFlag.AlignHCenter)
+        bottom_line = QFrame()
+        bottom_line.setFixedWidth(2)
+        bottom_line.setStyleSheet(
+            f"background: {'transparent' if last else theme.LINE};")
+        rl.addWidget(bottom_line, 1, Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(rail)
+
+        body = QVBoxLayout()
+        body.setContentsMargins(0, 8, 0, 14)
+        body.setSpacing(5)
+        top = QHBoxLayout()
+        top.setSpacing(7)
+        top.addWidget(Avatar(version.user or "?", 20))
+        top.addWidget(label(version.user or "—", "strong small"))
+        top.addWidget(label("saved", "dim small"))
+        top.addWidget(label(vstr(version.version, pad), "mono small"))
+        if latest:
+            top.addWidget(LatestTag())
+        top.addStretch(1)
+        body.addLayout(top)
+        if version.comment:
+            msg = label(version.comment, "small")
+            msg.setWordWrap(True)
+            body.addWidget(msg)
+        meta = label(
+            f"{version.date.strftime('%Y-%m-%d · %H:%M')} · {fmt_bytes(version.size)}",
+            "dim small")
+        body.addWidget(meta)
+        lay.addLayout(body, 1)
+
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+        # emit last: the handler may rebuild the view and delete us
+        self.clicked.emit()
+
+
+class Inspector(QWidget):
+    """340px right panel (.insp)."""
+
+    file_picked = Signal(int)
+    open_requested = Signal(str)
+    publish_requested = Signal()
+    save_requested = Signal()
+
+    def __init__(self, window, parent=None):
+        super().__init__(parent)
+        self.win = window
+        self.tab = "details"
+        self.setFixedWidth(340)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(
+            f"Inspector {{ background: {theme.PANEL};"
+            f"border-left: 1px solid {theme.LINE}; }}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        lay.addWidget(self.scroll, 1)
+
+        actions = QWidget()
+        actions.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        actions.setStyleSheet(f"border-top: 1px solid {theme.LINE};")
+        al = QHBoxLayout(actions)
+        al.setContentsMargins(16, 12, 16, 12)
+        al.setSpacing(8)
+        self._open_btn = btn("Open", "open")
+        self._open_btn.clicked.connect(self._open)
+        al.addWidget(self._open_btn, 10)
+        pub = btn("Publish", "box")
+        pub.clicked.connect(self.publish_requested.emit)
+        al.addWidget(pub, 10)
+        save = btn("Save version", "save", primary=True)
+        save.clicked.connect(self.save_requested.emit)
+        al.addWidget(save, 14)
+        lay.addWidget(actions)
+
+    # ------------------------------------------------------------------
+
+    def _open(self) -> None:
+        win = self.win
+        file = win.selected_file()
+        self.open_requested.emit(str(file.path if file else
+                                     (win.entity.path if win.entity else "")))
+
+    def render(self) -> None:
+        win = self.win
+        if win.entity is None:
+            self.scroll.setWidget(EmptyState(
+                "info", "Select something to see its details."))
+            return
+
+        vm = win.entity
+        sel = win.sel or {}
+        dept = sel.get("dept") or win.nav.get("dept")
+        task = sel.get("task") or win.nav.get("task")
+        versions = vm.versions_for(dept, task)
+        file = win.selected_file()
+        pad = win.pvm.version_padding
+
+        if file is not None:
+            title = file.filename
+            kind = "Scene file"
+        elif sel.get("type") == "task" or task:
+            title = task
+            kind = "Task"
+        elif sel.get("type") == "dept" or dept:
+            title = cap(dept)
+            kind = "Department"
+        else:
+            title = vm.full_name
+            kind = "Asset" if vm.kind == "asset" else "Shot"
+        mono_title = file is not None or kind == "Task"
+
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        thumb_wrap = QWidget()
+        tl = QVBoxLayout(thumb_wrap)
+        tl.setContentsMargins(16, 16, 16, 0)
+        thumb = ThumbWidget(vm.hue, 16 / 9, image=vm.thumbnail_image(), big=True)
+        thumb.set_radius(10)
+        tl.addWidget(thumb)
+        lay.addWidget(thumb_wrap)
+
+        head = QVBoxLayout()
+        head.setContentsMargins(18, 16, 18, 6)
+        head.setSpacing(4)
+        head.addWidget(label(kind.upper(), "insp-kind"))
+        t = label(title, "insp-title-mono" if mono_title else "insp-title")
+        t.setWordWrap(True)
+        head.addWidget(t)
+        tags = QHBoxLayout()
+        tags.setSpacing(8)
+        tags.addWidget(Tag(vm.sub if vm.kind == "asset" else vm.sequence, vm.hue,
+                           mono=vm.kind == "shot"))
+        tags.addWidget(self._status_pill(vm, sel, dept, task, file))
+        tags.addStretch(1)
+        head.addLayout(tags)
+        lay.addLayout(head)
+
+        # tabs
+        tabs = QWidget()
+        tabs_l = QHBoxLayout(tabs)
+        tabs_l.setContentsMargins(18, 8, 18, 0)
+        tabs_l.setSpacing(4)
+        for tid, text in (("details", "Details"),
+                          ("activity", f"Activity  {len(versions) or ''}".rstrip())):
+            b = QPushButton(text)
+            on = self.tab == tid
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: none;"
+                f"border-bottom: 2px solid {theme.RED if on else 'transparent'};"
+                f"color: {theme.INK if on else theme.MUTE}; font-weight: 600;"
+                f"padding: 9px 10px; }}"
+                f"QPushButton:hover {{ color: {theme.INK}; }}")
+            b.clicked.connect(lambda _=False, i=tid: self._set_tab(i))
+            tabs_l.addWidget(b)
+        tabs_l.addStretch(1)
+        lay.addWidget(tabs)
+        lay.addWidget(hline())
+
+        sec = QVBoxLayout()
+        sec.setContentsMargins(18, 14, 18, 20)
+        sec.setSpacing(2)
+        if self.tab == "details":
+            self._details(sec, vm, sel, dept, task, file, pad)
+        else:
+            self._activity(sec, vm, dept, task, versions, file, pad)
+        lay.addLayout(sec)
+        lay.addStretch(1)
+        self.scroll.setWidget(host)
+
+    # ------------------------------------------------------------------
+
+    def _set_tab(self, tab: str) -> None:
+        self.tab = tab
+        self.render()
+
+    def _status_pill(self, vm, sel, dept, task, file) -> Pill:
+        win = self.win
+        if file is not None:
+            wip = win.version_is_wip(vm, dept, task, file)
+            return Pill("In progress" if wip else "Approved", "warn" if wip else "ok")
+        if (sel.get("type") == "dept" or (dept and not task)) and dept:
+            slabel, skind = STATUS_LABELS[vm.dept_status.get(dept, "empty")]
+            return Pill(slabel, skind)
+        last = vm.latest_version()
+        if last is None:
+            return Pill("Not started", "faint")
+        wip = win.version_is_wip(vm, dept, task, last)
+        return Pill("In progress" if wip else "Approved", "warn" if wip else "ok")
+
+    def _details(self, sec, vm, sel, dept, task, file, pad) -> None:
+        if file is not None:
+            sec.addWidget(KVRow("Version", vstr(file.version, pad), mono=True))
+            sec.addWidget(KVRow("Comment", file.comment or "—"))
+            userw = QWidget()
+            ul = QHBoxLayout(userw)
+            ul.setContentsMargins(0, 0, 0, 0)
+            ul.setSpacing(8)
+            ul.addWidget(Avatar(file.user or "?", 18))
+            ul.addWidget(label(file.user or "—"))
+            ul.addStretch(1)
+            sec.addWidget(KVRow("Saved by", userw))
+            sec.addWidget(KVRow("Date", file.date.strftime("%Y-%m-%d %H:%M")))
+            sec.addWidget(KVRow("Size", fmt_bytes(file.size)))
+            sec.addWidget(KVRow("Department", cap(dept)))
+            sec.addWidget(KVRow("Task", task, mono=True))
+            sec.addWidget(KVRow("Location", str(file.path.parent), mono=True, last=True))
+            return
+
+        prog_wrap = QVBoxLayout()
+        prog_wrap.setSpacing(10)
+        prog_head = QHBoxLayout()
+        prog_head.addWidget(label("Completion", "strong"))
+        prog_head.addStretch(1)
+        c = vm.completion
+        prog_head.addWidget(label(f"{c['done']}/{c['total']} approved", "dim small"))
+        prog_wrap.addLayout(prog_head)
+        prog_wrap.addWidget(ProgressSegments(vm.dept_status, c["pct"]))
+        sec.addLayout(prog_wrap)
+        sec.addSpacing(10)
+        sec.addWidget(hline())
+
+        sec.addWidget(KVRow("Name", vm.full_name, mono=True))
+        if vm.kind == "asset":
+            sec.addWidget(KVRow("Type", vm.sub))
+        else:
+            seq_label = next((s["label"] for s in self.win.pvm.sequences
+                              if s["code"] == vm.sequence), "")
+            sec.addWidget(KVRow("Type", seq_label or vm.sequence))
+            if vm.frames:
+                start = int(self.win.pvm.project.config.get("start_frame", 1001))
+                sec.addWidget(KVRow(
+                    "Frame range",
+                    f"{start} – {start + int(vm.frames)}  ({vm.frames} f)", mono=True))
+        sec.addWidget(KVRow("Versions", vm.total_versions))
+        last = vm.latest_version()
+        sec.addWidget(KVRow(
+            "Last update",
+            f"{rel_time(last.date)} by {last.user}" if last and last.user
+            else (rel_time(last.date) if last else "—")))
+        if dept:
+            wrap = QWidget()
+            wl = QHBoxLayout(wrap)
+            wl.setContentsMargins(0, 0, 0, 0)
+            wl.setSpacing(8)
+            wl.addWidget(label(cap(dept)))
+            slabel, skind = STATUS_LABELS[vm.dept_status.get(dept, "empty")]
+            wl.addWidget(Pill(slabel, skind))
+            wl.addStretch(1)
+            sec.addWidget(KVRow("Department", wrap))
+        if task:
+            sec.addWidget(KVRow("Task", task, mono=True))
+        sec.addWidget(KVRow("Location", str(vm.path), mono=True, last=True))
+
+    def _activity(self, sec, vm, dept, task, versions, file, pad) -> None:
+        if not versions:
+            sec.addWidget(label(
+                "Open a task to see who saved what, and when.", "dim small"))
+            return
+        ordered = list(reversed(versions))
+        for i, v in enumerate(ordered):
+            wip = self.win.version_is_wip(vm, dept, task, v)
+            entry = TimelineEntry(
+                v, pad, latest=i == 0, wip=wip,
+                selected=bool(file and file.version == v.version),
+                first=i == 0, last=i == len(ordered) - 1)
+            entry.clicked.connect(
+                lambda ver=v.version: self.file_picked.emit(ver))
+            sec.addWidget(entry)
