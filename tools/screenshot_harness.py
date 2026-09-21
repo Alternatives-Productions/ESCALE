@@ -130,6 +130,16 @@ def main() -> None:
     dlg.grab().save(str(OUT / "v02_dialog_new_asset.png"))
     dlg.reject()
 
+    # 13 — landing page (generative backdrop offscreen; video only live)
+    from escale.gui.landing import Landing
+    landing = Landing()
+    landing._video = None   # deterministic backdrop for the screenshot
+    landing.resize(1500, 940)
+    landing.show()
+    pump(app)
+    landing.grab().save(str(OUT / "v02_landing.png"))
+    landing.close()
+
     for f in sorted(OUT.glob("v02_*.png")):
         print(f, f.stat().st_size)
 
