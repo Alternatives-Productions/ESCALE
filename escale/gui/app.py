@@ -1,4 +1,9 @@
-"""Application entry: fonts, stylesheet, project resolution, main window."""
+"""Application entry: fonts, stylesheet, landing-first window flow.
+
+The app always starts on the Landing page (create / browse / recent);
+``--project PATH`` skips straight into that project. The project button
+in the browser's sidebar leads back to the landing.
+"""
 
 from __future__ import annotations
 
@@ -10,38 +15,46 @@ from escale.core.exceptions import ProjectNotFoundError
 from escale.core.project import Project
 
 
-def _resolve_project(explicit: str | None, settings: dict):
-    """Project from --project, else the last one opened; None if neither."""
-    candidates = []
-    if explicit:
-        candidates.append(explicit)
-    last = settings.get("last_project", "")
-    if last:
-        candidates.append(last)
-    for candidate in candidates:
-        try:
-            return Project.load(Path(candidate))
-        except ProjectNotFoundError:
-            continue
-    return None
+class _AppFlow:
+    """Keeps the landing and main windows alive and switches between them."""
+
+    def __init__(self):
+        self.landing = None
+        self.window = None
+
+    def show_landing(self) -> None:
+        from escale.gui.landing import Landing
+
+        self.landing = Landing()
+        self.landing.project_opened.connect(self.open_project)
+        self.landing.show()
+        if self.window is not None:
+            self.window.close()
+            self.window = None
+
+    def open_project(self, project) -> None:
+        from escale.gui.main_window import MainWindow
+
+        core_user.remember_project(project.name, project.abbreviation,
+                                   project.root)
+        self.window = MainWindow(project, core_user.load())
+        self.window.home_requested.connect(self.show_landing)
+        self.window.show()
+        if self.landing is not None:
+            self.landing.close()
+            self.landing = None
 
 
 def launch(project_path: str | None = None) -> int:
     from qtpy.QtGui import QFont
-    from qtpy.QtWidgets import QApplication, QMessageBox
+    from qtpy.QtWidgets import QApplication
 
     from escale.gui import theme
-    from escale.gui.dialogs import NewProjectDialog
-    from escale.gui.main_window import MainWindow
 
-    if project_path is None:
-        args = [a for a in sys.argv[1:] if not a.startswith("-")]
-        if "--project" in sys.argv:
-            idx = sys.argv.index("--project")
-            if idx + 1 < len(sys.argv):
-                project_path = sys.argv[idx + 1]
-        elif args:
-            project_path = args[0]
+    if project_path is None and "--project" in sys.argv:
+        idx = sys.argv.index("--project")
+        if idx + 1 < len(sys.argv):
+            project_path = sys.argv[idx + 1]
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("ESCALE")
@@ -54,20 +67,15 @@ def launch(project_path: str | None = None) -> int:
     app.setFont(font)
     app.setStyleSheet(theme.stylesheet(base))
 
-    project = _resolve_project(project_path, settings)
-    if project is None:
-        dlg = NewProjectDialog(None, str(Path.home()))
-        if not dlg.exec() or dlg.result_data is None:
-            return 1
-        d = dlg.result_data
+    flow = _AppFlow()
+    project = None
+    if project_path:
         try:
-            project = Project.create(Path(d["root"]) / d["name"],
-                                     d["name"], d["abbr"])
-        except OSError as exc:
-            QMessageBox.critical(None, "ESCALE", f"Could not create project: {exc}")
-            return 1
-
-    core_user.update(last_project=str(project.root))
-    window = MainWindow(project, core_user.load())
-    window.show()
+            project = Project.load(Path(project_path))
+        except ProjectNotFoundError:
+            project = None
+    if project is not None:
+        flow.open_project(project)
+    else:
+        flow.show_landing()
     return app.exec()

@@ -38,6 +38,27 @@ def test_update_deep_merges(tmp_path, monkeypatch):
     assert settings["preferences"]["default_view"] == "list"
 
 
+def test_remember_project(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    user_settings.remember_project("ADEPT", "ADP", "/projects/ADEPT")
+    user_settings.remember_project("Helix", "HLX", "/projects/Helix")
+    # re-opening an existing project moves it to the front, no duplicate
+    user_settings.remember_project("ADEPT", "ADP", "/projects/ADEPT")
+    s = user_settings.load()
+    roots = [r["root"] for r in s["recent_projects"]]
+    assert roots == ["/projects/ADEPT", "/projects/Helix"]
+    assert s["last_project"] == "/projects/ADEPT"
+
+
+def test_remember_project_limit(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    for i in range(7):
+        user_settings.remember_project(f"P{i}", "PPP", f"/p/{i}")
+    s = user_settings.load()
+    assert len(s["recent_projects"]) == 5
+    assert s["recent_projects"][0]["root"] == "/p/6"
+
+
 def test_broken_file_falls_back(tmp_path, monkeypatch):
     path = _isolate(tmp_path, monkeypatch)
     path.parent.mkdir(parents=True)

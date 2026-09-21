@@ -21,3 +21,6 @@ escale/gui/assets/fonts/local/
 
 # CIFS/SMB silly-rename ghosts (working tree lives on a network share)
 .__smbfile*
+
+# machine-local media (landing background video): never commit
+escale/gui/assets/media/

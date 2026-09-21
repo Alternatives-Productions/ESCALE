@@ -39,6 +39,7 @@ def defaults() -> dict:
         },
         "variables": {},
         "last_project": "",
+        "recent_projects": [],   # [{name, abbr, root}], newest first
     }
 
 
@@ -97,5 +98,18 @@ def save(settings: dict) -> Path | None:
 def update(**changes) -> dict:
     """Load, apply top-level *changes*, save, and return the result."""
     settings = _merge(load(), copy.deepcopy(changes))
+    save(settings)
+    return settings
+
+
+def remember_project(name: str, abbr: str, root, limit: int = 5) -> dict:
+    """Record a project at the top of the recent list (deduped by root)."""
+    settings = load()
+    root = str(root)
+    recents = [r for r in settings.get("recent_projects", [])
+               if isinstance(r, dict) and str(r.get("root")) != root]
+    recents.insert(0, {"name": name, "abbr": abbr, "root": root})
+    settings["recent_projects"] = recents[:limit]
+    settings["last_project"] = root
     save(settings)
     return settings

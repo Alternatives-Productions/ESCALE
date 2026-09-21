@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qtpy.QtCore import Qt, QUrl
+from qtpy.QtCore import Qt, QUrl, Signal
 from qtpy.QtGui import QDesktopServices
 from qtpy.QtWidgets import (
     QHBoxLayout,
@@ -29,7 +29,6 @@ from escale.gui.browser import BrowserPage, cap
 from escale.gui.dialogs import (
     CreateAssetDialog,
     CreateShotDialog,
-    NewProjectDialog,
     SimplePrompt,
 )
 from escale.gui.export_page import ExportPage
@@ -89,6 +88,8 @@ class PlaceholderPage(QWidget):
 
 
 class MainWindow(QMainWindow):
+    home_requested = Signal()   # back to the landing page
+
     def __init__(self, project, user_settings: dict, parent=None):
         super().__init__(parent)
         self.pvm = ProjectVM(project)
@@ -112,7 +113,7 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar(self.pvm, user_settings.get("login", ""))
         self.sidebar.page_selected.connect(self.set_page)
         self.sidebar.entity_selected.connect(self.select_entity)
-        self.sidebar.new_project.connect(self.new_project)
+        self.sidebar.new_project.connect(self.home_requested.emit)
         self.sidebar.settings_clicked.connect(lambda: self.set_page("settings"))
         root_lay.addWidget(self.sidebar)
 
@@ -403,28 +404,6 @@ class MainWindow(QMainWindow):
                    if s.full_name == shot.full_name), None)
         self.toast(f"Created shot · {shot.full_name}")
         self.select_entity(vm)
-
-    def new_project(self) -> None:
-        default_root = str(Path(str(self.pvm.project.root)).parent)
-        dlg = NewProjectDialog(self, default_root)
-        if not dlg.exec() or dlg.result_data is None:
-            return
-        d = dlg.result_data
-        root = Path(d["root"]) / d["name"]
-        try:
-            project = Project.create(root, d["name"], d["abbr"])
-        except (EscaleError, OSError) as exc:
-            QMessageBox.warning(self, "New project", str(exc))
-            return
-        core_user.update(last_project=str(root))
-        self.pvm = ProjectVM(project)
-        self.sidebar.pvm = self.pvm
-        self.entity = None
-        self.nav = {}
-        self.sel = None
-        self.toast(f"Scaffolded project · {d['name']} [{d['abbr']}]")
-        self.sidebar.rebuild_tree()
-        self.render()
 
     # -- settings / variables persistence -----------------------------------
 
