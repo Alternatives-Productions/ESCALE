@@ -142,9 +142,10 @@ def build(root: Path) -> Path:
         for i, dep in enumerate(adepts):
             n = sizes[i]
             if n == 0:
-                status[dep] = "empty"
+                status[dep] = "todo"
                 continue
-            status[dep] = "done" if n >= 6 else "wip"
+            status[dep] = {6: "done", 5: "cbb", 4: "review", 3: "retake",
+                           1: "ready"}.get(min(n, 6), "wip")
             pool = _COMMENTS[dep]
             for k in range(n):
                 sf = save_version(a, dep, "main", ".hip", comment=pool[min(k, len(pool) - 1)], user=_USERS[(k + i) % len(_USERS)])
@@ -167,9 +168,9 @@ def build(root: Path) -> Path:
             for i, dep in enumerate(sdepts):
                 n = [3, 6, 2, 4, 1][i]
                 if n == 0:
-                    status[dep] = "empty"
+                    status[dep] = "todo"
                     continue
-                status[dep] = "done" if n >= 5 else "wip"
+                status[dep] = {6: "done", 5: "done", 4: "review", 1: "omit"}.get(n, "wip")
                 pool = _COMMENTS[dep]
                 for k in range(n):
                     sf = save_version(sh, dep, "main", ".hip", comment=pool[min(k, len(pool) - 1)], user=_USERS[(k + i) % len(_USERS)])

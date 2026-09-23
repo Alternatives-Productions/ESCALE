@@ -13,7 +13,6 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from escale.core.status import STATUS_LABELS
 from escale.gui import icons, theme
 from escale.gui.browser import cap
 from escale.gui.thumb import ThumbWidget
@@ -28,6 +27,7 @@ from escale.gui.widgets import (
     label,
     LatestTag,
     Pill,
+    StatusPill,
     ProgressSegments,
     rel_time,
     set_cls,
@@ -258,12 +258,14 @@ class Inspector(QWidget):
         if file is not None:
             wip = win.version_is_wip(vm, dept, task, file)
             return Pill("In progress" if wip else "Approved", "warn" if wip else "ok")
-        if (sel.get("type") == "dept" or (dept and not task)) and dept:
-            slabel, skind = STATUS_LABELS[vm.dept_status.get(dept, "empty")]
-            return Pill(slabel, skind)
+        if dept and (task or sel.get("type") == "dept" or not task):
+            pill = StatusPill(vm.status_of(dept, task))
+            pill.menu_requested.connect(
+                lambda pos: win.browser.status_menu_at(pos, vm, dept, task))
+            return pill
         last = vm.latest_version()
         if last is None:
-            return Pill("Not started", "faint")
+            return Pill("Todo", "todo")
         wip = win.version_is_wip(vm, dept, task, last)
         return Pill("In progress" if wip else "Approved", "warn" if wip else "ok")
 
@@ -323,12 +325,26 @@ class Inspector(QWidget):
             wl.setContentsMargins(0, 0, 0, 0)
             wl.setSpacing(8)
             wl.addWidget(label(cap(dept)))
-            slabel, skind = STATUS_LABELS[vm.dept_status.get(dept, "empty")]
-            wl.addWidget(Pill(slabel, skind))
+            pill = StatusPill(vm.status_of(dept))
+            pill.menu_requested.connect(
+                lambda pos: self.win.browser.status_menu_at(pos, vm, dept))
+            wl.addWidget(pill)
             wl.addStretch(1)
             sec.addWidget(KVRow("Department", wrap))
         if task:
-            sec.addWidget(KVRow("Task", task, mono=True))
+            wrap = QWidget()
+            wl = QHBoxLayout(wrap)
+            wl.setContentsMargins(0, 0, 0, 0)
+            wl.setSpacing(8)
+            name = label(task)
+            set_cls(name, "mono")
+            wl.addWidget(name)
+            pill = StatusPill(vm.status_of(dept, task))
+            pill.menu_requested.connect(
+                lambda pos: self.win.browser.status_menu_at(pos, vm, dept, task))
+            wl.addWidget(pill)
+            wl.addStretch(1)
+            sec.addWidget(KVRow("Task", wrap))
         sec.addWidget(KVRow("Location", str(vm.path), mono=True, last=True))
 
     def _activity(self, sec, vm, dept, task, versions, file, pad) -> None:

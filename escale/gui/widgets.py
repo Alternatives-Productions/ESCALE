@@ -11,6 +11,7 @@ from datetime import datetime
 from qtpy.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from qtpy.QtGui import QColor, QFontMetrics, QPainter, QTransform
 from qtpy.QtWidgets import (
+    QMenu,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -22,6 +23,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core.status import STATUS_LABELS, STATUS_MEANING, STATUSES
 from escale.gui import icons, theme
 
 # ---------------------------------------------------------------------------
@@ -131,7 +133,9 @@ class ElidedLabel(QLabel):
 # Pills / tags / avatars
 # ---------------------------------------------------------------------------
 
-_PILL_COLORS = {"ok": theme.OK, "warn": theme.WARN, "faint": theme.MUTE}
+_PILL_COLORS = {"ok": theme.OK, "warn": theme.WARN, "faint": theme.MUTE,
+                **theme.STATUS_COLORS}
+_PILL_QUIET = ("faint",) + theme.STATUS_QUIET   # no tint behind the text
 
 
 class Pill(QLabel):
@@ -140,12 +144,64 @@ class Pill(QLabel):
     def __init__(self, text: str, kind: str = "faint", parent=None):
         super().__init__(parent)
         color = _PILL_COLORS.get(kind, theme.MUTE)
-        bg = theme.hexa(color, 0.14) if kind != "faint" else theme.PANEL2
+        bg = theme.hexa(color, 0.14) if kind not in _PILL_QUIET else theme.PANEL2
         self.setText(f"● {text}")
         self.setStyleSheet(
             f"color: {color}; background: {bg}; border-radius: 10px;"
             f"padding: 2px 9px; font-weight: 700; font-size: 11px;"
         )
+
+
+class StatusPill(Pill):
+    """A department's status pill that can be changed: one click (or a
+    right-click) asks for the status menu."""
+
+    menu_requested = Signal(object)   # global QPoint
+
+    def __init__(self, status: str, parent=None):
+        text, kind = STATUS_LABELS.get(status, (status, "faint"))
+        super().__init__(text, kind, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(f"{STATUS_MEANING.get(status, '')}\nClick to change the status")
+
+    def _global(self, event):
+        try:
+            return event.globalPosition().toPoint()
+        except AttributeError:  # pragma: no cover - Qt5 bindings
+            return event.globalPos()
+
+    def mousePressEvent(self, event) -> None:
+        event.accept()   # the row underneath does not get this click
+        if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            self.menu_requested.emit(self._global(event))
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        event.accept()   # a fast second click is not a second menu
+
+
+def status_menu(parent: QWidget, current: str, forced: bool, pick,
+                auto_label: str = "Automatic (from versions and publishes)") -> QMenu:
+    """THE PROTOCOL statuses in workflow order (current one checked, meaning
+    as tooltip) + an *auto_label* entry to drop a hand-set one.
+    ``pick(status_or_None)`` is called with the choice."""
+    menu = QMenu(parent)
+    menu.setCursor(Qt.CursorShape.PointingHandCursor)
+    menu.setToolTipsVisible(True)
+    for status in STATUSES:
+        text, _kind = STATUS_LABELS[status]
+        action = menu.addAction(f"\u25cf {text}")
+        action.setToolTip(STATUS_MEANING[status])
+        action.setCheckable(True)
+        action.setChecked(status == current)
+        action.triggered.connect(lambda *_, s=status: pick(s))
+    menu.addSeparator()
+    auto = menu.addAction(auto_label)
+    auto.setToolTip("Drop the hand-set status and follow the rules again")
+    auto.setCheckable(True)
+    auto.setChecked(not forced)
+    auto.setEnabled(forced)
+    auto.triggered.connect(lambda *_: pick(None))
+    return menu
 
 
 class Tag(QLabel):
@@ -434,13 +490,13 @@ class ProgressSegments(QWidget):
         lay.setSpacing(10)
         track = QHBoxLayout()
         track.setSpacing(3)
-        colors = {"done": theme.OK, "wip": theme.WARN, "empty": theme.PANEL2}
         for dept, st in statuses.items():
             seg = QFrame()
             seg.setFixedHeight(8)
-            seg.setToolTip(f"{dept}: {st}")
-            seg.setStyleSheet(
-                f"background: {colors.get(st, theme.PANEL2)}; border-radius: 3px;")
+            seg.setToolTip(f"{dept}: {STATUS_LABELS.get(st, (st,))[0]}")
+            color = theme.PANEL2 if st in theme.STATUS_QUIET else \
+                theme.STATUS_COLORS.get(st, theme.PANEL2)
+            seg.setStyleSheet(f"background: {color}; border-radius: 3px;")
             seg.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             track.addWidget(seg)
         lay.addLayout(track, 1)

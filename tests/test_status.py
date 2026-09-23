@@ -19,9 +19,9 @@ def asset(project):
     return Asset.create(project, "char", "spaceMarine")
 
 
-def test_all_empty_by_default(asset):
+def test_all_todo_by_default(asset):
     st = status.dept_statuses(asset)
-    assert set(st.values()) == {"empty"}
+    assert set(st.values()) == {"todo"}
     assert set(st) == set(asset.project.config["departments"]["asset"])
 
 
@@ -29,7 +29,7 @@ def test_versions_make_wip(asset):
     save_version(asset, "Modeling", "main", ".hip")
     st = status.dept_statuses(asset)
     assert st["Modeling"] == "wip"
-    assert st["Rigging"] == "empty"
+    assert st["Rigging"] == "todo"
 
 
 def test_publish_makes_done(asset, tmp_path):
@@ -49,14 +49,80 @@ def test_sidecar_override_wins(asset):
     assert status.dept_statuses(asset)["Modeling"] == "wip"
 
 
+def test_dept_overrides_lists_hand_set_statuses(asset):
+    assert status.dept_overrides(asset) == {}
+    status.set_dept_status(asset, "Modeling", "done")
+    status.set_dept_status(asset, "Rigging", "retake")
+    assert status.dept_overrides(asset) == {"Modeling": "done", "Rigging": "retake"}
+    status.set_dept_status(asset, "Modeling", None)
+    assert status.dept_overrides(asset) == {"Rigging": "retake"}
+
+
+def test_every_protocol_status_can_be_forced(asset):
+    for st in status.STATUSES:
+        status.set_dept_status(asset, "Modeling", st)
+        assert status.dept_statuses(asset)["Modeling"] == st
+        assert st in status.STATUS_LABELS and st in status.STATUS_MEANING
+
+
+def test_legacy_empty_reads_as_todo(asset):
+    from escale.core.config import Config
+    Config.set_entity_metadata(asset.path, {"dept_status": {"Modeling": "empty",
+                                                            "Rigging": "bogus"}})
+    assert status.dept_statuses(asset)["Modeling"] == "todo"
+    assert status.dept_statuses(asset)["Rigging"] == "todo"   # bogus ignored
+    assert status.dept_overrides(asset) == {"Modeling": "todo"}
+    status.set_dept_status(asset, "Fur", "empty")            # legacy spelling accepted
+    assert status.dept_overrides(asset)["Fur"] == "todo"
+
+
+def test_task_inherits_department_status(asset):
+    save_version(asset, "Modeling", "main", ".hip")
+    asset.create_task("Modeling", "review")
+    assert status.task_statuses(asset, "Modeling") == {"main": "wip", "review": "wip"}
+    status.set_dept_status(asset, "Modeling", "retake")
+    assert status.task_statuses(asset, "Modeling") == {"main": "retake", "review": "retake"}
+
+
+def test_task_override_only_changes_that_task(asset):
+    save_version(asset, "Modeling", "main", ".hip")
+    asset.create_task("Modeling", "review")
+    status.set_task_status(asset, "Modeling", "review", "done")
+    assert status.task_statuses(asset, "Modeling") == {"main": "wip", "review": "done"}
+    assert status.dept_statuses(asset)["Modeling"] == "wip"      # department untouched
+    assert status.task_overrides(asset) == {"Modeling": {"review": "done"}}
+    assert status.task_overrides(asset, "Modeling") == {"review": "done"}
+    status.set_task_status(asset, "Modeling", "review", None)
+    assert status.task_statuses(asset, "Modeling")["review"] == "wip"
+    assert status.task_overrides(asset) == {}
+
+
+def test_task_override_accepts_legacy_and_rejects_unknown(asset):
+    asset.create_task("Modeling", "main")
+    status.set_task_status(asset, "Modeling", "main", "empty")
+    assert status.task_statuses(asset, "Modeling")["main"] == "todo"
+    with pytest.raises(ValueError):
+        status.set_task_status(asset, "Modeling", "main", "finished")
+
+
 def test_set_invalid_status_raises(asset):
     with pytest.raises(ValueError):
         status.set_dept_status(asset, "Modeling", "finished")
 
 
 def test_completion_weights():
-    c = status.completion({"a": "done", "b": "wip", "c": "empty", "d": "empty"})
+    c = status.completion({"a": "done", "b": "wip", "c": "todo", "d": "todo"})
     assert c == {"pct": 38, "done": 1, "active": 2, "total": 4}
+
+
+def test_completion_protocol_statuses():
+    c = status.completion({"a": "cbb", "b": "review", "c": "retake",
+                           "d": "ready", "e": "omit"})
+    # omit is dropped from the total; cbb counts as approved
+    assert c["total"] == 4
+    assert c["done"] == 1
+    assert c["active"] == 3            # ready is not started
+    assert c["pct"] == round((1 + 0.75 + 0.5 + 0) / 4 * 100)
 
 
 def test_publish_records_user(asset, tmp_path):
