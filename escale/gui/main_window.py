@@ -2,7 +2,9 @@
 
 Pages live in ``self.pages`` (id -> widget) on a stacked widget. The core
 pages are fixed; plugin pages (see :mod:`escale.core.plugins`) are mounted
-between Export and Variables and re-mounted whenever Settings are saved.
+between Export and Protocol and re-mounted whenever Settings are saved or a
+switch is flipped in the plugin popover. A plugin may also have no page and
+only hook into the shell (``register_opener``, ``register_file_action``).
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from escale.gui.dialogs import (
 from escale.gui.export_page import ExportPage
 from escale.gui.inspector import Inspector
 from escale.gui.media_page import MediaPage
+from escale.gui.plugin_menu import PluginPopover
 from escale.gui.protocol_page import ProtocolPage
 from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import Sidebar
@@ -87,6 +90,7 @@ class MainWindow(QMainWindow):
         self.sidebar.entity_selected.connect(self.select_entity)
         self.sidebar.new_project.connect(self.home_requested.emit)
         self.sidebar.settings_clicked.connect(lambda: self.set_page("settings"))
+        self.sidebar.plugins_clicked.connect(self.show_plugin_menu)
         root_lay.addWidget(self.sidebar)
 
         frame = QVBoxLayout()
@@ -112,7 +116,11 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.pages: dict[str, QWidget] = {}
         self.plugins: list = []                 # PluginInfo, enabled + mounted
+        self.plugin_modules: dict = {}           # id -> the loaded plugin module
         self.plugin_errors: dict[str, str] = {}  # id -> why it failed to load
+        self.openers: dict[str, tuple] = {}     # ".hip" -> (callable, label)
+        self.file_actions: list[tuple] = []     # (group, label, handler(dept, task))
+        self._plugin_popover = None
         # production = browser + inspector side by side
         prod = QWidget()
         pl = QHBoxLayout(prod)
@@ -127,6 +135,7 @@ class MainWindow(QMainWindow):
         self.browser.task_add_requested.connect(self.add_task)
         self.browser.dept_add_requested.connect(self.add_department)
         self.browser.status_change_requested.connect(self.set_status)
+        self.browser.file_action_requested.connect(self.run_file_action)
         pl.addWidget(self.browser, 1)
         self.inspector = Inspector(self)
         self.inspector.file_picked.connect(self._pick_file)
@@ -172,11 +181,12 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(widget)
 
     def mount_plugins(self) -> None:
-        """(Re)build the plugin pages from the user's switches.
+        """(Re)build the plugin pages and hooks from the user's switches.
 
-        Disabled or broken plugins get no page; a plugin whose code fails is
-        recorded in ``plugin_errors`` (shown in Settings) and skipped, so one
-        bad plugin never blocks the window.
+        Disabled or broken plugins get nothing; a plugin whose code fails is
+        recorded in ``plugin_errors`` (shown in Settings and the popover) and
+        skipped, so one bad plugin never blocks the window. A plugin without
+        ``create_page`` gets no sidebar entry — only its ``activate`` hooks.
         """
         for info in self.plugins:
             widget = self.pages.pop(info.id, None)
@@ -184,30 +194,95 @@ class MainWindow(QMainWindow):
                 self.stack.removeWidget(widget)
                 widget.deleteLater()
         self.plugins = []
+        self.plugin_modules = {}
         self.plugin_errors = {}
+        self.openers = {}
+        self.file_actions = []
         mounted = []
         for info in core_plugins.enabled(settings=self.user_settings):
             try:
                 module = core_plugins.load_module(info)
-                page = module.create_page(self)
-                if not callable(getattr(page, "render", None)):
-                    raise PluginError(f"{info.name}: page has no render() method")
+                page = None
+                if callable(getattr(module, "create_page", None)):
+                    page = module.create_page(self)
+                    if not callable(getattr(page, "render", None)):
+                        raise PluginError(f"{info.name}: page has no render() method")
+                if callable(getattr(module, "activate", None)):
+                    module.activate(self)
             except PluginError as exc:
                 log.error("plugin %s not mounted: %s", info.id, exc)
                 self.plugin_errors[info.id] = str(exc)
                 continue
             except Exception as exc:  # a plugin's bug must never take the app down
-                log.exception("plugin %s crashed in create_page", info.id)
+                log.exception("plugin %s crashed while mounting", info.id)
                 self.plugin_errors[info.id] = (
                     f"{info.name}: {type(exc).__name__}: {exc}")
                 continue
-            self._add_page(info.id, page)
+            if page is not None:
+                self._add_page(info.id, page)
+                mounted.append((info.id, info.icon, info.name))
             self.plugins.append(info)
-            mounted.append((info.id, info.icon, info.name))
-        log.info("plugins mounted: %s", ", ".join(m[0] for m in mounted) or "none")
+            self.plugin_modules[info.id] = module
+        log.info("plugins on: %s (pages: %s)",
+                 ", ".join(p.id for p in self.plugins) or "none",
+                 ", ".join(m[0] for m in mounted) or "none")
         self.sidebar.set_plugin_pages(mounted)
         if self.page not in self.pages:
             self.page = "production"
+
+    def register_opener(self, extensions, handler, label: str = "") -> None:
+        """Let a plugin open some file types itself (``handler(path) -> bool``;
+        False = fall back to the system). Extensions are matched lowercase."""
+        for ext in extensions:
+            self.openers[str(ext).lower()] = (handler, label)
+        log.debug("opener %s for %s", label or handler, ", ".join(extensions))
+
+    def register_file_action(self, label: str, handler, group: str = "") -> None:
+        """Add an entry to the right-click menu of the files level (the task
+        folder in Production): ``handler(dept, task)``. Entries sharing a
+        *group* sit in a submenu named after it (e.g. Houdini ▸ Create…)."""
+        self.file_actions.append((group, label, handler))
+        log.debug("file action %s%s", f"{group} > " if group else "", label)
+
+    def run_file_action(self, handler, dept: str, task: str) -> None:
+        try:
+            handler(dept, task)
+        except Exception:  # a plugin's bug must never take the app down
+            log.exception("file action failed on %s/%s", dept, task)
+            self.toast("This action failed — see the terminal log (-v)")
+
+    def plugin_status(self, plugin_id: str) -> str:
+        """One line from a mounted plugin's optional ``status(window)``."""
+        module = self.plugin_modules.get(plugin_id)
+        fn = getattr(module, "status", None)
+        if not callable(fn):
+            return ""
+        try:
+            return str(fn(self) or "")
+        except Exception as exc:
+            log.warning("plugin %s status() failed: %s", plugin_id, exc)
+            return ""
+
+    def toggle_plugin(self, plugin_id: str, on: bool) -> None:
+        """Flip one switch now: saved, re-mounted, shown."""
+        core_plugins.set_enabled(self.user_settings, plugin_id, on)
+        core_user.save(self.user_settings)
+        self.settings_page.note_plugin_switch(plugin_id, on)
+        log.info("plugin %s switched %s", plugin_id, "on" if on else "off")
+        self.mount_plugins()
+        self.render()
+        name = next((p.name for p in core_plugins.discover() if p.id == plugin_id),
+                    plugin_id)
+        self.toast(f"{name}: {'on' if on else 'off'}")
+
+    def show_plugin_menu(self) -> None:
+        log.debug("plugin popover")
+        self._plugin_popover = PluginPopover(self)
+        self._plugin_popover.pop_above(self.sidebar.plug)
+
+    def open_plugin_settings(self) -> None:
+        self.set_page("settings")
+        self.settings_page.show_section("user", "plugins")
 
     def page_title(self, page: str) -> str:
         for info in self.plugins:
@@ -311,9 +386,19 @@ class MainWindow(QMainWindow):
     # -- actions -----------------------------------------------------------
 
     def open_path(self, path: str) -> None:
-        if path:
-            log.debug("open in system: %s", path)
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        if not path:
+            return
+        opener = self.openers.get(Path(path).suffix.lower())
+        if opener is not None and Path(path).is_file():
+            handler, plugin_label = opener
+            log.debug("open with %s: %s", plugin_label or "plugin", path)
+            try:
+                if handler(path):
+                    return
+            except Exception:  # a plugin's bug must never take the app down
+                log.exception("opener %s failed on %s", plugin_label, path)
+        log.debug("open in system: %s", path)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def play_media(self, item) -> None:
         if item.path:

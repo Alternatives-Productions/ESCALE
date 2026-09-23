@@ -1,12 +1,18 @@
 # ESCALE plugins
 
-A plugin adds a **page** to ESCALE — a button in the sidebar between Export
-and Variables, and the screen it opens. Variables, Macro and USD Layering,
-which ship with ESCALE, are plugins built exactly this way; Variables is a
-complete working page, the other two are placeholders — use them as templates.
+A plugin adds something optional to ESCALE: a **page** (a button in the
+sidebar between Export and Protocol, and the screen it opens), **hooks** into
+the shell (open some file types itself, add entries to the right-click menu
+of a task folder), or both. Houdini, Variables, Macro and USD Layering, which
+ship with ESCALE, are plugins built exactly this way; Houdini (hooks only —
+a file opener, a right-click submenu, a helper module, no page) and Variables
+(a page) are complete, the other two are placeholders — use them as
+templates.
 
-Plugins are switched on and off per user in **Settings → User → Plugins**.
-Nothing is loaded for a plugin that is off.
+Plugins are switched on and off per user in **Settings → User → Plugins**,
+or straight from the **plug button** at the bottom of the sidebar (a popover
+listing every plugin, what it is doing, and its switch). Nothing is loaded
+for a plugin that is off.
 
 ## Where plugins live
 
@@ -28,7 +34,7 @@ One folder, two files:
 ```
 my_plugin/
 ├── plugin.yaml   # the manifest — what ESCALE shows before loading anything
-└── plugin.py     # the code — one function, create_page(window)
+└── plugin.py     # the code — create_page(window) and/or activate(window)
 ```
 
 ### plugin.yaml
@@ -76,6 +82,29 @@ def create_page(window):
 optional inspector) and calls `refresh()` from `render()`; you can also
 return any plain `QWidget` with your own `render()` if you prefer.
 
+A plugin needs `create_page` **or** `activate` (or both) — a plugin with no
+page gets no sidebar button and only hooks into the shell, like Houdini.
+
+The optional extras:
+
+- **`activate(window)`** — called once when the plugin is mounted (and again
+  whenever plugins are re-mounted from Settings or the plug button). Use it
+  to hook into the shell:
+  - **claim file types**: `window.register_opener((".hip", ".hipnc"),
+    handler, "Houdini")` makes double-clicking such a file anywhere in ESCALE
+    call `handler(path)` instead of the system's default program (return
+    `False` to fall back to it);
+  - **add right-click entries to a task folder** (the files level of
+    Production): `window.register_file_action("Create empty scene…",
+    handler, group="Houdini")` — `handler(dept, task)` is called with the
+    folder the user right-clicked in; entries sharing a `group` sit in a
+    submenu named after it.
+- **`status(window) -> str`** — one line shown under the plugin's name in
+  the plug button's popover (Houdini shows which install is in use).
+- **Sibling modules** — a plugin folder is loaded as a package, so
+  `plugin.py` can `from . import helper` any other `.py` it ships with. Keep
+  the Qt-free logic there (it is easy to test; see `houdini/houdini_app.py`).
+
 ### What `window` gives you
 
 `window` is the main window. The useful bits:
@@ -96,11 +125,12 @@ versioning`) rather than re-implementing naming or versioning in a plugin.
 
 ## Loading and troubleshooting
 
-- Plugins are discovered when a project opens and again when you press
-  **Save changes** in Settings. Drop a new folder in, save Settings (or
-  reopen the project) and it appears.
-- A plugin with a broken manifest or code shows up in Settings → Plugins with
-  the error in red and no switch; the rest of ESCALE is unaffected.
+- Plugins are discovered when a project opens, when you press **Save
+  changes** in Settings, and each time the plug button's popover opens. Drop
+  a new folder in, open the popover (or save Settings) and it appears.
+- A plugin with a broken manifest or code shows up in Settings → Plugins and
+  in the popover with the error in red and no switch; the rest of ESCALE is
+  unaffected.
 - Folders starting with `.` or `_` are ignored, as is any folder without a
   `plugin.yaml` or `plugin.py`.
 - `python -m pytest tests/test_plugins.py` checks discovery and the switches.

@@ -1,0 +1,9 @@
+# ESCALE plugin manifest — see ../README.md
+id: houdini
+name: Houdini
+icon: cube
+description: Right-click in a task folder to create an empty Houdini scene (.hip / .hipnc / .hiplc) as a PROTOCOL version; double-click one to open it in Houdini — whatever version is installed. No page of its own.
+version: 0.1.0
+author: Alternatives Productions
+order: 5
+enabled: true
