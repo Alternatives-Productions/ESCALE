@@ -1,6 +1,13 @@
 """Landing page — the first screen: create a project, browse one, or jump
 back into a recent one. Background video (``assets/media/intro.mp4``,
 machine-local, never committed) with a generative fallback backdrop.
+
+The video is NOT shown through a ``QVideoWidget``: that widget is a native
+window container, and Qt stacks those above every sibling widget no matter
+the z-order — the cards and buttons ended up hidden behind the footage.
+Instead frames are pulled from a ``QVideoSink`` and painted in
+``paintEvent`` like any other backdrop, so the shade and the content stay
+on top.
 """
 
 from __future__ import annotations
@@ -140,8 +147,9 @@ class Landing(QWidget):
         self.setMinimumSize(760, 560)
         self.setStyleSheet(f"background: {BG};")
 
-        self._video = None
+        self._video = None      # QVideoSink while footage is active
         self._player = None
+        self._frame = None      # latest decoded frame as a QImage
         if INTRO_VIDEO.exists():
             self._setup_video()
 
@@ -235,18 +243,17 @@ class Landing(QWidget):
 
     def _setup_video(self) -> None:
         try:
-            from qtpy.QtMultimedia import QAudioOutput, QMediaPlayer
-            from qtpy.QtMultimediaWidgets import QVideoWidget
+            from qtpy.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
         except ImportError:
             return
-        self._video = QVideoWidget(self)
-        self._video.setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+        self._video = QVideoSink(self)
+        self._video.videoFrameChanged.connect(self._on_frame)
         self._player = QMediaPlayer(self)
         audio = QAudioOutput(self)
         audio.setMuted(True)
         self._audio = audio
         self._player.setAudioOutput(audio)
-        self._player.setVideoOutput(self._video)
+        self._player.setVideoSink(self._video)
         self._player.setSource(QUrl.fromLocalFile(str(INTRO_VIDEO)))
         try:
             self._player.setLoops(QMediaPlayer.Loops.Infinite)
@@ -260,20 +267,35 @@ class Landing(QWidget):
             self._player.setPosition(0)
             self._player.play()
 
+    def _on_frame(self, frame) -> None:
+        if not frame.isValid():
+            return
+        image = frame.toImage()
+        if image.isNull():
+            return
+        self._frame = image
+        self.update()
+
     def resizeEvent(self, event) -> None:
         rect = self.rect()
-        if self._video is not None:
-            self._video.setGeometry(rect)
         self._overlay.setGeometry(rect)
         self._content.setGeometry(rect)
         super().resizeEvent(event)
 
     def paintEvent(self, event) -> None:
-        # generative backdrop when there is no video
         p = QPainter(self)
         w, h = self.width(), self.height()
         p.fillRect(self.rect(), QColor(BG))
-        if self._video is None:
+        if self._video is not None and self._frame is not None:
+            # cover the window, keep aspect (KeepAspectRatioByExpanding)
+            img = self._frame
+            scale = max(w / img.width(), h / img.height())
+            dw, dh = img.width() * scale, img.height() * scale
+            target = QRectF((w - dw) / 2, (h - dh) / 2, dw, dh)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawImage(target, img)
+        elif self._video is None:
+            # generative backdrop when there is no video
             glow = QRadialGradient(QPointF(w * 0.5, h * 0.42), max(w, h) * 0.55)
             c = QColor(theme.RED)
             c.setAlphaF(0.12)
