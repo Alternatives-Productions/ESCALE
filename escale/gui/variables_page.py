@@ -19,14 +19,15 @@ from escale.gui import icons, theme
 from escale.gui.browser import cap
 from escale.gui.dialogs import NewVariableDialog, line_edit
 from escale.gui.widgets import (
+    btn,
     ChipRow,
+    clear_layout,
     ElidedLabel,
     EmptyState,
-    PathBar,
-    Tag,
-    btn,
-    clear_layout,
     label,
+    PathBar,
+    swap_widget,
+    Tag,
 )
 
 
@@ -204,7 +205,7 @@ class VariablesPage(QWidget):
             tl.addWidget(row)
         lay.addWidget(table)
         lay.addStretch(1)
-        self.scroll.setWidget(host)
+        swap_widget(self.scroll, host)
         self._render_insp(cur, variables)
 
     def _filter(self, value: str) -> None:

@@ -68,6 +68,17 @@ def main() -> None:
     win.select_entity(tank)
     shot("prod_departments")
 
+    # 1b — a department expanded in place, then the task level
+    win.browser._open_depts.add(f"{tank.id}/model")
+    win.sel = {"type": "dept", "dept": "model"}
+    win.render()
+    shot("prod_departments_expanded")
+    win.browser._open_depts.clear()
+    win.nav = {"dept": "model"}
+    win.sel = None
+    win.render()
+    shot("prod_tasks")
+
     # 2 — Production, file list level
     win.nav = {"dept": "model", "task": "main"}
     win.sel = {"type": "file", "dept": "model", "task": "main",

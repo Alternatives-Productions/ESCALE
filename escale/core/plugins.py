@@ -21,6 +21,7 @@ calls :func:`load_module` only for the plugins the user switched on.
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import re
 import shutil
@@ -40,6 +41,7 @@ README = "README.md"
 ENV_PATH = "ESCALE_PLUGIN_PATH"
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -173,8 +175,15 @@ def discover(dirs: list[Path] | None = None) -> list[PluginInfo]:
             if not (child / MANIFEST).exists() and not (child / ENTRY).exists():
                 continue   # just a folder, not a plugin
             info = read_manifest(child, builtin=(base == builtin))
+            if info.id in found:
+                log.debug("plugin %s at %s overrides %s", info.id, child,
+                          found[info.id].path)
+            if info.error:
+                log.warning("plugin %s (%s): %s", info.id, child, info.error)
             found[info.id] = info
-    return sorted(found.values(), key=lambda i: (i.order, i.name.lower(), i.id))
+    plugins = sorted(found.values(), key=lambda i: (i.order, i.name.lower(), i.id))
+    log.debug("plugins found: %s", ", ".join(p.id for p in plugins) or "none")
+    return plugins
 
 
 # -- on / off -------------------------------------------------------------
@@ -227,4 +236,5 @@ def load_module(info: PluginInfo) -> ModuleType:
         raise PluginError(f"{info.name}: {type(exc).__name__}: {exc}") from exc
     if not callable(getattr(module, "create_page", None)):
         raise PluginError(f"{info.name}: {ENTRY} has no create_page(window) function")
+    log.debug("plugin %s loaded from %s", info.id, entry)
     return module

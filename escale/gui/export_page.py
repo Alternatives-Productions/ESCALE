@@ -16,19 +16,20 @@ from escale.gui import icons, theme
 from escale.gui.browser import cap
 from escale.gui.widgets import (
     Avatar,
+    btn,
     ChipRow,
+    clear_layout,
     ElidedLabel,
     EmptyState,
+    fmt_bytes,
     FmtTag,
     GroupHeader,
+    label,
     LatestTag,
     PathBar,
-    Tag,
-    btn,
-    clear_layout,
-    fmt_bytes,
-    label,
     rel_time,
+    swap_widget,
+    Tag,
     vstr,
 )
 
@@ -93,9 +94,11 @@ class ProductRow(QFrame):
         self.clicked.emit()
 
     def mouseDoubleClickEvent(self, event) -> None:
-        super().mouseDoubleClickEvent(event)
-        # emit last: the handler may rebuild the view and delete us
-        self.opened.emit()
+        # no super(): QWidget's default re-sends the event as a press, which
+        # would fire clicked (and a rebuild) a second time. Emit last.
+        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.opened.emit()
 
 
 class ExportPage(QWidget):
@@ -175,7 +178,7 @@ class ExportPage(QWidget):
         vm = self.win.entity
         clear_layout(self._chips_host.layout())
         if vm is None:
-            self.scroll.setWidget(EmptyState(
+            swap_widget(self.scroll, EmptyState(
                 "box", "Choose an asset or shot to see its published products "
                        "(USD, ABC, EXR…)."))
             self._render_insp(None, None)
@@ -198,7 +201,7 @@ class ExportPage(QWidget):
             cur = shown[0]
 
         if not shown:
-            self.scroll.setWidget(EmptyState(
+            swap_widget(self.scroll, EmptyState(
                 "box", f"Nothing published for this {vm.kind} yet. Use Publish "
                        f"to export USD / ABC / EXR products."))
             self._render_insp(vm, None)
@@ -256,7 +259,7 @@ class ExportPage(QWidget):
                     tl.addWidget(row)
         lay.addWidget(table)
         lay.addStretch(1)
-        self.scroll.setWidget(host)
+        swap_widget(self.scroll, host)
         self._render_insp(vm, cur)
 
     def _toggle(self, fmt: str, open_: bool) -> None:

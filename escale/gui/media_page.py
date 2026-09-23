@@ -16,19 +16,20 @@ from escale.gui import icons, theme
 from escale.gui.browser import cap
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
+    btn,
     ChipRow,
+    clear_layout,
     ElidedLabel,
     EmptyState,
     FlowGridLayout,
+    fmt_bytes,
     GroupHeader,
     KVRow,
-    PathBar,
-    Tag,
-    btn,
-    clear_layout,
-    fmt_bytes,
     label,
+    PathBar,
     rel_time,
+    swap_widget,
+    Tag,
     vstr,
 )
 
@@ -106,9 +107,11 @@ class MediaCard(QFrame):
         self.clicked.emit()
 
     def mouseDoubleClickEvent(self, event) -> None:
-        super().mouseDoubleClickEvent(event)
-        # emit last: the handler may rebuild the view and delete us
-        self.played.emit()
+        # no super(): QWidget's default re-sends the event as a press, which
+        # would fire clicked (and a rebuild) a second time. Emit last.
+        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.played.emit()
 
 
 class MediaPage(QWidget):
@@ -192,7 +195,7 @@ class MediaPage(QWidget):
         chips_lay = self._chips_host.layout()
         clear_layout(chips_lay)
         if vm is None:
-            self.scroll.setWidget(EmptyState(
+            swap_widget(self.scroll, EmptyState(
                 "film", "Choose an asset or shot to see its renders, "
                         "playblasts and movies."))
             self._render_insp(None, None)
@@ -216,7 +219,7 @@ class MediaPage(QWidget):
             cur = shown[0]
 
         if not shown:
-            self.scroll.setWidget(EmptyState(
+            swap_widget(self.scroll, EmptyState(
                 "film", f"No media for this {vm.kind} yet. Render or playblast "
                         f"a version to see it here."))
             self._render_insp(vm, None)
@@ -248,7 +251,7 @@ class MediaPage(QWidget):
                 lay.addWidget(grid_host)
                 lay.addSpacing(14)
         lay.addStretch(1)
-        self.scroll.setWidget(host)
+        swap_widget(self.scroll, host)
         self._render_insp(vm, cur)
 
     def _toggle(self, dept: str, open_: bool) -> None:

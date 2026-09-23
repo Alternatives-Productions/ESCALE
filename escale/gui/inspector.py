@@ -19,19 +19,20 @@ from escale.gui.browser import cap
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
     Avatar,
+    btn,
+    clear_layout,
     EmptyState,
+    fmt_bytes,
+    hline,
     KVRow,
+    label,
     LatestTag,
     Pill,
     ProgressSegments,
-    Tag,
-    btn,
-    clear_layout,
-    fmt_bytes,
-    hline,
-    label,
     rel_time,
     set_cls,
+    swap_widget,
+    Tag,
     vstr,
 )
 
@@ -158,7 +159,7 @@ class Inspector(QWidget):
     def render(self) -> None:
         win = self.win
         if win.entity is None:
-            self.scroll.setWidget(EmptyState(
+            swap_widget(self.scroll, EmptyState(
                 "info", "Select something to see its details."))
             return
 
@@ -244,7 +245,7 @@ class Inspector(QWidget):
             self._activity(sec, vm, dept, task, versions, file, pad)
         lay.addLayout(sec)
         lay.addStretch(1)
-        self.scroll.setWidget(host)
+        swap_widget(self.scroll, host)
 
     # ------------------------------------------------------------------
 
