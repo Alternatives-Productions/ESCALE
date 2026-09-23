@@ -156,6 +156,20 @@ def parse_asset_name(name: str) -> dict:
     }
 
 
+_DEPARTMENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
+
+
+def validate_department_name(name: str) -> tuple[bool, str]:
+    """A department folder name: letters and digits only, starting with a
+    letter (``Modeling``, ``FX``, ``lookdev2``). Returns (is_valid, error)."""
+    if not name:
+        return False, "Department name is empty"
+    if not _DEPARTMENT_RE.match(name):
+        return False, (f"Department name '{name}' must be letters and digits only, "
+                       f"starting with a letter (no spaces or symbols)")
+    return True, ""
+
+
 def validate_asset_name(name: str) -> tuple[bool, str]:
     """Validate a full asset name. Returns (is_valid, error_message)."""
     try:

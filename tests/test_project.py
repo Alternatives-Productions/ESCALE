@@ -69,6 +69,17 @@ def test_path_properties(project):
 def test_department_properties(project):
     assert "Modeling" in project.asset_departments
     assert "Animation" in project.shot_departments
+
+
+def test_add_department_to_config(project):
+    assert project.add_department("asset", "Groom") is True
+    assert project.asset_departments[-1] == "Groom"
+    assert project.add_department("asset", "Groom") is False     # already listed
+    reloaded = Project.load(project.root)
+    assert "Groom" in reloaded.asset_departments                 # saved to disk
+    assert "Groom" not in reloaded.shot_departments
+    with pytest.raises(ValueError):
+        project.add_department("scene", "Groom")
     assert "main" in project.default_tasks
 
 

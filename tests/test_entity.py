@@ -90,6 +90,19 @@ def test_asset_list_departments_and_tasks(project):
     assert a.list_tasks("Modeling") == ["main"]
 
 
+def test_create_department(project):
+    a = Asset.create(project, "char", "hero")
+    path = a.create_department("Groom")
+    assert path == a.department_path("Groom") and path.is_dir()
+    assert a.list_departments() == ["Groom"]
+    assert a.list_tasks("Groom") == []          # empty until a task is added
+    with pytest.raises(EntityExistsError):
+        a.create_department("Groom")
+    for bad in ("", "my dept", "2d", "look-dev"):
+        with pytest.raises(NamingError):
+            a.create_department(bad)
+
+
 def test_create_task_default_is_main(project):
     a = Asset.create(project, "char", "hero")
     path = a.create_task("modeling")

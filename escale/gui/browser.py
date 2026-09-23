@@ -391,6 +391,7 @@ class BrowserPage(QWidget):
     open_requested = Signal(str)
     view_changed = Signal(str)
     task_add_requested = Signal(str)     # department
+    dept_add_requested = Signal()
     status_change_requested = Signal(str, object, object)   # dept, task | None, status | None
 
     def __init__(self, window, parent=None):
@@ -503,7 +504,22 @@ class BrowserPage(QWidget):
                                                  depth=1))
         host.lay.addWidget(table)
         host.lay.addStretch(1)
+        host.lay.addLayout(self._add_row("Add department", self._request_dept))
+        self._level_menu(host, [("Add department…", self._request_dept)])
         return host
+
+    def _add_row(self, text: str, handler) -> QHBoxLayout:
+        """A bottom-right 'Add …' button under a level."""
+        row = QHBoxLayout()
+        row.addStretch(1)
+        add = btn(text, "plus")
+        add.clicked.connect(lambda *_: handler())
+        row.addWidget(add)
+        return row
+
+    def _request_dept(self) -> None:
+        log.debug("menu: add department")
+        self.dept_add_requested.emit()
 
     def _toggle_dept(self, key: str) -> None:
         if key in self._open_depts:
@@ -604,15 +620,16 @@ class BrowserPage(QWidget):
         show.triggered.connect(lambda *_: self.open_requested.emit(str(folder)))
         menu.exec(pos)
 
-    def _level_menu(self, host: QWidget, dept: str) -> None:
-        """Right-click on the empty part of the task level: add a task."""
+    def _level_menu(self, host: QWidget, actions: list) -> None:
+        """Right-click on the empty part of a level: the given
+        ``(label, handler)`` entries."""
         host.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
         def show(local):
-            log.debug("menu: task level of %s", dept)
+            log.debug("menu: level background")
             menu = self._menu()
-            add = menu.addAction("Add task…")
-            add.triggered.connect(lambda *_: self._request_task(dept))
+            for text, handler in actions:
+                menu.addAction(text).triggered.connect(lambda *_, h=handler: h())
             menu.exec(host.mapToGlobal(local))
 
         host.customContextMenuRequested.connect(show)
@@ -621,7 +638,7 @@ class BrowserPage(QWidget):
 
     def _dept_level(self, vm, dept: str) -> QWidget:
         host = LevelHost()
-        self._level_menu(host, dept)
+        self._level_menu(host, [("Add task…", lambda: self._request_task(dept))])
         tasks = vm.depts.get(dept, {})
         host.header(f"Tasks in {cap(dept)}",
                     "Double-click a task to see its scene files · right-click to add one"
@@ -643,6 +660,7 @@ class BrowserPage(QWidget):
             table.add_row(self._task_row(vm, dept, task, versions, pad))
         host.lay.addWidget(table)
         host.lay.addStretch(1)
+        host.lay.addLayout(self._add_row("Add task", lambda: self._request_task(dept)))
         return host
 
     # -- level: files ------------------------------------------------------

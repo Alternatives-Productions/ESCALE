@@ -257,6 +257,56 @@ class CreateAssetDialog(Modal):
         self.accept()
 
 
+_DEPT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
+
+
+class NewDepartmentDialog(Modal):
+    """Name a new department for an entity — this one only, or for every
+    asset / shot of the project (added to the project config)."""
+
+    def __init__(self, parent, entity_name: str, kind: str, existing: list[str]):
+        super().__init__(parent, "New department", entity_name)
+        self.result_data = None
+        self._existing = {e.lower() for e in existing}
+        self.name = line_edit("Groom", mono=True)
+        self.name.textChanged.connect(lambda _: self._sync())
+        self.body.addWidget(field("Department", self.name,
+                                  "letters and digits · e.g. Groom, FX, Lookdev"))
+        self.hint = label("", "faint small")
+        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.body.addWidget(self.hint)
+        plural = "assets" if kind == "asset" else "shots"
+        self.scope = PillRow([("entity", f"This {kind} only", None),
+                              ("project", f"All {plural} of the project", None)],
+                             "entity")
+        self.body.addWidget(field("Applies to", self.scope,
+                                  "project-wide = added to the default departments"))
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create department", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.name.setFocus()
+        self._sync()
+
+    def _sync(self) -> None:
+        name = self.name.text().strip()
+        ok = bool(_DEPT_RE.match(name))
+        exists = name.lower() in self._existing
+        mark_state(self.name, "" if name == "" else
+                   ("valid" if ok and not exists else "invalid"))
+        self.hint.setText("already exists" if exists else
+                          ("" if ok or name == "" else
+                           "letters and digits only, starting with a letter"))
+        self.create.setEnabled(ok and not exists)
+
+    def _create(self) -> None:
+        self.result_data = {"department": self.name.text().strip(),
+                            "scope": self.scope.value()}
+        self.accept()
+
+
 class NewTaskDialog(Modal):
     """Name a new task inside a department (default ``main``)."""
 
