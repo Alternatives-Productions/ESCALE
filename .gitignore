@@ -12,8 +12,9 @@ venv/
 .DS_Store
 /docs
 /claude
-# local Claude/agent session settings
+# local Claude/agent session settings + instructions + memory (never public)
 .claude/
+CLAUDE.md
 PROTOCOL.md
 
 # machine-local fonts (non-redistributable faces like Satoshi): never commit
