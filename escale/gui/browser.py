@@ -23,7 +23,7 @@ from qtpy.QtWidgets import (
 )
 
 from escale.core.entity import DEFAULT_TASK
-from escale.core.status import STATUS_LABELS
+from escale.core.status import INACTIVE
 from escale.gui import icons, theme
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
@@ -35,12 +35,14 @@ from escale.gui.widgets import (
     PathBar,
     Pill,
     Seg2,
+    StatusPill,
     btn,
     clear_layout,
     fmt_bytes,
     label,
     rel_time,
     set_cls,
+    status_menu,
     swap_widget,
     vstr,
 )
@@ -389,6 +391,7 @@ class BrowserPage(QWidget):
     open_requested = Signal(str)
     view_changed = Signal(str)
     task_add_requested = Signal(str)     # department
+    status_change_requested = Signal(str, object, object)   # dept, task | None, status | None
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
@@ -460,23 +463,26 @@ class BrowserPage(QWidget):
 
     def _entity_level(self, vm) -> QWidget:
         host = LevelHost()
-        started = sum(1 for s in vm.dept_status.values() if s != "empty")
+        started = sum(1 for s in vm.dept_status.values() if s not in INACTIVE)
         host.header("Departments",
                     f"{started} of {len(vm.dept_order)} started · double-click to "
-                    f"open · arrow to expand · right-click to add a task")
+                    f"open · arrow to expand · click a status to change it · "
+                    f"right-click to add a task")
         table = FileTable(_FOLDER_COLS)
         sel = self.win.sel
         pad = self.win.pvm.version_padding
         for dept in vm.dept_order:
-            st = vm.dept_status.get(dept, "empty")
+            st = vm.dept_status.get(dept, "todo")
             tasks = vm.depts.get(dept, {})
             versions = [v for vs in tasks.values() for v in vs]
             last = max(versions, key=lambda v: v.date) if versions else None
-            slabel, skind = STATUS_LABELS[st]
             key = f"{vm.id}/{dept}"
             open_ = bool(tasks) and key in self._open_depts
+            pill = StatusPill(st)
+            pill.menu_requested.connect(
+                lambda pos, d=dept: self._status_menu(pos, vm, d, None))
             row = FolderLine(
-                cap(dept), None if st == "empty" else vm.hue, Pill(slabel, skind),
+                cap(dept), None if st in INACTIVE else vm.hue, pill,
                 f"{len(versions)} · {len(tasks)} task{'s' if len(tasks) != 1 else ''}"
                 if versions else ("—" if not tasks else f"0 · {len(tasks)} task"),
                 last.user if last else "",
@@ -509,8 +515,10 @@ class BrowserPage(QWidget):
     def _task_row(self, vm, dept: str, task: str, versions, pad: int,
                   depth: int = 0) -> FolderLine:
         last = versions[-1] if versions else None
-        wip = self.win.version_is_wip(vm, dept, task, last)
-        pill = Pill("In progress" if wip else "Approved", "warn" if wip else "ok")
+        # a task inherits its department's status unless it has its own
+        pill = StatusPill(vm.status_of(dept, task))
+        pill.menu_requested.connect(
+            lambda pos, t=task: self._status_menu(pos, vm, dept, t))
         sel = self.win.sel
         row = FolderLine(
             task, vm.hue, pill,
@@ -540,6 +548,31 @@ class BrowserPage(QWidget):
         log.debug("menu: add task in %s", dept)
         self.task_add_requested.emit(dept)
 
+    def _build_status_menu(self, vm, dept: str, task: str | None) -> QMenu:
+        if task:
+            forced = task in vm.task_overrides.get(dept, {})
+            auto = "Same as the department"
+        else:
+            forced = dept in vm.dept_overrides
+            auto = "Automatic (from versions and publishes)"
+        return status_menu(
+            self, vm.status_of(dept, task), forced,
+            lambda s: self.status_change_requested.emit(dept, task, s),
+            auto_label=auto)
+
+    def _status_submenu(self, menu: QMenu, vm, dept: str, task: str | None = None) -> None:
+        sub = self._build_status_menu(vm, dept, task)
+        sub.setTitle("Status" if not task else "Task status")
+        menu.addMenu(sub)
+
+    def status_menu_at(self, pos, vm, dept: str, task: str | None = None) -> None:
+        """Entry point for other pages (the inspector's pills)."""
+        self._status_menu(pos, vm, dept, task)
+
+    def _status_menu(self, pos, vm, dept: str, task: str | None) -> None:
+        log.debug("menu: status of %s%s", dept, f"/{task}" if task else "")
+        self._build_status_menu(vm, dept, task).exec(pos)
+
     def _dept_menu(self, pos, vm, dept: str) -> None:
         log.debug("menu: department %s", dept)
         menu = self._menu()
@@ -547,6 +580,7 @@ class BrowserPage(QWidget):
         open_.triggered.connect(lambda *_: self.nav_changed.emit({"dept": dept}))
         add = menu.addAction("Add task…")
         add.triggered.connect(lambda *_: self._request_task(dept))
+        self._status_submenu(menu, vm, dept)
         menu.addSeparator()
         folder = vm.entity.department_path(dept)
         show = menu.addAction("Open folder")
@@ -562,6 +596,7 @@ class BrowserPage(QWidget):
             lambda *_: self.nav_changed.emit({"dept": dept, "task": task}))
         add = menu.addAction("Add task…")   # a sibling in the same department
         add.triggered.connect(lambda *_: self._request_task(dept))
+        self._status_submenu(menu, vm, dept, task)   # this task only
         menu.addSeparator()
         folder = vm.entity.scenefiles_path(dept, task)
         show = menu.addAction("Open folder")

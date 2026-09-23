@@ -22,6 +22,7 @@ from qtpy.QtWidgets import (
 )
 
 from escale.core import plugins as core_plugins
+from escale.core import status as core_status
 from escale.core import templates as core_templates
 from escale.core import user_settings as core_user
 from escale.core import versioning
@@ -123,6 +124,7 @@ class MainWindow(QMainWindow):
         self.browser.open_requested.connect(self.open_path)
         self.browser.view_changed.connect(self._set_view)
         self.browser.task_add_requested.connect(self.add_task)
+        self.browser.status_change_requested.connect(self.set_status)
         pl.addWidget(self.browser, 1)
         self.inspector = Inspector(self)
         self.inspector.file_picked.connect(self._pick_file)
@@ -270,14 +272,15 @@ class MainWindow(QMainWindow):
 
     def version_is_wip(self, vm, dept, task, version) -> bool:
         """Latest version of a task reads In progress unless its department
-        is approved; older versions read Approved (they shipped)."""
+        is approved (Done / Could Be Better); older versions read Approved
+        (they shipped)."""
         if version is None:
             return True
         versions = vm.versions_for(dept, task)
         latest = versions[-1].version if versions else None
         if version.version != latest:
             return False
-        return vm.dept_status.get(dept, "empty") != "done"
+        return vm.status_of(dept, task) not in core_status.APPROVED
 
     def render(self) -> None:
         if self.page not in self.pages:
@@ -320,6 +323,33 @@ class MainWindow(QMainWindow):
             (vm.dept_order[0] if vm and vm.dept_order else DEFAULT_TASK)
         task = (self.sel or {}).get("task") or self.nav.get("task") or DEFAULT_TASK
         return dept, task
+
+    def set_status(self, dept: str, task, status) -> None:
+        """Force a department's status, or one task's own (``task`` given);
+        ``None`` = back to automatic / same as the department."""
+        vm = self.entity
+        if vm is None:
+            return
+        where = f"{dept}/{task}" if task else dept
+        try:
+            if task:
+                core_status.set_task_status(vm.entity, dept, task, status)
+            else:
+                core_status.set_dept_status(vm.entity, dept, status)
+        except (ValueError, OSError) as exc:
+            log.warning("set status of %s failed: %s", where, exc)
+            QMessageBox.warning(self, "Status", str(exc))
+            return
+        vm.invalidate()
+        if status is None:
+            label = core_status.STATUS_LABELS[vm.status_of(dept, task)][0]
+            log.info("status of %s/%s back to inherited (%s)", vm.full_name, where, label)
+            self.toast(f"{where}: {'same as department' if task else 'automatic'} · {label}")
+        else:
+            label = core_status.STATUS_LABELS[status][0]
+            log.info("status of %s/%s forced to %s", vm.full_name, where, status)
+            self.toast(f"{where}: {label}")
+        self.render()
 
     def add_task(self, dept: str) -> None:
         vm = self.entity

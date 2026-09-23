@@ -21,8 +21,9 @@ from escale.gui import theme
 log = logging.getLogger(__name__)
 
 # attributes EntityVM computes from disk on first access (see __getattr__)
-_LAZY = ("dept_order", "depts", "dept_status", "completion",
-         "total_versions", "products", "media", "frames")
+_LAZY = ("dept_order", "depts", "dept_status", "dept_overrides", "task_status",
+         "task_overrides", "completion", "total_versions", "products", "media",
+         "frames")
 
 _FMT_BUCKETS = {
     ".usd": "usd", ".usda": "usd", ".usdc": "usd",
@@ -110,6 +111,12 @@ class EntityVM:
             self.depts[dept] = tasks
 
         self.dept_status = core_status.dept_statuses(entity, self.dept_order)
+        self.dept_overrides = core_status.dept_overrides(entity)   # hand-set ones
+        self.task_overrides = core_status.task_overrides(entity)   # {dept: {task: st}}
+        self.task_status = {
+            dept: core_status.task_statuses(entity, dept, self.dept_status[dept])
+            for dept in self.dept_order
+        }
         self.completion = core_status.completion(self.dept_status)
         self.total_versions = sum(
             len(vs) for tasks in self.depts.values() for vs in tasks.values())
@@ -141,6 +148,14 @@ class EntityVM:
             self._load()
             return self.__dict__[item]
         raise AttributeError(item)
+
+    def status_of(self, dept: str | None, task: str | None = None) -> str:
+        """The status shown for a department, or for one of its tasks."""
+        if not dept:
+            return "todo"
+        if task:
+            return self.task_status.get(dept, {}).get(task, self.dept_status.get(dept, "todo"))
+        return self.dept_status.get(dept, "todo")
 
     def latest_version(self):
         latest = None

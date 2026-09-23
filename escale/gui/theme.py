@@ -34,6 +34,20 @@ OK = "#5CBF6E"
 WARN = "#E2B34A"
 
 SHOT_HUE = "#5B8DEF"
+
+# THE PROTOCOL task statuses (keys from core/status.py). todo/omit are the
+# quiet ones (muted text on the panel color, no tint).
+STATUS_COLORS = {
+    "todo": MUTE,
+    "ready": "#5B8DEF",
+    "wip": WARN,
+    "review": "#A98BF5",
+    "retake": RED,
+    "cbb": "#9FCF5C",
+    "done": OK,
+    "omit": FAINT,
+}
+STATUS_QUIET = ("todo", "omit")
 CATEGORY_HUES = {
     "char": "#D6A53C",
     "prop": "#A371F7",
