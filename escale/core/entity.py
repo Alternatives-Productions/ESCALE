@@ -87,6 +87,24 @@ class _EntityBase:
     def list_tasks(self, department: str) -> list[str]:
         return _list_subdirs(self.path / _SCENEFILES_DIR / department)
 
+    def create_department(self, department: str) -> Path:
+        """Create ``Scenefiles/<department>`` (empty — no task yet) and return it.
+
+        Letters and digits only; an existing folder raises
+        :class:`EntityExistsError`.
+        """
+        department = department.strip()
+        ok, why = naming.validate_department_name(department)
+        if not ok:
+            raise NamingError(why)
+        directory = self.department_path(department)
+        if directory.exists():
+            raise EntityExistsError(
+                f"Department '{department}' already exists on {self.full_name}")
+        folder_ops.create_directory(directory)
+        log.info("created department %s for %s", department, self.full_name)
+        return directory
+
     def create_task(self, department: str, task: str = DEFAULT_TASK) -> Path:
         """Create ``Scenefiles/<department>/<task>`` and return it.
 

@@ -74,6 +74,21 @@ class Project:
         """Persist the current config to disk."""
         Config.save(self.root, self.config)
 
+    def add_department(self, kind: str, department: str) -> bool:
+        """Append *department* to the project's default list for *kind*
+        (``asset`` / ``shot``) and save. Returns False if already listed."""
+        if kind not in ("asset", "shot"):
+            raise ValueError(f"kind must be 'asset' or 'shot', not {kind!r}")
+        depts = self.config.setdefault("departments", {})
+        listed = depts.get(kind)
+        if not isinstance(listed, list):
+            listed = []
+        if department in listed:
+            return False
+        depts[kind] = list(listed) + [department]
+        self.save_config()
+        return True
+
     # -- properties --------------------------------------------------------
 
     @property

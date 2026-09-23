@@ -35,6 +35,7 @@ from escale.gui.browser import BrowserPage, cap
 from escale.gui.dialogs import (
     CreateAssetDialog,
     CreateShotDialog,
+    NewDepartmentDialog,
     NewTaskDialog,
     SimplePrompt,
 )
@@ -124,6 +125,7 @@ class MainWindow(QMainWindow):
         self.browser.open_requested.connect(self.open_path)
         self.browser.view_changed.connect(self._set_view)
         self.browser.task_add_requested.connect(self.add_task)
+        self.browser.dept_add_requested.connect(self.add_department)
         self.browser.status_change_requested.connect(self.set_status)
         pl.addWidget(self.browser, 1)
         self.inspector = Inspector(self)
@@ -349,6 +351,44 @@ class MainWindow(QMainWindow):
             label = core_status.STATUS_LABELS[status][0]
             log.info("status of %s/%s forced to %s", vm.full_name, where, status)
             self.toast(f"{where}: {label}")
+        self.render()
+
+    def add_department(self) -> None:
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        log.debug("new department dialog for %s (existing: %s)", vm.full_name,
+                  ", ".join(vm.dept_order) or "none")
+        dlg = NewDepartmentDialog(self, vm.full_name, vm.kind, list(vm.dept_order))
+        if not dlg.exec() or dlg.result_data is None:
+            log.debug("new department cancelled")
+            return
+        dept = dlg.result_data["department"]
+        try:
+            vm.entity.create_department(dept)
+        except (EscaleError, OSError) as exc:
+            log.warning("new department failed: %s", exc)
+            QMessageBox.warning(self, "New department", str(exc))
+            return
+        if dlg.result_data["scope"] == "project":
+            try:
+                self.pvm.project.add_department(vm.kind, dept)
+            except OSError as exc:
+                log.warning("cannot save project config: %s", exc)
+                QMessageBox.warning(self, "New department",
+                                    f"Created on {vm.full_name}, but the project "
+                                    f"config could not be saved: {exc}")
+            self.pvm.reload()            # every entity now lists it
+            self.sidebar.pvm = self.pvm
+            self.entity = next((e for e in self.pvm.assets + self.pvm.shots
+                                if e.id == vm.id), vm)
+            self.toast(f"Created department · {dept} (all {vm.kind}s)")
+        else:
+            vm.invalidate()
+            self.toast(f"Created department · {dept}")
+        self.nav = {}
+        self.sel = {"type": "dept", "dept": dept}
         self.render()
 
     def add_task(self, dept: str) -> None:
