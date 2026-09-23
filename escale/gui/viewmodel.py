@@ -7,6 +7,7 @@ after a write (save version, publish…).
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from escale.core import media as core_media
@@ -16,6 +17,12 @@ from escale.core import versioning
 from escale.core.config import Config
 from escale.core.entity import Asset
 from escale.gui import theme
+
+log = logging.getLogger(__name__)
+
+# attributes EntityVM computes from disk on first access (see __getattr__)
+_LAZY = ("dept_order", "depts", "dept_status", "completion",
+         "total_versions", "products", "media", "frames")
 
 _FMT_BUCKETS = {
     ".usd": "usd", ".usda": "usd", ".usdc": "usd",
@@ -76,7 +83,15 @@ class EntityVM:
     # -- lazy data ---------------------------------------------------------
 
     def invalidate(self) -> None:
+        """Forget everything read from disk; the next access re-scans.
+
+        The lazy attributes must actually be dropped: ``__getattr__`` only
+        runs for *missing* attributes, so a stale ``depts`` would otherwise
+        be served forever (a task created from the app never showed up).
+        """
         self._loaded = False
+        for key in _LAZY:
+            self.__dict__.pop(key, None)
 
     def _load(self) -> None:
         if self._loaded:
@@ -115,12 +130,14 @@ class EntityVM:
         meta = Config.get_entity_metadata(entity.path)
         self.frames = meta.get("frames") if isinstance(meta, dict) else None
         self._loaded = True
+        log.debug("scanned %s: %d departments, %d tasks, %d versions",
+                  self.full_name, len(self.dept_order),
+                  sum(len(t) for t in self.depts.values()), self.total_versions)
 
     # -- convenience -------------------------------------------------------
 
     def __getattr__(self, item):
-        if item in ("dept_order", "depts", "dept_status", "completion",
-                    "total_versions", "products", "media", "frames"):
+        if item in _LAZY:
             self._load()
             return self.__dict__[item]
         raise AttributeError(item)

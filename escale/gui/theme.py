@@ -196,6 +196,11 @@ QLineEdit:disabled {{ color: {FAINT}; }}
 
 /* -- scroll areas ----------------------------------------------------- */
 QScrollArea {{ border: none; }}
+QMenu {{ background: {PANEL}; border: 1px solid {LINE2}; border-radius: 10px; padding: 6px; }}
+QMenu::item {{ color: {INK}; padding: 7px 26px 7px 12px; border-radius: 7px; font-weight: 600; }}
+QMenu::item:selected {{ background: {HOVER}; }}
+QMenu::item:disabled {{ color: {FAINT}; }}
+QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 4px; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: #3a3b41; border-radius: 4px; min-height: 30px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}

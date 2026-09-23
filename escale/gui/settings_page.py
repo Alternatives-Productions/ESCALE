@@ -23,11 +23,12 @@ from escale.gui.dialogs import PillRow, line_edit
 from escale.gui.sidebar import NavItem
 from escale.gui.widgets import (
     Avatar,
-    PathBar,
     btn,
     clear_layout,
     hline,
     label,
+    PathBar,
+    swap_widget,
 )
 
 _SUBS = {
@@ -177,7 +178,7 @@ class SettingsPage(QWidget):
             self._render_plugins()
         else:
             self._render_prefs()
-        self.scroll.setWidget(host)
+        swap_widget(self.scroll, host)
 
     def _render_nav(self) -> None:
         clear_layout(self._nav)

@@ -33,6 +33,10 @@ py -m pip install qtpy PySide6 pyyaml
 py -m escale.gui
 ```
 
+Add `-v` / `--verbose` (or set `ESCALE_VERBOSE=1`) to print what the app does
+to the terminal, with full tracebacks — the first thing to run when something
+misbehaves.
+
 The GUI uses **qtpy**, so it runs on PySide6 standalone and will also embed inside
 Houdini 21 / Maya 2026 (both ship PySide6) when the DCC plugins land.
 

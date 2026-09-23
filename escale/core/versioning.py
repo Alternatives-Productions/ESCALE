@@ -7,6 +7,7 @@ Versions live under ``<entity>/Scenefiles/<dept>/<task>/`` as
 
 from __future__ import annotations
 
+import logging
 import shutil
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,6 +15,8 @@ from pathlib import Path
 
 from escale.core import naming
 from escale.core.config import Config
+
+log = logging.getLogger(__name__)
 
 _META_FILENAME = ".escale.yaml"
 
@@ -150,4 +153,5 @@ def save_version(
     }
     Config.set_entity_metadata(directory, {"versions": versions})
 
+    log.info("saved version %s (%s)", dest, user or "no user")
     return dest

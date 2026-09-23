@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from pathlib import Path
 
 from escale.core import folder_ops, naming
 from escale.core.config import Config
 from escale.core.exceptions import EntityExistsError, NamingError
+
+log = logging.getLogger(__name__)
 
 _SCENEFILES_DIR = "Scenefiles"
 _EXPORT_DIR = "Export"
@@ -16,6 +19,8 @@ _RENDERS_DIR = "Renders"
 _PLAYBLASTS_DIR = "Playblasts"
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+
+DEFAULT_TASK = "main"   # the task every department starts with
 
 
 def _list_subdirs(path: Path) -> list[str]:
@@ -59,8 +64,11 @@ class _EntityBase:
 
     # -- subfolder paths ---------------------------------------------------
 
+    def department_path(self, department: str) -> Path:
+        return self.path / _SCENEFILES_DIR / department
+
     def scenefiles_path(self, department: str, task: str) -> Path:
-        return self.path / _SCENEFILES_DIR / department / task
+        return self.department_path(department) / task
 
     def export_path(self) -> Path:
         return self.path / _EXPORT_DIR
@@ -78,6 +86,25 @@ class _EntityBase:
 
     def list_tasks(self, department: str) -> list[str]:
         return _list_subdirs(self.path / _SCENEFILES_DIR / department)
+
+    def create_task(self, department: str, task: str = DEFAULT_TASK) -> Path:
+        """Create ``Scenefiles/<department>/<task>`` and return it.
+
+        The task name must be camelCase (``main``, ``review``, ``layoutA``);
+        an existing task raises :class:`EntityExistsError`.
+        """
+        task = task.strip()
+        if not naming.validate_camel_case(task):
+            raise NamingError(
+                f"Task name '{task}' must be camelCase (start lowercase, "
+                f"no spaces/special chars)")
+        directory = self.scenefiles_path(department, task)
+        if directory.exists():
+            raise EntityExistsError(
+                f"Task '{task}' already exists in {department}")
+        folder_ops.create_directory(directory)
+        log.info("created task %s/%s for %s", department, task, self.full_name)
+        return directory
 
     # -- media -------------------------------------------------------------
 
@@ -140,6 +167,7 @@ class Asset(_EntityBase):
         if asset.path.exists():
             raise EntityExistsError(f"Asset already exists: {asset.full_name}")
         asset._scaffold()
+        log.info("created asset %s at %s", asset.full_name, asset.path)
         return asset
 
     @classmethod
@@ -186,6 +214,7 @@ class Shot(_EntityBase):
         if shot_obj.path.exists():
             raise EntityExistsError(f"Shot already exists: {shot_obj.full_name}")
         shot_obj._scaffold()
+        log.info("created shot %s at %s", shot_obj.full_name, shot_obj.path)
         return shot_obj
 
     @classmethod

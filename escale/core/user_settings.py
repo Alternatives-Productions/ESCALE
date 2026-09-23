@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import getpass
+import logging
 import os
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 import yaml
 
 _FILENAME = "settings.yaml"
+log = logging.getLogger(__name__)
 
 
 def defaults() -> dict:
@@ -97,8 +99,10 @@ def save(settings: dict) -> Path | None:
         with open(path, "w", encoding="utf-8") as f:
             yaml.dump(settings, f, default_flow_style=False, sort_keys=False,
                       allow_unicode=True)
+        log.debug("user settings saved to %s", path)
         return path
-    except OSError:
+    except OSError as exc:
+        log.warning("cannot write user settings %s: %s", path, exc)
         return None
 
 

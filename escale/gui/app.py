@@ -2,18 +2,23 @@
 
 The app always starts on the Landing page (create / browse / recent);
 ``--project PATH`` skips straight into that project. The project button
-in the browser's sidebar leads back to the landing.
+in the browser's sidebar leads back to the landing. ``-v`` / ``--verbose``
+(or ``ESCALE_VERBOSE=1``) prints what the app does to the terminal.
 """
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
+from escale import log as escale_log
 from escale.core import plugins as core_plugins
 from escale.core import user_settings as core_user
 from escale.core.exceptions import ProjectNotFoundError
 from escale.core.project import Project
+
+log = logging.getLogger(__name__)
 
 
 class _AppFlow:
@@ -26,6 +31,7 @@ class _AppFlow:
     def show_landing(self) -> None:
         from escale.gui.landing import Landing
 
+        log.debug("showing landing")
         self.landing = Landing()
         self.landing.project_opened.connect(self.open_project)
         self.landing.show()
@@ -36,6 +42,8 @@ class _AppFlow:
     def open_project(self, project) -> None:
         from escale.gui.main_window import MainWindow
 
+        log.info("opening project %s [%s] at %s", project.name,
+                 project.abbreviation, project.root)
         core_user.remember_project(project.name, project.abbreviation,
                                    project.root)
         self.window = MainWindow(project, core_user.load())
@@ -46,7 +54,7 @@ class _AppFlow:
             self.landing = None
 
 
-def launch(project_path: str | None = None) -> int:
+def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
     from qtpy.QtGui import QFont
     from qtpy.QtWidgets import QApplication
 
@@ -56,6 +64,11 @@ def launch(project_path: str | None = None) -> int:
         idx = sys.argv.index("--project")
         if idx + 1 < len(sys.argv):
             project_path = sys.argv[idx + 1]
+    if verbose is None and ("-v" in sys.argv or "--verbose" in sys.argv):
+        verbose = True
+    escale_log.setup(verbose)
+    escale_log.install_qt_handler()
+    log.debug("launch: project=%s argv=%s", project_path, sys.argv[1:])
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("ESCALE")
@@ -74,7 +87,8 @@ def launch(project_path: str | None = None) -> int:
     if project_path:
         try:
             project = Project.load(Path(project_path))
-        except ProjectNotFoundError:
+        except ProjectNotFoundError as exc:
+            log.warning("--project %s: %s", project_path, exc)
             project = None
     if project is not None:
         flow.open_project(project)

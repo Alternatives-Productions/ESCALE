@@ -257,6 +257,45 @@ class CreateAssetDialog(Modal):
         self.accept()
 
 
+class NewTaskDialog(Modal):
+    """Name a new task inside a department (default ``main``)."""
+
+    def __init__(self, parent, entity_name: str, dept: str, existing: list[str],
+                 default: str = "main"):
+        super().__init__(parent, "New task", f"{entity_name} · {dept}")
+        self.result_data = None
+        self._existing = set(existing)
+        self.name = line_edit("main", mono=True, text=default)
+        self.name.textChanged.connect(lambda _: self._sync())
+        self.body.addWidget(field("Task", self.name, "camelCase · e.g. main, review, layoutA"))
+        self.hint = label("", "faint small")
+        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.body.addWidget(self.hint)
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create task", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.name.setFocus()
+        self.name.selectAll()
+        self._sync()
+
+    def _sync(self) -> None:
+        name = self.name.text().strip()
+        ok = bool(_CAMEL_RE.match(name))
+        exists = name in self._existing
+        mark_state(self.name, "" if name == "" else
+                   ("valid" if ok and not exists else "invalid"))
+        self.hint.setText("already exists" if exists else
+                          ("" if ok or name == "" else "camelCase: start lowercase, no spaces"))
+        self.create.setEnabled(ok and not exists)
+
+    def _create(self) -> None:
+        self.result_data = {"task": self.name.text().strip()}
+        self.accept()
+
+
 class CreateShotDialog(Modal):
     def __init__(self, parent, pvm):
         super().__init__(parent, "New Shot", "Create")

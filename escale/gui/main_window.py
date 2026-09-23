@@ -7,6 +7,7 @@ between Export and Variables and re-mounted whenever Settings are saved.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from qtpy.QtCore import QUrl, Signal
@@ -26,13 +27,14 @@ from escale.core import user_settings as core_user
 from escale.core import versioning
 from escale.core.publish import products_for as core_products_for
 from escale.core.publish import publish as core_do_publish
-from escale.core.entity import Asset, Shot
+from escale.core.entity import DEFAULT_TASK, Asset, Shot
 from escale.core.exceptions import EscaleError, PluginError
 from escale.core.project import Project
 from escale.gui.browser import BrowserPage, cap
 from escale.gui.dialogs import (
     CreateAssetDialog,
     CreateShotDialog,
+    NewTaskDialog,
     SimplePrompt,
 )
 from escale.gui.export_page import ExportPage
@@ -43,6 +45,8 @@ from escale.gui.sidebar import Sidebar
 from escale.gui.variables_page import VariablesPage
 from escale.gui.viewmodel import ProjectVM
 from escale.gui.widgets import Toast, btn, hline, label, vstr
+
+log = logging.getLogger(__name__)
 
 _TITLES = {
     "production": "Production", "media": "Media", "export": "Export",
@@ -99,6 +103,7 @@ class MainWindow(QMainWindow):
         new_asset = btn("New asset", "plus")
         new_asset.clicked.connect(self.new_asset)
         tb.addWidget(new_asset)
+        self._new_buttons = (new_shot, new_asset)   # hidden on Settings
         frame.addWidget(topbar)
         frame.addWidget(hline())
 
@@ -117,6 +122,7 @@ class MainWindow(QMainWindow):
         self.browser.save_requested.connect(self.save_version)
         self.browser.open_requested.connect(self.open_path)
         self.browser.view_changed.connect(self._set_view)
+        self.browser.task_add_requested.connect(self.add_task)
         pl.addWidget(self.browser, 1)
         self.inspector = Inspector(self)
         self.inspector.file_picked.connect(self._pick_file)
@@ -184,15 +190,18 @@ class MainWindow(QMainWindow):
                 if not callable(getattr(page, "render", None)):
                     raise PluginError(f"{info.name}: page has no render() method")
             except PluginError as exc:
+                log.error("plugin %s not mounted: %s", info.id, exc)
                 self.plugin_errors[info.id] = str(exc)
                 continue
             except Exception as exc:  # a plugin's bug must never take the app down
+                log.exception("plugin %s crashed in create_page", info.id)
                 self.plugin_errors[info.id] = (
                     f"{info.name}: {type(exc).__name__}: {exc}")
                 continue
             self._add_page(info.id, page)
             self.plugins.append(info)
             mounted.append((info.id, info.icon, info.name))
+        log.info("plugins mounted: %s", ", ".join(m[0] for m in mounted) or "none")
         self.sidebar.set_plugin_pages(mounted)
         if self.page not in self.pages:
             self.page = "production"
@@ -209,13 +218,17 @@ class MainWindow(QMainWindow):
         self._toast.show_message(message)
 
     def set_page(self, page: str) -> None:
+        log.debug("page -> %s", page)
         if page == "settings":
             self.settings_page.begin()
         self.page = page
         self.render()
 
     def select_entity(self, vm) -> None:
+        log.debug("entity -> %s", vm.full_name if vm else None)
         self.entity = vm
+        if vm is not None:
+            vm.invalidate()   # pick up folders created outside ESCALE
         self.nav = {}
         self.sel = None
         self.media_page.reset()
@@ -225,12 +238,16 @@ class MainWindow(QMainWindow):
         self.render()
 
     def _set_sel(self, sel) -> None:
+        log.debug("select %s", sel)
         self.sel = sel
         self.render()
 
     def _set_nav(self, nav: dict) -> None:
+        log.debug("nav -> %s", nav)
         self.nav = {k: v for k, v in nav.items() if v}
         self.sel = None
+        if self.entity is not None:
+            self.entity.invalidate()   # every dive re-reads the folders
         self.render()
 
     def _set_view(self, view: str) -> None:
@@ -266,6 +283,8 @@ class MainWindow(QMainWindow):
         if self.page not in self.pages:
             self.page = "production"
         self._title.setText(self.page_title(self.page))
+        for b in self._new_buttons:
+            b.setVisible(self.page != "settings")
         self.sidebar.set_page(self.page)
         self.sidebar.set_selected(self.entity)
         self.stack.setCurrentWidget(self.pages[self.page])
@@ -285,6 +304,7 @@ class MainWindow(QMainWindow):
 
     def open_path(self, path: str) -> None:
         if path:
+            log.debug("open in system: %s", path)
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def play_media(self, item) -> None:
@@ -297,9 +317,33 @@ class MainWindow(QMainWindow):
     def _ctx(self) -> tuple[str, str]:
         vm = self.entity
         dept = (self.sel or {}).get("dept") or self.nav.get("dept") or \
-            (vm.dept_order[0] if vm and vm.dept_order else "main")
-        task = (self.sel or {}).get("task") or self.nav.get("task") or "main"
+            (vm.dept_order[0] if vm and vm.dept_order else DEFAULT_TASK)
+        task = (self.sel or {}).get("task") or self.nav.get("task") or DEFAULT_TASK
         return dept, task
+
+    def add_task(self, dept: str) -> None:
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        existing = list(vm.depts.get(dept, {}))
+        log.debug("new task dialog for %s/%s (existing: %s)", vm.full_name, dept,
+                  ", ".join(existing) or "none")
+        dlg = NewTaskDialog(self, vm.full_name, dept, existing, default=DEFAULT_TASK)
+        if not dlg.exec() or dlg.result_data is None:
+            log.debug("new task cancelled")
+            return
+        task = dlg.result_data["task"]
+        try:
+            vm.entity.create_task(dept, task)
+        except (EscaleError, OSError) as exc:
+            log.warning("new task failed: %s", exc)
+            QMessageBox.warning(self, "New task", str(exc))
+            return
+        vm.invalidate()
+        self.toast(f"Created task · {dept}/{task}")
+        self.sel = {"type": "task", "dept": dept, "task": task}
+        self.render()
 
     def save_version(self) -> None:
         vm = self.entity
@@ -318,6 +362,7 @@ class MainWindow(QMainWindow):
                 comment=dlg.result_data["comment"],
                 user=self.user_settings.get("login", ""))
         except EscaleError as exc:
+            log.warning("save version failed: %s", exc)
             QMessageBox.warning(self, "Save version", str(exc))
             return
         vm.invalidate()
@@ -351,6 +396,7 @@ class MainWindow(QMainWindow):
                 comment=dlg.result_data["comment"],
                 user=self.user_settings.get("login", ""))
         except EscaleError as exc:
+            log.warning("publish failed: %s", exc)
             QMessageBox.warning(self, "Publish", str(exc))
             return
         vm.invalidate()
@@ -369,6 +415,7 @@ class MainWindow(QMainWindow):
             asset = Asset.create(self.pvm.project, d["category"], d["name"],
                                  variant=variant)
         except EscaleError as exc:
+            log.warning("new asset failed: %s", exc)
             QMessageBox.warning(self, "New asset", str(exc))
             return
         self.pvm.reload()
@@ -386,6 +433,7 @@ class MainWindow(QMainWindow):
         try:
             shot = Shot.create(self.pvm.project, d["sequence"], d["shot"])
         except EscaleError as exc:
+            log.warning("new shot failed: %s", exc)
             QMessageBox.warning(self, "New shot", str(exc))
             return
         self.pvm.reload()
@@ -398,6 +446,7 @@ class MainWindow(QMainWindow):
     # -- settings / variables persistence -----------------------------------
 
     def save_settings(self, general: dict, naming: dict, user: dict) -> None:
+        log.info("saving settings (project + user)")
         cfg = self.pvm.project.config
         cfg.setdefault("project", {})
         cfg["project"]["name"] = general["name"]

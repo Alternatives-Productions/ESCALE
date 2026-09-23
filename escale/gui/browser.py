@@ -1,21 +1,28 @@
 """Production page — breadcrumb path bar + folder-style drill-down:
 
-entity → departments (tiles) → tasks (tiles) → scene files (list / grid).
+entity → departments (list, expandable) → tasks (list) → scene files
+(list / grid). Double-click a folder to dive in, the arrow expands a
+department in place, right-click a department to add a task.
 """
 
 from __future__ import annotations
 
+import logging
+
 from qtpy.QtCore import Qt, Signal
+from qtpy.QtGui import QTransform
 from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from escale.core.entity import DEFAULT_TASK
 from escale.core.status import STATUS_LABELS
 from escale.gui import icons, theme
 from escale.gui.thumb import ThumbWidget
@@ -28,26 +35,42 @@ from escale.gui.widgets import (
     PathBar,
     Pill,
     Seg2,
-    Tile,
     btn,
     clear_layout,
     fmt_bytes,
     label,
     rel_time,
     set_cls,
+    swap_widget,
     vstr,
 )
+
+log = logging.getLogger(__name__)
 
 
 def cap(s: str) -> str:
     return s[:1].upper() + s[1:] if s else s
 
 
+def _global_pos(event):
+    """Screen position of a mouse event (Qt6 API, Qt5 fallback)."""
+    try:
+        return event.globalPosition().toPoint()
+    except AttributeError:  # pragma: no cover - Qt5 bindings
+        return event.globalPos()
+
+
 # ---------------------------------------------------------------------------
-# File table (list view)
+# Tables (list views): (title, fixed width or -1 = stretch, min table width)
 # ---------------------------------------------------------------------------
 
-_COLS = [("Version", 72), ("Status", 122), ("Modified by", -1), ("Date", 92), ("Size", 70)]
+# scene files — Date/Size fold first, then Status/Modified by (the handoff's
+# container queries)
+_COLS = [("Version", 72, 0), ("Status", 122, 520), ("Modified by", -1, 520),
+         ("Date", 92, 760), ("Size", 70, 760)]
+# departments and tasks
+_FOLDER_COLS = [("Status", 122, 520), ("Versions", 80, 0), ("Modified by", -1, 520),
+                ("Date", 92, 760)]
 
 
 class FileRow(QFrame):
@@ -141,16 +164,19 @@ class FileRow(QFrame):
             self.clicked.emit()
 
     def mouseDoubleClickEvent(self, event) -> None:
-        super().mouseDoubleClickEvent(event)
-        # emit last: the handler may rebuild the view and delete us
-        self.opened.emit()
+        # no super(): QWidget's default re-sends the event as a press, which
+        # would fire clicked (and a rebuild) a second time. Emit last.
+        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.opened.emit()
 
 
 class FileTable(QFrame):
     """Rounded table with a header and responsive column hiding."""
 
-    def __init__(self, parent=None):
+    def __init__(self, cols=_COLS, parent=None):
         super().__init__(parent)
+        self._cols = cols
         self.setStyleSheet(
             f"FileTable {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
             f"border-radius: 12px; }}")
@@ -171,7 +197,7 @@ class FileTable(QFrame):
         hl.setSpacing(12)
         name_h = label("NAME", "sec-title")
         hl.addWidget(name_h, 22)
-        for text, width in _COLS:
+        for text, width, _min in cols:
             col = label(text.upper(), "sec-title")
             if width > 0:
                 col.setFixedWidth(width)
@@ -187,20 +213,149 @@ class FileTable(QFrame):
             self._header_cols.append(col)
         self._lay.addWidget(head)
 
-    def add_row(self, row: FileRow) -> None:
+    def add_row(self, row) -> None:
         self.rows.append(row)
         self._lay.addWidget(row)
 
     def resizeEvent(self, event) -> None:
         w = self.width()
-        # order: version, status, user, date, size — mirrors the handoff's
-        # container queries (Date/Size fold first, then Status/Modified by).
-        flags = [True, w >= 520, w >= 520, w >= 760, w >= 760]
+        flags = [w >= min_w for _t, _w, min_w in self._cols]
         for row in self.rows:
             row.set_columns_visible(flags)
         for col, on in zip(self._header_cols, flags):
             col.setVisible(on)
         super().resizeEvent(event)
+
+
+class FolderLine(QFrame):
+    """One department or task in a list: chevron (expandable rows), tinted
+    folder icon, name, then the _FOLDER_COLS. Left click selects, double
+    click opens, the chevron expands in place, right click asks for a menu."""
+
+    clicked = Signal()
+    opened = Signal()
+    toggled = Signal()
+    menu_requested = Signal(object)   # global QPoint
+
+    def __init__(self, name: str, hue: str | None, pill: QWidget, versions_text: str,
+                 user: str, date_text: str, depth: int = 0, expandable: bool = False,
+                 open_: bool = False, mono: bool = False, parent=None):
+        super().__init__(parent)
+        self._selected = False
+        self._expandable = expandable
+        self._open = open_
+        self._hue = hue
+        self.setFixedHeight(44)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16 + depth * 26, 0, 16, 0)
+        lay.setSpacing(12)
+
+        name_wrap = QHBoxLayout()
+        name_wrap.setSpacing(8)
+        self._chev = QLabel()
+        self._chev.setFixedSize(16, 16)
+        self._chev.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        name_wrap.addWidget(self._chev)
+        self._ico = QLabel()
+        self._ico.setFixedSize(18, 18)
+        self._ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        name_wrap.addWidget(self._ico)
+        title = ElidedLabel(name, "mono" if mono else "")
+        title.setStyleSheet(
+            (f'font-family: "{theme.MONO}"; font-size: 12.5px; ' if mono else "")
+            + "font-weight: 600;")
+        name_wrap.addWidget(title, 1)
+        host = QWidget()
+        host.setLayout(name_wrap)
+        host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        lay.addWidget(host, 22)
+
+        self._cols: list[QWidget] = []
+        stat = QWidget()
+        sl = QHBoxLayout(stat)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.addWidget(pill)
+        sl.addStretch(1)
+        stat.setFixedWidth(122)
+        lay.addWidget(stat)
+        self._cols.append(stat)
+
+        ver = label(versions_text, "mono")
+        ver.setFixedWidth(80)
+        lay.addWidget(ver)
+        self._cols.append(ver)
+
+        userw = QWidget()
+        ulay = QHBoxLayout(userw)
+        ulay.setContentsMargins(0, 0, 0, 0)
+        ulay.setSpacing(8)
+        if user:
+            ulay.addWidget(Avatar(user, 18))
+        ulay.addWidget(ElidedLabel(user or "—"), 1)
+        userw.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        lay.addWidget(userw, 11)
+        self._cols.append(userw)
+
+        date = label(date_text, "dim")
+        date.setFixedWidth(92)
+        lay.addWidget(date)
+        self._cols.append(date)
+        self._sync()
+
+    def set_columns_visible(self, flags: list[bool]) -> None:
+        for widget, on in zip(self._cols, flags):
+            widget.setVisible(on)
+
+    def set_selected(self, on: bool) -> None:
+        self._selected = on
+        self._sync()
+
+    def _sync(self) -> None:
+        if self._expandable:
+            chev = icons.icon_pixmap("chev", theme.FAINT, 12)
+            if self._open:
+                chev = chev.transformed(QTransform().rotate(90))
+            self._chev.setPixmap(chev)
+        else:
+            self._chev.clear()
+        color = theme.RED if self._selected else (self._hue or theme.FAINT)
+        self._ico.setPixmap(icons.icon_pixmap(
+            "folderOpen" if self._open else "folder", color, 16))
+        bg = theme.RED_SOFT if self._selected else "transparent"
+        self.setStyleSheet(
+            f"FolderLine {{ background: {bg}; border-bottom: 1px solid {theme.LINE}; }}"
+            + ("" if self._selected else
+               f"FolderLine:hover {{ background: {theme.HOVER}; }}"))
+
+    def _on_chevron(self, event) -> bool:
+        if not self._expandable:
+            return False
+        try:
+            local = event.position().toPoint()
+        except AttributeError:  # pragma: no cover - Qt5 bindings
+            local = event.pos()
+        return self._chev.geometry().contains(
+            self._chev.parentWidget().mapFrom(self, local))
+
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+        # emit last: the handler may rebuild the view and delete us
+        if event.button() == Qt.MouseButton.RightButton:
+            self.menu_requested.emit(_global_pos(event))
+        elif event.button() == Qt.MouseButton.LeftButton:
+            if self._on_chevron(event):
+                self.toggled.emit()
+            else:
+                self.clicked.emit()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        # no super(): QWidget's default re-sends the event as a press, which
+        # would fire clicked (and a rebuild) a second time. Decide first,
+        # emit last.
+        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton and not self._on_chevron(event):
+            self.opened.emit()
 
 
 # ---------------------------------------------------------------------------
@@ -233,10 +388,12 @@ class BrowserPage(QWidget):
     save_requested = Signal()
     open_requested = Signal(str)
     view_changed = Signal(str)
+    task_add_requested = Signal(str)     # department
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
         self.win = window
+        self._open_depts: set[str] = set()   # "<entity id>/<dept>" expanded in place
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -263,18 +420,20 @@ class BrowserPage(QWidget):
         self._seg.setVisible(bool(vm and win.nav.get("task")))
         self._render_crumbs()
         if vm is None:
-            self.scroll.setWidget(EmptyState(
+            swap_widget(self.scroll, EmptyState(
                 "folderOpen",
                 "Choose an asset or shot in the sidebar to browse its "
                 "departments, tasks and scene files."))
             return
         nav = win.nav
+        log.debug("browser level: %s nav=%s sel=%s view=%s", vm.full_name, nav,
+                  win.sel, win.view)
         if not nav.get("dept"):
-            self.scroll.setWidget(self._entity_level(vm))
+            swap_widget(self.scroll, self._entity_level(vm))
         elif not nav.get("task"):
-            self.scroll.setWidget(self._dept_level(vm, nav["dept"]))
+            swap_widget(self.scroll, self._dept_level(vm, nav["dept"]))
         else:
-            self.scroll.setWidget(self._file_level(vm, nav["dept"], nav["task"]))
+            swap_widget(self.scroll, self._file_level(vm, nav["dept"], nav["task"]))
 
     def _render_crumbs(self) -> None:
         win = self.win
@@ -303,69 +462,151 @@ class BrowserPage(QWidget):
         host = LevelHost()
         started = sum(1 for s in vm.dept_status.values() if s != "empty")
         host.header("Departments",
-                    f"{started} of {len(vm.dept_order)} started · click to open")
-        grid_host = QWidget()
-        grid = FlowGridLayout(260, 12)
-        grid_host.setLayout(grid)
+                    f"{started} of {len(vm.dept_order)} started · double-click to "
+                    f"open · arrow to expand · right-click to add a task")
+        table = FileTable(_FOLDER_COLS)
         sel = self.win.sel
+        pad = self.win.pvm.version_padding
         for dept in vm.dept_order:
             st = vm.dept_status.get(dept, "empty")
             tasks = vm.depts.get(dept, {})
-            count = sum(len(v) for v in tasks.values())
+            versions = [v for vs in tasks.values() for v in vs]
+            last = max(versions, key=lambda v: v.date) if versions else None
             slabel, skind = STATUS_LABELS[st]
-            sub = (f"{len(tasks)} task{'s' if len(tasks) > 1 else ''} · "
-                   f"{count} version{'s' if count > 1 else ''}") if count else "Empty"
-            tile = Tile("folder", cap(dept), sub,
-                        hue=None if st == "empty" else vm.hue,
-                        right=Pill(slabel, skind))
-            if tasks:
-                tile.add_chip_row(list(tasks))
-            tile.set_selected(bool(sel and sel.get("type") == "dept"
-                                   and sel.get("dept") == dept))
-            tile.clicked.connect(
+            key = f"{vm.id}/{dept}"
+            open_ = bool(tasks) and key in self._open_depts
+            row = FolderLine(
+                cap(dept), None if st == "empty" else vm.hue, Pill(slabel, skind),
+                f"{len(versions)} · {len(tasks)} task{'s' if len(tasks) != 1 else ''}"
+                if versions else ("—" if not tasks else f"0 · {len(tasks)} task"),
+                last.user if last else "",
+                last.date.strftime("%Y-%m-%d") if last else "—",
+                expandable=bool(tasks), open_=open_)
+            row.set_selected(bool(sel and sel.get("type") == "dept"
+                                  and sel.get("dept") == dept))
+            row.clicked.connect(
                 lambda d=dept: self.selection_changed.emit({"type": "dept", "dept": d}))
-            tile.opened.connect(lambda d=dept: self.nav_changed.emit({"dept": d}))
-            grid.addWidget(tile)
-        host.lay.addWidget(grid_host)
+            row.opened.connect(lambda d=dept: self.nav_changed.emit({"dept": d}))
+            row.toggled.connect(lambda k=key: self._toggle_dept(k))
+            row.menu_requested.connect(
+                lambda pos, d=dept: self._dept_menu(pos, vm, d))
+            table.add_row(row)
+            if open_:
+                for task, tversions in tasks.items():
+                    table.add_row(self._task_row(vm, dept, task, tversions, pad,
+                                                 depth=1))
+        host.lay.addWidget(table)
         host.lay.addStretch(1)
         return host
+
+    def _toggle_dept(self, key: str) -> None:
+        if key in self._open_depts:
+            self._open_depts.discard(key)
+        else:
+            self._open_depts.add(key)
+        self.render()
+
+    def _task_row(self, vm, dept: str, task: str, versions, pad: int,
+                  depth: int = 0) -> FolderLine:
+        last = versions[-1] if versions else None
+        wip = self.win.version_is_wip(vm, dept, task, last)
+        pill = Pill("In progress" if wip else "Approved", "warn" if wip else "ok")
+        sel = self.win.sel
+        row = FolderLine(
+            task, vm.hue, pill,
+            (f"{len(versions)} · latest {vstr(last.version, pad)}" if last else "0"),
+            last.user if last else "",
+            last.date.strftime("%Y-%m-%d") if last else "—",
+            depth=depth, mono=True)
+        row.set_selected(bool(sel and sel.get("type") == "task"
+                              and sel.get("dept") == dept and sel.get("task") == task))
+        row.clicked.connect(
+            lambda t=task: self.selection_changed.emit(
+                {"type": "task", "dept": dept, "task": t}))
+        row.opened.connect(
+            lambda t=task: self.nav_changed.emit({"dept": dept, "task": t}))
+        row.menu_requested.connect(
+            lambda pos, t=task: self._task_menu(pos, vm, dept, t))
+        return row
+
+    # -- context menus --------------------------------------------------------
+
+    def _menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        return menu
+
+    def _request_task(self, dept: str) -> None:
+        log.debug("menu: add task in %s", dept)
+        self.task_add_requested.emit(dept)
+
+    def _dept_menu(self, pos, vm, dept: str) -> None:
+        log.debug("menu: department %s", dept)
+        menu = self._menu()
+        open_ = menu.addAction("Open")
+        open_.triggered.connect(lambda *_: self.nav_changed.emit({"dept": dept}))
+        add = menu.addAction("Add task…")
+        add.triggered.connect(lambda *_: self._request_task(dept))
+        menu.addSeparator()
+        folder = vm.entity.department_path(dept)
+        show = menu.addAction("Open folder")
+        show.setEnabled(folder.exists())
+        show.triggered.connect(lambda *_: self.open_requested.emit(str(folder)))
+        menu.exec(pos)
+
+    def _task_menu(self, pos, vm, dept: str, task: str) -> None:
+        log.debug("menu: task %s/%s", dept, task)
+        menu = self._menu()
+        open_ = menu.addAction("Open")
+        open_.triggered.connect(
+            lambda *_: self.nav_changed.emit({"dept": dept, "task": task}))
+        add = menu.addAction("Add task…")   # a sibling in the same department
+        add.triggered.connect(lambda *_: self._request_task(dept))
+        menu.addSeparator()
+        folder = vm.entity.scenefiles_path(dept, task)
+        show = menu.addAction("Open folder")
+        show.setEnabled(folder.exists())
+        show.triggered.connect(lambda *_: self.open_requested.emit(str(folder)))
+        menu.exec(pos)
+
+    def _level_menu(self, host: QWidget, dept: str) -> None:
+        """Right-click on the empty part of the task level: add a task."""
+        host.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+        def show(local):
+            log.debug("menu: task level of %s", dept)
+            menu = self._menu()
+            add = menu.addAction("Add task…")
+            add.triggered.connect(lambda *_: self._request_task(dept))
+            menu.exec(host.mapToGlobal(local))
+
+        host.customContextMenuRequested.connect(show)
 
     # -- level: tasks -----------------------------------------------------
 
     def _dept_level(self, vm, dept: str) -> QWidget:
         host = LevelHost()
+        self._level_menu(host, dept)
         tasks = vm.depts.get(dept, {})
         host.header(f"Tasks in {cap(dept)}",
-                    "Open a task to see its scene files" if tasks else "No tasks yet")
+                    "Double-click a task to see its scene files · right-click to add one"
+                    if tasks else "No tasks yet")
         if not tasks:
-            host.lay.addWidget(EmptyState(
+            empty = EmptyState(
                 "folderOpen",
-                f'Nothing in {dept} yet. Save a version to create the "main" task.'))
+                f'Nothing in {dept} yet. Add a task (the first one is usually '
+                f'"{DEFAULT_TASK}") or save a version to create it.')
+            add = btn("Add task", "plus")
+            add.clicked.connect(lambda *_: self._request_task(dept))
+            empty.layout().addWidget(add, 0, Qt.AlignmentFlag.AlignHCenter)
+            host.lay.addWidget(empty)
             host.lay.addStretch(1)
             return host
-        grid_host = QWidget()
-        grid = FlowGridLayout(260, 12)
-        grid_host.setLayout(grid)
-        sel = self.win.sel
+        table = FileTable(_FOLDER_COLS)
+        pad = self.win.pvm.version_padding
         for task, versions in tasks.items():
-            last = versions[-1] if versions else None
-            pad = self.win.pvm.version_padding
-            sub = (f"{len(versions)} version{'s' if len(versions) > 1 else ''}"
-                   + (f" · latest {vstr(last.version, pad)}" if last else ""))
-            wip = self.win.version_is_wip(vm, dept, task, last)
-            pill = Pill("In progress" if wip else "Approved", "warn" if wip else "ok")
-            tile = Tile("folder", task, sub, hue=vm.hue, right=pill)
-            if last:
-                tile.add_foot(last.user or "—", rel_time(last.date))
-            tile.set_selected(bool(sel and sel.get("type") == "task"
-                                   and sel.get("task") == task))
-            tile.clicked.connect(
-                lambda t=task: self.selection_changed.emit(
-                    {"type": "task", "dept": dept, "task": t}))
-            tile.opened.connect(
-                lambda t=task: self.nav_changed.emit({"dept": dept, "task": t}))
-            grid.addWidget(tile)
-        host.lay.addWidget(grid_host)
+            table.add_row(self._task_row(vm, dept, task, versions, pad))
+        host.lay.addWidget(table)
         host.lay.addStretch(1)
         return host
 

@@ -90,6 +90,36 @@ def test_asset_list_departments_and_tasks(project):
     assert a.list_tasks("Modeling") == ["main"]
 
 
+def test_create_task_default_is_main(project):
+    a = Asset.create(project, "char", "hero")
+    path = a.create_task("modeling")
+    assert path == a.scenefiles_path("modeling", "main")
+    assert path.is_dir()
+    assert a.list_tasks("modeling") == ["main"]
+
+
+def test_create_task_named(project):
+    a = Asset.create(project, "char", "hero")
+    a.create_task("modeling", "main")
+    a.create_task("modeling", "layoutA")
+    assert a.list_tasks("modeling") == ["layoutA", "main"]
+
+
+def test_create_task_existing_raises(project):
+    a = Asset.create(project, "char", "hero")
+    a.create_task("modeling", "main")
+    with pytest.raises(EntityExistsError):
+        a.create_task("modeling", "main")
+
+
+def test_create_task_invalid_name_raises(project):
+    a = Asset.create(project, "char", "hero")
+    for bad in ("Main", "my task", "layout-A", ""):
+        with pytest.raises(NamingError):
+            a.create_task("modeling", bad)
+    assert a.list_tasks("modeling") == []
+
+
 def test_asset_thumbnail_none_when_empty(project):
     a = Asset.create(project, "char", "hero")
     assert a.thumbnail() is None

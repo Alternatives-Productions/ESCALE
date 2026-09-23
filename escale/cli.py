@@ -31,6 +31,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     g = sub.add_parser("gui", help="Launch the standalone GUI")
     g.add_argument("--project", default=None, help="Project root to open on launch")
+    g.add_argument("-v", "--verbose", action="store_true",
+                   help="Print what the app does to the terminal")
 
     cp = sub.add_parser("create-project", help="Scaffold a new project on disk")
     cp.add_argument("--name", required=True)
@@ -69,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "gui":
             from escale.gui.app import launch
-            return launch(args.project)
+            return launch(args.project, verbose=args.verbose or None)
 
         if args.command == "create-project":
             project = Project.create(Path(args.root), args.name, args.abbr)

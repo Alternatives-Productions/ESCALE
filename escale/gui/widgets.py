@@ -77,6 +77,17 @@ def hline() -> QFrame:
     return line
 
 
+def swap_widget(scroll, widget: QWidget) -> None:
+    """Replace a scroll area's content without deleting the old one on the
+    spot: ``setWidget`` would ``delete`` it immediately, and the click that
+    triggered the rebuild may still be running inside that very widget."""
+    old = scroll.takeWidget()
+    if old is not None:
+        old.setParent(None)
+        old.deleteLater()
+    scroll.setWidget(widget)
+
+
 def clear_layout(layout) -> None:
     while layout.count():
         item = layout.takeAt(0)
@@ -604,8 +615,9 @@ class Tile(QFrame):
             self.clicked.emit()
 
     def mouseDoubleClickEvent(self, event) -> None:
-        super().mouseDoubleClickEvent(event)
-        # emit last: the handler may rebuild the view and delete us
+        # no super(): QWidget's default re-sends the event as a press, which
+        # would fire clicked (and a rebuild) a second time. Emit last.
+        event.accept()
         if event.button() == Qt.MouseButton.LeftButton:
             self.opened.emit()
 

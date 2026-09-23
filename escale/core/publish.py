@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from pathlib import Path
 from escale.core import entity as _entity
 from escale.core.config import Config
 from escale.core.exceptions import PublishError
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Product type tables (copied verbatim from design spec section 5.4)
@@ -121,6 +124,8 @@ def publish(entity, product_type: str, source_files, comment: str = "",
         dest = version_dir / src.name
         shutil.copy2(src, dest)
         copied.append(dest)
+    log.info("published %s v%04d for %s: %d file(s) -> %s",
+             product_type, version, entity.full_name, len(copied), version_dir)
 
     date = datetime.now()
     Config.set_entity_metadata(
