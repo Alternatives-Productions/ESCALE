@@ -486,14 +486,24 @@ class SimplePrompt(Modal):
 
     def __init__(self, parent, title: str, eyebrow: str, placeholder: str,
                  submit_label: str, options: list[str] | None = None,
-                 options_label: str = ""):
+                 options_label: str = "", option_text: dict | None = None,
+                 option_hints: dict | None = None):
         super().__init__(parent, title, eyebrow)
         self.result_data = None
         self.options = None
+        self._hints = option_hints or {}
         if options:
-            self.options = PillRow([(o, o, None) for o in options],
-                                   options[0], mono=True)
+            texts = option_text or {}
+            self.options = PillRow([(o, texts.get(o, o), None) for o in options],
+                                   options[0], mono=not option_text)
             self.body.addWidget(field(options_label or "Type", self.options))
+            if self._hints:
+                self.hint = label(self._hints.get(options[0], ""), "faint small")
+                self.hint.setStyleSheet(
+                    f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+                self.body.addWidget(self.hint)
+                self.options.changed.connect(
+                    lambda v: self.hint.setText(self._hints.get(v, "")))
         self.comment = line_edit(placeholder)
         self.body.addWidget(field("Comment", self.comment, "optional"))
         cancel = btn("Cancel", ghost=True)

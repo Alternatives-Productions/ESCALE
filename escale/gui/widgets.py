@@ -40,8 +40,53 @@ def fmt_bytes(b: int) -> str:
     return f"{b} B"
 
 
-def vstr(n: int, pad: int = 4) -> str:
+def vstr(n, pad: int = 4) -> str:
+    """``v2.0.1`` for a naming.Version; ``v0003`` for a legacy int."""
+    if isinstance(n, tuple):
+        return "v" + ".".join(str(int(p)) for p in n)
     return f"v{n:0{pad}d}"
+
+
+class ColumnGrip(QWidget):
+    """A thin vertical handle in a table header: drag it to resize the
+    column on its left. Emits the new width in pixels."""
+
+    resized = Signal(int)
+
+    def __init__(self, start_width, minimum: int = 140, parent=None):
+        super().__init__(parent)
+        self._start = start_width
+        self._min = minimum
+        self._press_x = None
+        self._press_w = None
+        self.setFixedWidth(9)
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+        self.setToolTip("Drag to resize the name column")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(
+            f"ColumnGrip {{ border-left: 1px solid {theme.LINE}; margin: 8px 4px; }}"
+            f"ColumnGrip:hover {{ border-left: 2px solid {theme.LINE2}; }}")
+
+    def set_current(self, width: int) -> None:
+        self._start = width
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_x = event.globalPosition().x() if hasattr(event, "globalPosition") \
+                else event.globalX()
+            self._press_w = self._start
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._press_x is None:
+            return
+        x = event.globalPosition().x() if hasattr(event, "globalPosition") else event.globalX()
+        width = max(self._min, int(self._press_w + (x - self._press_x)))
+        self._start = width
+        self.resized.emit(width)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._press_x = None
 
 
 def rel_time(date: datetime | None) -> str:

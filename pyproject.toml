@@ -35,6 +35,8 @@ include = ["escale*"]
 escale = [
     "plugins/README.md",
     "plugins/*/plugin.yaml",
+    "protocol/*.md",
+    "protocol/*/*.md",
     "gui/assets/*.png",
     "gui/assets/fonts/IBMPlex*/*",
 ]

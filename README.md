@@ -47,7 +47,8 @@ Houdini 21 / Maya 2026 (both ship PySide6) when the DCC plugins land.
 - **Left tree** — assets grouped by category, shots grouped by sequence.
 - **Center grid** — entity cards with thumbnails (from each entity's `Playblasts/`).
 - **Right panel** — pick a department + task, see version history, and:
-  - **Save Version** — reserves the next `v####` scene file (auto-incremented).
+  - **Save Version** — reserves the next `vMAJOR.MINOR.PATCH` scene file
+    (`v2.0.1`; you pick patch / minor / major, ESCALE picks the number).
   - **Open / Open Folder** — open a version or the entity folder in your OS.
   - **Publish…** — copy files into `Export/<product>/v####` using the product
     types from the spec (`usdModeling`, `abcLayout`, …).
@@ -59,8 +60,8 @@ The last project you opened reopens automatically on next launch.
 ## Plugins
 
 Optional pages are plugins — a folder with a `plugin.yaml` manifest and a
-`plugin.py` exposing `create_page(window)`. Macro and USD Layering ship as
-built-ins under `escale/plugins/`; your own go in `~/.config/escale/plugins/`
+`plugin.py` exposing `create_page(window)`. Variables, Macro and USD Layering
+ship as built-ins under `escale/plugins/`; your own go in `~/.config/escale/plugins/`
 (created on first launch, with a README that walks through writing one) or
 any folder listed in `$ESCALE_PLUGIN_PATH`. Switch them on and off in
 **Settings → User → Plugins**. See [escale/plugins/README.md](escale/plugins/README.md).
@@ -86,5 +87,8 @@ py -m pytest -q
 
 ## Naming conventions
 
-See `docs/design-spec.md` (full design spec, including the complete PROTOCOL
-naming reference: assets, shots, scene files, textures, materials, HDAs, renders).
+The **Protocol** tab in the app is the reference — naming convention (assets,
+shots, scene files, textures, materials, HDAs, renders, publishes), task
+statuses and folder hierarchy — read like a small vault. The notes are plain
+Markdown in [escale/protocol/](escale/protocol/); point the tab at your own
+folder from Settings → Preferences → Protocol folder.

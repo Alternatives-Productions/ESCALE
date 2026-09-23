@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from escale.core import naming
+from escale.core import filetypes, naming
 from escale.core.config import Config
+from escale.core.naming import FIRST_VERSION, Version
 
 log = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ _META_FILENAME = ".escale.yaml"
 
 @dataclass
 class VersionInfo:
-    version: int
+    version: Version          # major.minor.patch
     filename: str
     path: Path
     date: datetime
@@ -32,9 +33,37 @@ class VersionInfo:
     comment: str = ""
 
 
-def _version_key(version: int) -> str:
-    """Return the sidecar key for a version number, e.g. ``v0003``."""
-    return f"v{version:04d}"
+@dataclass
+class FileInfo:
+    """Any file found in a task folder — conforming to PROTOCOL or not."""
+
+    filename: str
+    path: Path
+    date: datetime
+    size: int
+    dcc: str                 # filetypes id ("blender", "houdini", "other"…)
+    dcc_label: str
+    version: Version | None  # parsed from the name when there is one
+    conforms: bool           # a proper entityName_dept_task_v####.ext
+    user: str = ""
+    comment: str = ""
+
+
+def _version_key(version) -> str:
+    """The sidecar key for a version, e.g. ``v2.0.1``."""
+    return Version.parse(version).text
+
+
+def _sidecar_for(versions_meta: dict, version) -> dict:
+    """This version's sidecar entry — today's key, or the ``v0003`` key
+    files saved by earlier versions of ESCALE were recorded under."""
+    if not isinstance(versions_meta, dict):
+        return {}
+    version = Version.parse(version)
+    entry = versions_meta.get(version.text)
+    if entry is None and version.minor == 0 and version.patch == 0:
+        entry = versions_meta.get(f"v{version.major:04d}")
+    return entry if isinstance(entry, dict) else {}
 
 
 def _read_versions_meta(directory: Path) -> dict:
@@ -68,8 +97,7 @@ def list_versions(entity, department: str, task: str) -> list[VersionInfo]:
             continue
 
         stat = f.stat()
-        key = _version_key(parsed["version"])
-        sidecar = versions_meta.get(key, {}) if isinstance(versions_meta, dict) else {}
+        sidecar = _sidecar_for(versions_meta, parsed["version"])
         date = _resolve_date(sidecar, stat)
 
         results.append(
@@ -88,6 +116,47 @@ def list_versions(entity, department: str, task: str) -> list[VersionInfo]:
     return results
 
 
+def list_files(entity, department: str, task: str,
+               known_only: bool = True) -> list[FileInfo]:
+    """The software files in the task folder (hidden files and the sidecar
+    aside; with *known_only* every file whose software ``filetypes`` does not
+    know is left out too), newest version last, with the software detected
+    and — for files that follow PROTOCOL — the sidecar's user/comment. Use
+    this to *see* what is on disk; :func:`list_versions` is the strict view
+    that drives versioning."""
+    directory = entity.scenefiles_path(department, task)
+    if not directory.exists():
+        return []
+    versions_meta = _read_versions_meta(directory)
+    results: list[FileInfo] = []
+    for f in directory.iterdir():
+        if not f.is_file() or f.name.startswith("."):
+            continue
+        conforms = False
+        version = None
+        try:
+            parsed = naming.parse_scene_filename(f.name)
+            version = parsed["version"]
+            conforms = parsed["entity_name"] == entity.full_name
+        except Exception:
+            version = naming.guess_version(f.name)
+        stat = f.stat()
+        sidecar = _sidecar_for(versions_meta, version) \
+            if conforms and version is not None else {}
+        kind = filetypes.detect(f)
+        if known_only and not kind.known:
+            continue
+        results.append(FileInfo(
+            filename=f.name, path=f, date=_resolve_date(sidecar, stat),
+            size=stat.st_size, dcc=kind.id, dcc_label=kind.label,
+            version=version, conforms=conforms,
+            user=str(sidecar.get("user", "") or ""),
+            comment=str(sidecar.get("comment", "") or ""),
+        ))
+    results.sort(key=lambda i: (i.version is None, i.version or 0, i.date, i.filename))
+    return results
+
+
 def _resolve_date(sidecar: dict, stat) -> datetime:
     """Prefer a sidecar ISO date string; fall back to file mtime."""
     if isinstance(sidecar, dict):
@@ -102,18 +171,21 @@ def _resolve_date(sidecar: dict, stat) -> datetime:
     return datetime.fromtimestamp(stat.st_mtime)
 
 
-def get_latest_version(entity, department: str, task: str) -> int | None:
-    """Return the highest existing version number, or ``None`` if there are none."""
+def get_latest_version(entity, department: str, task: str) -> Version | None:
+    """The highest existing version, or ``None`` if there are none."""
     versions = list_versions(entity, department, task)
     if not versions:
         return None
     return versions[-1].version
 
 
-def get_next_version(entity, department: str, task: str) -> int:
-    """Return the next version number to use (latest + 1, or 1)."""
+def get_next_version(entity, department: str, task: str,
+                     bump: str = "patch") -> Version:
+    """The version the next save gets: ``1.0.0`` for a first save, else the
+    latest bumped on *bump* (``patch`` — the default everyday save —,
+    ``minor`` or ``major``)."""
     latest = get_latest_version(entity, department, task)
-    return 1 if latest is None else latest + 1
+    return FIRST_VERSION if latest is None else latest.bump(bump)
 
 
 def save_version(
@@ -124,13 +196,15 @@ def save_version(
     source_path: Path | str | None = None,
     comment: str = "",
     user: str = "",
+    bump: str = "patch",
 ) -> Path:
     """Create the next scene-file version and return its path.
 
+    *bump* picks the step (``patch`` by default, ``minor``, ``major``).
     Copies *source_path* into place if provided, otherwise writes an empty
     file. Stores comment/user/date in the directory's sidecar.
     """
-    version = get_next_version(entity, department, task)
+    version = get_next_version(entity, department, task, bump)
     filename = naming.build_scene_filename(entity.full_name, department, task, version, extension)
     directory = entity.scenefiles_path(department, task)
     directory.mkdir(parents=True, exist_ok=True)

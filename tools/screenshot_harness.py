@@ -108,9 +108,11 @@ def main() -> None:
     win.set_page("export")
     shot("export")
 
-    # 7 — Variables
+    # 7 — Variables (a plugin page) and Protocol
     win.set_page("variables")
     shot("variables")
+    win.set_page("protocol")
+    shot("protocol")
 
     # 8 — Settings: project general
     win.set_page("settings")

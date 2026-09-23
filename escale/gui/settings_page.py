@@ -3,6 +3,8 @@ Project (General / Folder structure with naming templates)."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QFileDialog,
@@ -296,7 +298,7 @@ class SettingsPage(QWidget):
 
     def _sync_pad_hints(self) -> None:
         g = self._general
-        self._vpad_hint.setText(f"v{12:0{g['vpad']}d}")
+        self._vpad_hint.setText(f"v{12:0{g['vpad']}d} · publishes & old files (work files are v2.0.1)")
         self._fpad_hint.setText(f"frame.{1:0{g['fpad']}d}.exr")
 
     def _wrap(self, lay) -> QWidget:
@@ -484,6 +486,30 @@ class SettingsPage(QWidget):
         size.changed.connect(lambda v: prefs.update(text_size=float(v)))
         sec.addWidget(_field("Base text size", size, "applies on restart"))
         self._content.addLayout(sec)
+
+        sec = _section("Protocol tab")
+        hint = label("A folder of Markdown notes (your vault's conventions) to show "
+                     "on the Protocol tab instead of the built-in copy. Sub-folders "
+                     "are chapters; a leading number orders them.", "dim")
+        hint.setWordWrap(True)
+        sec.addWidget(hint)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        folder = line_edit("built-in notes", mono=True,
+                           text=str(prefs.get("protocol_dir", "") or ""))
+        folder.textChanged.connect(lambda t: prefs.update(protocol_dir=t.strip()))
+        row.addWidget(folder, 1)
+        browse = btn("Browse…", sm=True)
+        browse.clicked.connect(lambda _=False, e=folder: self._browse_dir(e))
+        row.addWidget(browse)
+        sec.addWidget(_field("Protocol folder", self._wrap(row), "blank = built-in"))
+        self._content.addLayout(sec)
+
+    def _browse_dir(self, edit) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Protocol notes folder",
+                                                edit.text() or str(Path.home()))
+        if path:
+            edit.setText(path)
 
     def _render_plugins(self) -> None:
         switches = self._user["plugins"]

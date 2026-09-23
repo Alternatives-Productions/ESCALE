@@ -210,6 +210,10 @@ QLineEdit:disabled {{ color: {FAINT}; }}
 
 /* -- scroll areas ----------------------------------------------------- */
 QScrollArea {{ border: none; }}
+QCheckBox {{ color: {MUTE}; font-weight: 600; spacing: 7px; }}
+QCheckBox:hover {{ color: {INK}; }}
+QCheckBox::indicator {{ width: 15px; height: 15px; border: 1px solid {LINE2}; border-radius: 4px; background: {PANEL}; }}
+QCheckBox::indicator:checked {{ background: {RED}; border-color: {RED}; }}
 QMenu {{ background: {PANEL}; border: 1px solid {LINE2}; border-radius: 10px; padding: 6px; }}
 QMenu::item {{ color: {INK}; padding: 7px 26px 7px 12px; border-radius: 7px; font-weight: 600; }}
 QMenu::item:selected {{ background: {HOVER}; }}

@@ -112,13 +112,15 @@ def context_variables(context: dict | None) -> list[Variable]:
         out.append(Variable(key, str(value), "context", desc))
 
     version = ctx.get("version")
-    if isinstance(version, int):
+    if isinstance(version, tuple):            # a naming.Version -> "v2.0.1"
+        version = "v" + ".".join(str(int(p)) for p in version)
+    elif isinstance(version, int):            # legacy padded number
         pad = int(ctx.get("padding", 4))
         version = f"v{version:0{pad}d}"
 
     add("DEPT", ctx.get("dept"), "Current department")
     add("TASK", ctx.get("task"), "Current task")
-    add("VERSION", version, "Current version (padded)")
+    add("VERSION", version, "Current version (v2.0.1)")
     add("CATEGORY", ctx.get("category"), "Asset category code")
     add("CATEGORY_FOLDER", ctx.get("category_folder"), "Asset category folder")
     add("NAME", ctx.get("name"), "Entity short name")

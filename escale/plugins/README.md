@@ -1,8 +1,9 @@
 # ESCALE plugins
 
 A plugin adds a **page** to ESCALE — a button in the sidebar between Export
-and Variables, and the screen it opens. Macro and USD Layering, which ship
-with ESCALE, are plugins built exactly this way; use them as templates.
+and Variables, and the screen it opens. Variables, Macro and USD Layering,
+which ship with ESCALE, are plugins built exactly this way; Variables is a
+complete working page, the other two are placeholders — use them as templates.
 
 Plugins are switched on and off per user in **Settings → User → Plugins**.
 Nothing is loaded for a plugin that is off.
@@ -87,6 +88,8 @@ return any plain `QWidget` with your own `render()` if you prefer.
 - `window.toast("message")` — a transient message at the bottom.
 - `window.open_path(path)` — open a file or folder in the system.
 - `window.save_version()`, `window.publish()` — the shell's own actions.
+- `window.save_variable(var, value, desc)`, `window.create_variable(key, value, desc, scope)`
+  — persistence used by the Variables plugin (project config or user settings).
 
 Pipeline logic belongs in `escale.core` — import it (`from escale.core import
 versioning`) rather than re-implementing naming or versioning in a plugin.
