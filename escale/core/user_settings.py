@@ -38,6 +38,7 @@ def defaults() -> dict:
             "text_size": 14.5,             # px, 13-16
         },
         "variables": {},
+        "plugins": {},           # {plugin id: True/False}; missing = plugin default
         "last_project": "",
         "recent_projects": [],   # [{name, abbr, root}], newest first
     }
@@ -53,6 +54,12 @@ def settings_path() -> Path:
         return base / "ESCALE" / _FILENAME
     base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     return base / "escale" / _FILENAME
+
+
+def plugins_dir() -> Path:
+    """Where this user's own plugins live: a ``plugins/`` folder next to the
+    settings file (``~/.config/escale/plugins`` on Linux)."""
+    return settings_path().parent / "plugins"
 
 
 def _merge(base: dict, extra: dict) -> dict:

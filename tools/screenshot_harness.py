@@ -117,8 +117,8 @@ def main() -> None:
     win.settings_page.render()
     shot("settings_profile")
 
-    # 11 — placeholder page
-    win.set_page("usd")
+    # 11 — a plugin page (USD Layering placeholder)
+    win.set_page("usd_layering")
     shot("usd_placeholder")
 
     # 12 — create-asset dialog

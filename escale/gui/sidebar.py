@@ -16,12 +16,13 @@ from qtpy.QtWidgets import (
 from escale.gui import icons, theme
 from escale.gui.widgets import Avatar, IconButton, clear_layout, label
 
-PAGES = [
+# (page id, icon, label). Plugin pages slot in between HEAD and TAIL.
+PAGES_HEAD = [
     ("production", "home", "Production"),
     ("media", "film", "Media"),
     ("export", "box", "Export"),
-    ("macro", "macro", "Macro"),
-    ("usd", "stack", "USD Layering"),
+]
+PAGES_TAIL = [
     ("variables", "var", "Variables"),
 ]
 
@@ -227,15 +228,12 @@ class Sidebar(QWidget):
         # -- page nav
         nav_wrap = QWidget()
         nav_wrap.setStyleSheet(f"border-bottom: 1px solid {theme.LINE};")
-        nav = QVBoxLayout(nav_wrap)
-        nav.setContentsMargins(12, 6, 12, 10)
-        nav.setSpacing(2)
+        self._nav = QVBoxLayout(nav_wrap)
+        self._nav.setContentsMargins(12, 6, 12, 10)
+        self._nav.setSpacing(2)
         self._nav_items: dict[str, NavItem] = {}
-        for pid, icon_name, text in PAGES:
-            item = NavItem(icon_name, text)
-            item.clicked.connect(lambda _=False, p=pid: self.page_selected.emit(p))
-            self._nav_items[pid] = item
-            nav.addWidget(item)
+        self._plugin_pages: list[tuple[str, str, str]] = []
+        self._build_nav()
         outer.addWidget(nav_wrap)
 
         # -- trees
@@ -266,6 +264,23 @@ class Sidebar(QWidget):
 
         self.rebuild_tree()
         self.set_page("production")
+
+    # -- nav ---------------------------------------------------------------
+
+    def _build_nav(self) -> None:
+        clear_layout(self._nav)
+        self._nav_items = {}
+        for pid, icon_name, text in PAGES_HEAD + self._plugin_pages + PAGES_TAIL:
+            item = NavItem(icon_name, text)
+            item.clicked.connect(lambda _=False, p=pid: self.page_selected.emit(p))
+            self._nav_items[pid] = item
+            self._nav.addWidget(item)
+
+    def set_plugin_pages(self, pages: list[tuple[str, str, str]]) -> None:
+        """Rebuild the nav with these (id, icon, label) plugin entries."""
+        self._plugin_pages = list(pages)
+        self._build_nav()
+        self.set_page(self.page)
 
     # -- state -------------------------------------------------------------
 

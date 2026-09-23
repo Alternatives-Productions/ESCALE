@@ -1,0 +1,9 @@
+# ESCALE plugin manifest — see ../README.md
+id: usd_layering
+name: USD Layering
+icon: stack
+description: Inspect and arrange the USD layer stack for a shot or asset — which department publishes sit on top, what overrides what, where a value comes from.
+version: 0.1.0
+author: Alternatives Productions
+order: 20
+enabled: true
