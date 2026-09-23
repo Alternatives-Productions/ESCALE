@@ -1,0 +1,214 @@
+"""Houdini without Qt: find installs, create scenes with hython, open scenes.
+
+Version-agnostic by construction — nothing here depends on a Houdini
+version: installs are discovered from the usual locations (``$HFS``,
+``/opt/hfs*``, ``C:\\Program Files\\Side Effects Software\\Houdini *``,
+``/Applications/Houdini/Houdini*``) and from the path the user set in
+Settings → Applications → Houdini; scenes are created by the *user's own*
+``hython`` (see ``make_scene.py``), so the file is always native to the
+Houdini that will open it.
+"""
+
+from __future__ import annotations
+
+import glob
+import logging
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+SCENE_EXTENSIONS = (".hip", ".hipnc", ".hiplc")
+_VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+_MAKE_SCENE = Path(__file__).with_name("make_scene.py")
+
+# executables, by preference: the plain launcher lets Houdini pick the license
+_LAUNCHERS = ("houdini", "houdinifx", "houdinicore", "hindie", "happrentice")
+
+
+@dataclass(frozen=True)
+class Install:
+    """One Houdini on this machine."""
+
+    root: Path                       # the HFS folder
+    version: tuple[int, ...]         # (21, 0, 512)
+    source: str = "found"            # found | setting | env
+
+    @property
+    def label(self) -> str:
+        return "Houdini " + ".".join(str(n) for n in self.version) if self.version \
+            else f"Houdini ({self.root.name})"
+
+    @property
+    def bin(self) -> Path:
+        return self.root / "bin"
+
+    def exe(self, name: str) -> Path | None:
+        """``bin/<name>`` (with ``.exe`` on Windows) if it exists."""
+        for candidate in (self.bin / name, self.bin / f"{name}.exe"):
+            if candidate.is_file():
+                return candidate
+        return None
+
+    @property
+    def houdini(self) -> Path | None:
+        for name in _LAUNCHERS:
+            found = self.exe(name)
+            if found is not None:
+                return found
+        return None
+
+    @property
+    def hython(self) -> Path | None:
+        return self.exe("hython")
+
+    @property
+    def ok(self) -> bool:
+        return self.houdini is not None
+
+
+# -- discovery ------------------------------------------------------------
+
+def parse_version(text: str) -> tuple[int, ...]:
+    """``hfs21.0.512`` / ``Houdini 20.5.278`` / ``21.0`` -> (21, 0, 512)."""
+    m = _VERSION_RE.search(text)
+    if not m:
+        return ()
+    return tuple(int(g) for g in m.groups() if g is not None)
+
+
+def _as_root(path: Path) -> Path | None:
+    """The HFS root for a path that may be the root, its ``bin`` or an exe."""
+    path = Path(path).expanduser()
+    for candidate in (path, path.parent, path.parent.parent):
+        if (candidate / "bin").is_dir() and any(
+                (candidate / "bin" / n).exists() or (candidate / "bin" / f"{n}.exe").exists()
+                for n in _LAUNCHERS + ("hython",)):
+            return candidate
+    return None
+
+
+def _install(path: Path, source: str) -> Install | None:
+    root = _as_root(path)
+    if root is None:
+        return None
+    version = parse_version(root.name) or parse_version(str(root))
+    return Install(root.resolve(), version, source)
+
+
+def default_roots() -> list[str]:
+    """Where Houdini usually lives, as glob patterns for this platform."""
+    if sys.platform == "win32":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        return [rf"{pf}\Side Effects Software\Houdini *"]
+    if sys.platform == "darwin":
+        return ["/Applications/Houdini/Houdini*/Frameworks/Houdini.framework/"
+                "Versions/Current/Resources"]
+    return ["/opt/hfs*", str(Path.home() / "hfs*")]
+
+
+def find_installs(user_path: str = "", extra_roots: list[str] | None = None) -> list[Install]:
+    """Every Houdini found, newest first; the user's own path (Settings →
+    Applications) and ``$HFS`` come first when set and valid."""
+    found: dict[Path, Install] = {}
+
+    def add(path, source):
+        inst = _install(Path(path), source)
+        if inst is not None and inst.root not in found:
+            found[inst.root] = inst
+
+    if user_path:
+        add(user_path, "setting")
+    if os.environ.get("HFS"):
+        add(os.environ["HFS"], "env")
+    for pattern in (extra_roots if extra_roots is not None else default_roots()):
+        for hit in sorted(glob.glob(pattern)):
+            add(hit, "found")
+    installs = list(found.values())
+    installs.sort(key=lambda i: (i.source == "setting", i.source == "env", i.version),
+                  reverse=True)
+    return installs
+
+
+def pick(installs: list[Install]) -> Install | None:
+    """The Houdini to use: the user's setting, else ``$HFS``, else the newest."""
+    return installs[0] if installs else None
+
+
+# -- scenes ---------------------------------------------------------------
+
+def is_scene(path: Path | str) -> bool:
+    return Path(path).suffix.lower() in SCENE_EXTENSIONS
+
+
+def create_empty_scene(install: Install, dest: Path, timeout: int = 120) -> Path:
+    """Write an empty scene at *dest* with this Houdini's ``hython``.
+
+    Returns the file actually written — Houdini may change the extension to
+    the one its license allows (``.hipnc`` for Apprentice, ``.hiplc`` for
+    Indie). Raises ``RuntimeError`` with hython's message on failure.
+    """
+    hython = install.hython
+    if hython is None:
+        raise RuntimeError(f"{install.label}: no hython in {install.bin}")
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(hython), str(_MAKE_SCENE), str(dest)]
+    log.info("creating scene with %s: %s", install.label, dest)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                              env=_env(install))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"hython failed to start: {exc}") from exc
+    written = _written(dest)
+    if proc.returncode != 0 or written is None:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise RuntimeError(
+            f"{install.label} could not create the scene"
+            + (f": {detail[-1]}" if detail else "")
+            + " (is a license available?)")
+    log.info("scene written: %s", written)
+    return written
+
+
+def _written(dest: Path) -> Path | None:
+    """*dest*, or the same stem with the extension Houdini chose."""
+    if dest.is_file() and dest.stat().st_size > 0:
+        return dest
+    for ext in SCENE_EXTENSIONS:
+        alt = dest.with_suffix(ext)
+        if alt.is_file() and alt.stat().st_size > 0:
+            return alt
+    return None
+
+
+def new_scene_in_temp(install: Install) -> Path:
+    """An empty scene in a temp folder, ready to be saved as a version."""
+    folder = Path(tempfile.mkdtemp(prefix="escale_houdini_"))
+    return create_empty_scene(install, folder / "untitled.hip")
+
+
+def open_scene(install: Install, path: Path | str, extra_args: list[str] | None = None):
+    """Launch Houdini on *path* (non-blocking). Returns the Popen."""
+    exe = install.houdini
+    if exe is None:
+        raise RuntimeError(f"{install.label}: no houdini executable in {install.bin}")
+    cmd = [str(exe), *(extra_args or []), str(path)]
+    log.info("opening in %s: %s", install.label, path)
+    try:
+        return subprocess.Popen(cmd, env=_env(install), cwd=str(Path(path).parent),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except OSError as exc:
+        raise RuntimeError(f"cannot start {exe}: {exc}") from exc
+
+
+def _env(install: Install) -> dict:
+    env = dict(os.environ)
+    env.setdefault("HFS", str(install.root))
+    return env

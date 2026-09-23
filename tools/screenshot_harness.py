@@ -114,6 +114,12 @@ def main() -> None:
     win.set_page("protocol")
     shot("protocol")
 
+    # 7b — the plugin popover (sidebar plug button); Houdini has no page
+    win.show_plugin_menu()
+    pump(app)
+    win._plugin_popover.grab().save(str(OUT / "v02_plugin_popover.png"))
+    win._plugin_popover.close()
+
     # 8 — Settings: project general
     win.set_page("settings")
     shot("settings_general")

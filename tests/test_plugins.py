@@ -205,11 +205,23 @@ def test_load_module_reports_syntax_error(tmp_path, monkeypatch):
     assert "SyntaxError" in str(exc.value)
 
 
-def test_load_module_requires_create_page(tmp_path, monkeypatch):
+def test_load_module_requires_create_page_or_activate(tmp_path, monkeypatch):
     _write_plugin(tmp_path / "nofunc", "nofunc", code="X = 1\n")
     (found,) = plugins.discover([tmp_path])
     with pytest.raises(PluginError, match="create_page"):
         plugins.load_module(found)
+
+
+def test_load_module_accepts_a_plugin_without_page(tmp_path, monkeypatch):
+    """A hooks-only plugin (like Houdini) has activate() and no page."""
+    _write_plugin(tmp_path / "hooks", "hooks",
+                  code="def activate(window):\n    window.append('hooked')\n")
+    (found,) = plugins.discover([tmp_path])
+    module = plugins.load_module(found)
+    assert not hasattr(module, "create_page")
+    seen = []
+    module.activate(seen)
+    assert seen == ["hooked"]
 
 
 def test_load_module_refuses_broken_manifest(tmp_path, monkeypatch):

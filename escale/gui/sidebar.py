@@ -1,4 +1,5 @@
-"""Sidebar — project button, page nav, asset/shot folder trees, user row."""
+"""Sidebar — project button, page nav, asset/shot folder trees, user row
+(with the plug button that opens the plugin popover, and the settings gear)."""
 
 from __future__ import annotations
 
@@ -161,12 +162,13 @@ class SectionTitle(QWidget):
 
 
 class Sidebar(QWidget):
-    """248px column: project, nav, trees, user + settings gear."""
+    """248px column: project, nav, trees, user + plug and settings buttons."""
 
     page_selected = Signal(str)
     entity_selected = Signal(object)
     new_project = Signal()
     settings_clicked = Signal()
+    plugins_clicked = Signal()
 
     def __init__(self, pvm, user_login: str, parent=None):
         super().__init__(parent)
@@ -257,6 +259,10 @@ class Sidebar(QWidget):
         self._user_label = label(user_login)
         self._user_label.setStyleSheet("font-weight: 600; font-size: 13px;")
         ul.addWidget(self._user_label, 1)
+        self.plug = IconButton("plug", 16)
+        self.plug.setToolTip("Plugins — what is on, switch, open the plugin settings")
+        self.plug.clicked.connect(self.plugins_clicked.emit)
+        ul.addWidget(self.plug)
         self.gear = IconButton("gear", 16)
         self.gear.clicked.connect(self.settings_clicked.emit)
         ul.addWidget(self.gear)

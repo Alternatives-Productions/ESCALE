@@ -83,6 +83,7 @@ _FOLDER_COLS = [("Status", 122, 520), ("Versions", 80, 0), ("Modified by", -1, 5
 class FileRow(QFrame):
     clicked = Signal()
     opened = Signal()
+    menu_requested = Signal(object)   # global QPoint
 
     def __init__(self, filename: str, version_text: str, user: str, date_text: str,
                  size_text: str, latest: bool, kind_label: str = "",
@@ -170,7 +171,9 @@ class FileRow(QFrame):
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
         # emit last: the handler may rebuild the view and delete us
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() == Qt.MouseButton.RightButton:
+            self.menu_requested.emit(_global_pos(event))
+        elif event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
 
     def mouseDoubleClickEvent(self, event) -> None:
@@ -429,6 +432,7 @@ class BrowserPage(QWidget):
     task_add_requested = Signal(str)     # department
     dept_add_requested = Signal()
     status_change_requested = Signal(str, object, object)   # dept, task | None, status | None
+    file_action_requested = Signal(object, str, str)   # plugin handler, dept, task
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
@@ -694,19 +698,70 @@ class BrowserPage(QWidget):
         show.triggered.connect(lambda *_: self.open_requested.emit(str(folder)))
         menu.exec(pos)
 
+    def _fill_menu(self, menu: QMenu, actions: list) -> None:
+        """Add ``(label, handler)`` entries; a ``(label, [entries])`` pair
+        becomes a submenu and ``None`` a separator."""
+        for item in actions:
+            if item is None:
+                menu.addSeparator()
+                continue
+            text, handler = item
+            if isinstance(handler, list):
+                sub = menu.addMenu(text)
+                sub.setCursor(Qt.CursorShape.PointingHandCursor)
+                self._fill_menu(sub, handler)
+            else:
+                menu.addAction(text).triggered.connect(lambda *_, h=handler: h())
+
     def _level_menu(self, host: QWidget, actions: list) -> None:
-        """Right-click on the empty part of a level: the given
-        ``(label, handler)`` entries."""
+        """Right-click on the empty part of a level: the given entries
+        (see :meth:`_fill_menu`)."""
         host.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
         def show(local):
             log.debug("menu: level background")
             menu = self._menu()
-            for text, handler in actions:
-                menu.addAction(text).triggered.connect(lambda *_, h=handler: h())
+            self._fill_menu(menu, actions)
             menu.exec(host.mapToGlobal(local))
 
         host.customContextMenuRequested.connect(show)
+
+    # -- level: files — menus --------------------------------------------
+
+    def _plugin_items(self, dept: str, task: str) -> list:
+        """The plugins' entries for the files level, grouped into submenus
+        (``window.register_file_action``): e.g. Houdini ▸ Create empty scene."""
+        groups: dict[str, list] = {}
+        for group, text, handler in self.win.file_actions:
+            groups.setdefault(group, []).append(
+                (text, lambda h=handler: self.file_action_requested.emit(h, dept, task)))
+        items = []
+        for group, entries in groups.items():
+            if group:
+                items.append((group, entries))
+            else:
+                items.extend(entries)
+        return items
+
+    def _files_items(self, vm, dept: str, task: str) -> list:
+        """The files level's own entries + the plugins'."""
+        folder = vm.entity.scenefiles_path(dept, task)
+        items = [("Save version…", self.save_requested.emit)]
+        plugin_items = self._plugin_items(dept, task)
+        if plugin_items:
+            items.append(None)
+            items.extend(plugin_items)
+        items.append(None)
+        items.append(("Open folder", lambda: self.open_requested.emit(str(folder))))
+        return items
+
+    def _file_menu(self, pos, vm, dept: str, task: str, f) -> None:
+        log.debug("menu: file %s", f.filename)
+        menu = self._menu()
+        open_ = menu.addAction("Open")
+        open_.triggered.connect(lambda *_: self.open_requested.emit(str(f.path)))
+        self._fill_menu(menu, self._files_items(vm, dept, task))
+        menu.exec(pos)
 
     # -- level: tasks -----------------------------------------------------
 
@@ -748,8 +803,10 @@ class BrowserPage(QWidget):
         if self.win.view == "grid":
             host = self._file_grid(vm, dept, task, files)
             host.lay.addLayout(self._all_files_switch())
+            self._level_menu(host, self._files_items(vm, dept, task))
             return host
         host = LevelHost()
+        self._level_menu(host, self._files_items(vm, dept, task))
         if not files:
             hidden = len(vm.files_for(dept, task, everything=True))
             text = (f"No software files in {task}." +
@@ -788,6 +845,8 @@ class BrowserPage(QWidget):
                     {"type": "file", "dept": dept, "task": task, "version": ver,
                      "filename": name}))
             row.opened.connect(lambda p=str(f.path): self.open_requested.emit(p))
+            row.menu_requested.connect(
+                lambda pos, fi=f: self._file_menu(pos, vm, dept, task, fi))
             table.add_row(row)
         host.lay.addWidget(table)
         host.lay.addStretch(1)

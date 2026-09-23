@@ -15,7 +15,7 @@ and versioning + publishing scene files automatically.
 | `core/` — naming, config, folders, project, entity, versioning, publish, media | ✅ done, 187 tests |
 | `gui/` — standalone PySide6 project browser | ✅ done (this build) |
 | `cli.py` — command line | ✅ done |
-| `plugins/` — Houdini · Maya · Nuke · Resolve | ⏳ next |
+| `plugins/` — Houdini (create + open scenes) ✅ · Maya · Nuke · Resolve | ⏳ in progress |
 
 ## Install & run (Windows)
 
@@ -59,12 +59,18 @@ The last project you opened reopens automatically on next launch.
 
 ## Plugins
 
-Optional pages are plugins — a folder with a `plugin.yaml` manifest and a
-`plugin.py` exposing `create_page(window)`. Variables, Macro and USD Layering
-ship as built-ins under `escale/plugins/`; your own go in `~/.config/escale/plugins/`
+Optional features are plugins — a folder with a `plugin.yaml` manifest and a
+`plugin.py` exposing `create_page(window)` (a page in the sidebar) and/or
+`activate(window)` (hooks into the shell: claim file types, add right-click
+entries to a task folder). Houdini (no page: right-click a task folder →
+*Houdini → Create empty scene* with your own hython, double-click a `.hip`
+to open — any Houdini version), Variables, Macro and USD Layering ship as built-ins under
+`escale/plugins/`; your own go in `~/.config/escale/plugins/`
 (created on first launch, with a README that walks through writing one) or
 any folder listed in `$ESCALE_PLUGIN_PATH`. Switch them on and off in
-**Settings → User → Plugins**. See [escale/plugins/README.md](escale/plugins/README.md).
+**Settings → User → Plugins** or from the plug button at the bottom of the
+sidebar (switches apply at once). See
+[escale/plugins/README.md](escale/plugins/README.md).
 
 ## CLI
 

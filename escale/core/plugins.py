@@ -3,7 +3,10 @@
 A *plugin* is a folder holding two files:
 
 - ``plugin.yaml`` — the manifest: id, name, icon, description, version…
-- ``plugin.py``   — the code, exposing ``create_page(window)``
+- ``plugin.py``   — the code, exposing ``create_page(window)`` (a page in
+  the sidebar) and/or ``activate(window)`` (hooks into the shell: file
+  openers, context-menu actions…). A plugin may have either or both; the
+  Houdini plugin, for instance, has no page at all.
 
 Folders are looked up in three places, later ones overriding earlier ones
 when two plugins share an ``id``:
@@ -214,7 +217,8 @@ def set_enabled(settings: dict, plugin_id: str, on: bool) -> dict:
 # -- loading --------------------------------------------------------------
 
 def load_module(info: PluginInfo) -> ModuleType:
-    """Import ``plugin.py`` for *info* and check it exposes ``create_page``.
+    """Import ``plugin.py`` for *info* and check it exposes ``create_page``
+    and/or ``activate``.
 
     Raises :class:`PluginError` with a readable message on any failure.
     """
@@ -223,7 +227,10 @@ def load_module(info: PluginInfo) -> ModuleType:
     entry = info.path / ENTRY
     module_name = f"escale_plugin_{info.id}"
     try:
-        spec = importlib.util.spec_from_file_location(module_name, entry)
+        # loaded as a package rooted at the plugin folder, so plugin.py can
+        # ``from . import helper`` any sibling module it ships with
+        spec = importlib.util.spec_from_file_location(
+            module_name, entry, submodule_search_locations=[str(info.path)])
         if spec is None or spec.loader is None:
             raise PluginError(f"{info.name}: cannot import {entry}")
         module = importlib.util.module_from_spec(spec)
@@ -234,7 +241,10 @@ def load_module(info: PluginInfo) -> ModuleType:
     except Exception as exc:  # a plugin's bug must never take the app down
         sys.modules.pop(module_name, None)
         raise PluginError(f"{info.name}: {type(exc).__name__}: {exc}") from exc
-    if not callable(getattr(module, "create_page", None)):
-        raise PluginError(f"{info.name}: {ENTRY} has no create_page(window) function")
+    has_page = callable(getattr(module, "create_page", None))
+    has_hook = callable(getattr(module, "activate", None))
+    if not (has_page or has_hook):
+        raise PluginError(f"{info.name}: {ENTRY} has neither create_page(window) "
+                          f"nor activate(window)")
     log.debug("plugin %s loaded from %s", info.id, entry)
     return module

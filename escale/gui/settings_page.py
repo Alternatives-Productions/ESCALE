@@ -204,6 +204,16 @@ class SettingsPage(QWidget):
         self.cat, self.sub = cat, sub
         self.render()
 
+    def show_section(self, cat: str, sub: str) -> None:
+        """Jump to one section (the plugin popover opens User → Plugins)."""
+        self._go(cat, sub)
+
+    def note_plugin_switch(self, plugin_id: str, on: bool) -> None:
+        """Keep the edit buffer in step with a switch flipped outside this
+        page, so a later Save does not write the old state back."""
+        if self._user:
+            self._user.setdefault("plugins", {})[plugin_id] = bool(on)
+
     # -- project / general ---------------------------------------------
 
     def _render_general(self) -> None:
@@ -515,8 +525,11 @@ class SettingsPage(QWidget):
         switches = self._user["plugins"]
         sec = _section("Plugins")
         blurb = label(
-            "Each plugin adds a page to the sidebar. Switch one off and it is "
-            "neither shown nor loaded. Changes apply on Save.", "dim")
+            "A plugin adds a page to the sidebar, hooks into the shell (file "
+            "types it opens, right-click entries in a task folder), or both. "
+            "Switch one off and it is neither shown nor loaded. Changes apply "
+            "on Save — the plug button at the bottom of the sidebar switches "
+            "plugins right away.", "dim")
         blurb.setWordWrap(True)
         sec.addWidget(blurb)
         if not self._plugins:
