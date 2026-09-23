@@ -13,6 +13,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core import filetypes
 from escale.gui import icons, theme
 from escale.gui.browser import cap
 from escale.gui.thumb import ThumbWidget
@@ -255,10 +256,8 @@ class Inspector(QWidget):
 
     def _status_pill(self, vm, sel, dept, task, file) -> Pill:
         win = self.win
-        if file is not None:
-            wip = win.version_is_wip(vm, dept, task, file)
-            return Pill("In progress" if wip else "Approved", "warn" if wip else "ok")
         if dept and (task or sel.get("type") == "dept" or not task):
+            # a file has no status of its own: its task's pill is shown
             pill = StatusPill(vm.status_of(dept, task))
             pill.menu_requested.connect(
                 lambda pos: win.browser.status_menu_at(pos, vm, dept, task))
@@ -271,7 +270,16 @@ class Inspector(QWidget):
 
     def _details(self, sec, vm, sel, dept, task, file, pad) -> None:
         if file is not None:
-            sec.addWidget(KVRow("Version", vstr(file.version, pad), mono=True))
+            kind = filetypes.detect(file.path)
+            sec.addWidget(KVRow("Type", f"{kind.label}  ·  {kind.extension}" if kind.extension
+                                else kind.label))
+            sec.addWidget(KVRow("Version", vstr(file.version, pad) if file.version is not None
+                                else "—", mono=True))
+            if not getattr(file, "conforms", True):
+                warn = label("Name outside PROTOCOL — listed, not versioned", "small")
+                warn.setStyleSheet(f"color: {theme.WARN}; font-size: 12px;")
+                warn.setWordWrap(True)
+                sec.addWidget(KVRow("Naming", warn))
             sec.addWidget(KVRow("Comment", file.comment or "—"))
             userw = QWidget()
             ul = QHBoxLayout(userw)

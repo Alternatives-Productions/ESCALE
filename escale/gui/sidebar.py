@@ -23,7 +23,7 @@ PAGES_HEAD = [
     ("export", "box", "Export"),
 ]
 PAGES_TAIL = [
-    ("variables", "var", "Variables"),
+    ("protocol", "book", "Protocol"),
 ]
 
 
@@ -97,7 +97,7 @@ class FolderRow(QWidget):
     def _sync(self) -> None:
         if self._leaf:
             self._chev.clear()
-            icon_name = "clap" if self._kind == "shot" else "cube"
+            icon_name = {"shot": "clap", "note": "file"}.get(self._kind, "cube")
         else:
             chev = icons.icon_pixmap("chev", theme.FAINT, 12)
             if self._open:

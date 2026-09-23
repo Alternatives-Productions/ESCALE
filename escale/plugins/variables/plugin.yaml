@@ -1,0 +1,9 @@
+# ESCALE plugin manifest — see ../README.md
+id: variables
+name: Variables
+icon: var
+description: The pipeline's $TOKENS — project and user variables that naming templates resolve — as an editable table.
+version: 1.0.0
+author: Alternatives Productions
+order: 30
+enabled: true

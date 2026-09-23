@@ -38,6 +38,7 @@ def defaults() -> dict:
             "default_view": "list",        # list | grid
             "open_after_save": "stay",     # stay | open
             "text_size": 14.5,             # px, 13-16
+            "protocol_dir": "",            # folder of notes for the Protocol tab; blank = built-in
         },
         "variables": {},
         "plugins": {},           # {plugin id: True/False}; missing = plugin default

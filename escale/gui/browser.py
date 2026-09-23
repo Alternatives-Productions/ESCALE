@@ -12,6 +12,7 @@ import logging
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QTransform
 from qtpy.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -22,12 +23,14 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core import filetypes
 from escale.core.entity import DEFAULT_TASK
 from escale.core.status import INACTIVE
 from escale.gui import icons, theme
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
     Avatar,
+    ColumnGrip,
     ElidedLabel,
     EmptyState,
     FlowGridLayout,
@@ -36,6 +39,7 @@ from escale.gui.widgets import (
     Pill,
     Seg2,
     StatusPill,
+    Tag,
     btn,
     clear_layout,
     fmt_bytes,
@@ -66,10 +70,11 @@ def _global_pos(event):
 # Tables (list views): (title, fixed width or -1 = stretch, min table width)
 # ---------------------------------------------------------------------------
 
-# scene files — Date/Size fold first, then Status/Modified by (the handoff's
-# container queries)
-_COLS = [("Version", 72, 0), ("Status", 122, 520), ("Modified by", -1, 520),
+# scene files — Date/Size fold first, then Modified by (the handoff's
+# container queries). Files carry no status: their task does.
+_COLS = [("Version", 72, 0), ("Modified by", -1, 520),
          ("Date", 92, 760), ("Size", 70, 760)]
+NAME_MIN = 160          # the name column can be dragged wider, never narrower
 # departments and tasks
 _FOLDER_COLS = [("Status", 122, 520), ("Versions", 80, 0), ("Modified by", -1, 520),
                 ("Date", 92, 760)]
@@ -79,9 +84,9 @@ class FileRow(QFrame):
     clicked = Signal()
     opened = Signal()
 
-    def __init__(self, filename: str, version_text: str, status_kind: str,
-                 status_label: str, user: str, date_text: str, size_text: str,
-                 latest: bool, parent=None):
+    def __init__(self, filename: str, version_text: str, user: str, date_text: str,
+                 size_text: str, latest: bool, kind_label: str = "",
+                 conforms: bool = True, parent=None):
         super().__init__(parent)
         self._selected = False
         self.setFixedHeight(48)
@@ -96,13 +101,21 @@ class FileRow(QFrame):
         self._ico.setPixmap(icons.icon_pixmap("file", theme.FAINT, 16))
         name_wrap.addWidget(self._ico)
         name = ElidedLabel(filename, "mono")
-        name.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
+        name.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;'
+            + ("" if conforms else f" color: {theme.MUTE};"))
+        if not conforms:
+            name.setToolTip("This name does not follow PROTOCOL — ESCALE lists it "
+                            "but cannot version it")
         name_wrap.addWidget(name, 1)
+        if kind_label:
+            name_wrap.addWidget(Tag(kind_label, theme.SHOT_HUE if conforms else theme.FAINT))
         if latest:
             name_wrap.addWidget(LatestTag())
         host = QWidget()
         host.setLayout(name_wrap)
         host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._name_host = host
         lay.addWidget(host, 22)
 
         self._cols: list[QWidget] = []
@@ -111,20 +124,12 @@ class FileRow(QFrame):
         lay.addWidget(ver)
         self._cols.append(ver)
 
-        stat = QWidget()
-        sl = QHBoxLayout(stat)
-        sl.setContentsMargins(0, 0, 0, 0)
-        sl.addWidget(Pill(status_label, status_kind))
-        sl.addStretch(1)
-        stat.setFixedWidth(122)
-        lay.addWidget(stat)
-        self._cols.append(stat)
-
         userw = QWidget()
         ulay = QHBoxLayout(userw)
         ulay.setContentsMargins(0, 0, 0, 0)
         ulay.setSpacing(8)
-        ulay.addWidget(Avatar(user or "?", 18))
+        if user:
+            ulay.addWidget(Avatar(user, 18))
         ulay.addWidget(ElidedLabel(user or "—"), 1)
         userw.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         lay.addWidget(userw, 11)
@@ -145,6 +150,9 @@ class FileRow(QFrame):
     def set_columns_visible(self, flags: list[bool]) -> None:
         for widget, on in zip(self._cols, flags):
             widget.setVisible(on)
+
+    def set_name_width(self, px: int) -> None:
+        self._name_host.setMinimumWidth(px)
 
     def set_selected(self, on: bool) -> None:
         self._selected = on
@@ -174,11 +182,15 @@ class FileRow(QFrame):
 
 
 class FileTable(QFrame):
-    """Rounded table with a header and responsive column hiding."""
+    """Rounded table with a header, responsive column hiding and a draggable
+    name column (the grip after NAME; ``name_resized`` reports the width)."""
 
-    def __init__(self, cols=_COLS, parent=None):
+    name_resized = Signal(int)
+
+    def __init__(self, cols=_COLS, name_width: int | None = None, parent=None):
         super().__init__(parent)
         self._cols = cols
+        self._name_width = name_width
         self.setStyleSheet(
             f"FileTable {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
             f"border-radius: 12px; }}")
@@ -198,7 +210,11 @@ class FileTable(QFrame):
         hl.setContentsMargins(16, 0, 16, 0)
         hl.setSpacing(12)
         name_h = label("NAME", "sec-title")
+        self._name_head = name_h
         hl.addWidget(name_h, 22)
+        self._grip = ColumnGrip(name_width or NAME_MIN, NAME_MIN)
+        self._grip.resized.connect(self._on_name_resized)
+        hl.addWidget(self._grip)
         for text, width, _min in cols:
             col = label(text.upper(), "sec-title")
             if width > 0:
@@ -217,7 +233,23 @@ class FileTable(QFrame):
 
     def add_row(self, row) -> None:
         self.rows.append(row)
+        if self._name_width:
+            row.set_name_width(self._name_width)
         self._lay.addWidget(row)
+
+    def _on_name_resized(self, px: int) -> None:
+        self._name_width = px
+        self._name_head.setMinimumWidth(px)
+        for row in self.rows:
+            row.set_name_width(px)
+        self.name_resized.emit(px)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._name_width:
+            self._name_head.setMinimumWidth(self._name_width)
+        else:
+            self._grip.set_current(self._name_head.width())
 
     def resizeEvent(self, event) -> None:
         w = self.width()
@@ -271,6 +303,7 @@ class FolderLine(QFrame):
         host = QWidget()
         host.setLayout(name_wrap)
         host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._name_host = host
         lay.addWidget(host, 22)
 
         self._cols: list[QWidget] = []
@@ -308,6 +341,9 @@ class FolderLine(QFrame):
     def set_columns_visible(self, flags: list[bool]) -> None:
         for widget, on in zip(self._cols, flags):
             widget.setVisible(on)
+
+    def set_name_width(self, px: int) -> None:
+        self._name_host.setMinimumWidth(px)
 
     def set_selected(self, on: bool) -> None:
         self._selected = on
@@ -404,6 +440,9 @@ class BrowserPage(QWidget):
         self.pathbar = PathBar()
         self.pathbar.jumped.connect(self._jump)
         lay.addWidget(self.pathbar)
+        self.show_all = False   # every file of the folder, not only software files
+        self._all_key = None    # (entity, dept, task) the switch was last used in
+        self._name_width: int | None = None   # dragged width of the NAME column
         self._seg = Seg2([("list", "list"), ("grid", "grid")], "list")
         self._seg.changed.connect(self.view_changed.emit)
         self.pathbar.add_right(self._seg)
@@ -418,10 +457,42 @@ class BrowserPage(QWidget):
 
     # -- rendering -----------------------------------------------------
 
+    def _toggle_all(self, on: bool) -> None:
+        self.show_all = bool(on)
+        log.debug("all files: %s", self.show_all)
+        self.render()
+
+    def _table(self, cols=_COLS) -> FileTable:
+        table = FileTable(cols, name_width=self._name_width)
+        table.name_resized.connect(self._set_name_width)
+        return table
+
+    def _set_name_width(self, px: int) -> None:
+        self._name_width = px
+
+    def _all_files_switch(self) -> QHBoxLayout:
+        """Bottom-right of the files level: the 'All files' checker."""
+        box = QCheckBox("All files")
+        box.setCursor(Qt.CursorShape.PointingHandCursor)
+        box.setToolTip("Show every file in the task folder, whatever its type — "
+                       "by default only the studio's software files are listed")
+        box.setChecked(self.show_all)
+        box.toggled.connect(self._toggle_all)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(box)
+        return row
+
     def render(self) -> None:
         win = self.win
         vm = win.entity
-        self._seg.setVisible(bool(vm and win.nav.get("task")))
+        at_files = bool(vm and win.nav.get("task"))
+        if at_files:
+            key = (vm.id, win.nav.get("dept"), win.nav.get("task"))
+            if key != self._all_key:
+                self._all_key = key
+                self.show_all = False      # a new folder starts with software files
+        self._seg.setVisible(at_files)
         self._render_crumbs()
         if vm is None:
             swap_widget(self.scroll, EmptyState(
@@ -469,7 +540,7 @@ class BrowserPage(QWidget):
                     f"{started} of {len(vm.dept_order)} started · double-click to "
                     f"open · arrow to expand · click a status to change it · "
                     f"right-click to add a task")
-        table = FileTable(_FOLDER_COLS)
+        table = self._table(_FOLDER_COLS)
         sel = self.win.sel
         pad = self.win.pvm.version_padding
         for dept in vm.dept_order:
@@ -536,9 +607,12 @@ class BrowserPage(QWidget):
         pill.menu_requested.connect(
             lambda pos, t=task: self._status_menu(pos, vm, dept, t))
         sel = self.win.sel
+        n_files = len(vm.files_for(dept, task))
+        count = (f"{len(versions)} · latest {vstr(last.version, pad)}" if last else "0")
+        if n_files > len(versions):
+            count = f"{len(versions)} · {n_files} files"
         row = FolderLine(
-            task, vm.hue, pill,
-            (f"{len(versions)} · latest {vstr(last.version, pad)}" if last else "0"),
+            task, vm.hue, pill, count,
             last.user if last else "",
             last.date.strftime("%Y-%m-%d") if last else "—",
             depth=depth, mono=True)
@@ -654,7 +728,7 @@ class BrowserPage(QWidget):
             host.lay.addWidget(empty)
             host.lay.addStretch(1)
             return host
-        table = FileTable(_FOLDER_COLS)
+        table = self._table(_FOLDER_COLS)
         pad = self.win.pvm.version_padding
         for task, versions in tasks.items():
             table.add_row(self._task_row(vm, dept, task, versions, pad))
@@ -666,49 +740,77 @@ class BrowserPage(QWidget):
     # -- level: files ------------------------------------------------------
 
     def _file_level(self, vm, dept: str, task: str) -> QWidget:
-        versions = list(reversed(vm.versions_for(dept, task)))
+        """The files of a task: the studio's software files by default, every
+        file with *All files* — versioned ones first, newest on top; names
+        outside PROTOCOL dimmed. Files carry no status: the task does."""
+        files = list(reversed(vm.files_for(dept, task, everything=self.show_all)))
+        versions = [f for f in files if f.conforms]
         if self.win.view == "grid":
-            return self._file_grid(vm, dept, task, versions)
+            host = self._file_grid(vm, dept, task, files)
+            host.lay.addLayout(self._all_files_switch())
+            return host
         host = LevelHost()
-        table = FileTable()
+        if not files:
+            hidden = len(vm.files_for(dept, task, everything=True))
+            text = (f"No software files in {task}." +
+                    (f" {hidden} other file{'s' if hidden != 1 else ''} in the folder — "
+                     f"tick All files to see them." if hidden else
+                     " Save a version to start."))
+            if self.show_all:
+                text = f"The {task} folder is empty."
+            host.lay.addWidget(EmptyState("file", text))
+            host.lay.addStretch(1)
+            host.lay.addLayout(self._all_files_switch())
+            return host
+        odd = len(files) - len(versions)
+        host.header(f"{len(files)} file{'s' if len(files) != 1 else ''}",
+                    f"{len(versions)} PROTOCOL version{'s' if len(versions) != 1 else ''}"
+                    + (f" · {odd} other file{'s' if odd != 1 else ''} (dimmed — outside "
+                       f"the naming convention)" if odd else "")
+                    + (" · every file type" if self.show_all else " · software files"))
+        table = self._table()
         pad = self.win.pvm.version_padding
         sel = self.win.sel
-        for i, v in enumerate(versions):
-            wip = self.win.version_is_wip(vm, dept, task, v)
+        latest = versions[0].filename if versions else None
+        for f in files:
             row = FileRow(
-                filename=v.filename,
-                version_text=vstr(v.version, pad),
-                status_kind="warn" if wip else "ok",
-                status_label="In progress" if wip else "Approved",
-                user=v.user,
-                date_text=v.date.strftime("%Y-%m-%d"),
-                size_text=fmt_bytes(v.size),
-                latest=i == 0,
+                filename=f.filename,
+                version_text=vstr(f.version, pad) if f.version is not None else "—",
+                user=f.user, date_text=f.date.strftime("%Y-%m-%d"),
+                size_text=fmt_bytes(f.size), latest=f.filename == latest,
+                kind_label=f.dcc_label if f.dcc != "other" else "",
+                conforms=f.conforms,
             )
             row.set_selected(bool(sel and sel.get("type") == "file"
-                                  and sel.get("version") == v.version))
+                                  and sel.get("filename") == f.filename))
             row.clicked.connect(
-                lambda ver=v.version: self.selection_changed.emit(
-                    {"type": "file", "dept": dept, "task": task, "version": ver}))
-            row.opened.connect(lambda p=str(v.path): self.open_requested.emit(p))
+                lambda name=f.filename, ver=f.version: self.selection_changed.emit(
+                    {"type": "file", "dept": dept, "task": task, "version": ver,
+                     "filename": name}))
+            row.opened.connect(lambda p=str(f.path): self.open_requested.emit(p))
             table.add_row(row)
         host.lay.addWidget(table)
         host.lay.addStretch(1)
+        host.lay.addLayout(self._all_files_switch())
         return host
 
-    def _file_grid(self, vm, dept: str, task: str, versions) -> QWidget:
+    def _file_grid(self, vm, dept: str, task: str, files) -> QWidget:
         host = LevelHost()
+        if not files:
+            host.lay.addWidget(EmptyState("file", f"Nothing to show in {task}."))
+            host.lay.addStretch(1)
+            return host
         grid_host = QWidget()
         grid = FlowGridLayout(230, 14)
         grid_host.setLayout(grid)
-        pad = self.win.pvm.version_padding
         sel = self.win.sel
-        for i, v in enumerate(versions):
+        latest = next((f.filename for f in files if getattr(f, "conforms", True)), None)
+        for v in files:
             card = QFrame()
             card.setObjectName("fcard")
             card.setCursor(Qt.CursorShape.PointingHandCursor)
             selected = bool(sel and sel.get("type") == "file"
-                            and sel.get("version") == v.version)
+                            and sel.get("filename") == v.filename)
             card.setStyleSheet(
                 f"#fcard {{ background: {theme.PANEL};"
                 f"border: {2 if selected else 1}px solid "
@@ -733,7 +835,7 @@ class BrowserPage(QWidget):
                 f'font-family: "{theme.MONO}"; font-size: 12px; font-weight: 600;')
             top = QHBoxLayout()
             top.addWidget(name, 1)
-            if i == 0:
+            if v.filename == latest:
                 top.addWidget(LatestTag())
             body.addLayout(top)
             meta = QHBoxLayout()
@@ -745,9 +847,10 @@ class BrowserPage(QWidget):
             body.addLayout(meta)
             cl.addLayout(body)
             card.mousePressEvent = (
-                lambda e, ver=v.version:
+                lambda e, ver=v.version, name=v.filename:
                 self.selection_changed.emit(
-                    {"type": "file", "dept": dept, "task": task, "version": ver}))
+                    {"type": "file", "dept": dept, "task": task, "version": ver,
+                     "filename": name}))
             card.mouseDoubleClickEvent = (
                 lambda e, p=str(v.path): self.open_requested.emit(p))
             grid.addWidget(card)

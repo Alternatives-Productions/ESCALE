@@ -75,7 +75,7 @@ def _publish_some(entity, dept_status: dict, rng, users):
             continue
         for i in range(rng.randint(1, 2)):
             publish(entity, ptypes[0], [versions[-1].path],
-                    comment=f"published from {dept}/main v{versions[-1].version:04d}",
+                    comment=f"published from {dept}/main {versions[-1].version.text}",
                     user=users[rng.randint(0, len(users) - 1)])
 
 

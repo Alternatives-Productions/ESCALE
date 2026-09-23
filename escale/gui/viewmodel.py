@@ -21,9 +21,9 @@ from escale.gui import theme
 log = logging.getLogger(__name__)
 
 # attributes EntityVM computes from disk on first access (see __getattr__)
-_LAZY = ("dept_order", "depts", "dept_status", "dept_overrides", "task_status",
-         "task_overrides", "completion", "total_versions", "products", "media",
-         "frames")
+_LAZY = ("dept_order", "depts", "files", "dept_status", "dept_overrides",
+         "task_status", "task_overrides", "completion", "total_versions",
+         "products", "media", "frames")
 
 _FMT_BUCKETS = {
     ".usd": "usd", ".usda": "usd", ".usdc": "usd",
@@ -103,12 +103,16 @@ class EntityVM:
         on_disk = entity.list_departments()
         self.dept_order = list(configured) + [d for d in on_disk if d not in configured]
 
-        self.depts: dict[str, dict[str, list]] = {}
+        self.depts: dict[str, dict[str, list]] = {}     # strict PROTOCOL versions
+        self.files: dict[str, dict[str, list]] = {}     # every file, any name
         for dept in self.dept_order:
             tasks = {}
+            files = {}
             for task in entity.list_tasks(dept):
                 tasks[task] = versioning.list_versions(entity, dept, task)
+                files[task] = versioning.list_files(entity, dept, task, known_only=False)
             self.depts[dept] = tasks
+            self.files[dept] = files
 
         self.dept_status = core_status.dept_statuses(entity, self.dept_order)
         self.dept_overrides = core_status.dept_overrides(entity)   # hand-set ones
@@ -170,6 +174,15 @@ class EntityVM:
         if not dept or not task:
             return []
         return self.depts.get(dept, {}).get(task, [])
+
+    def files_for(self, dept: str | None, task: str | None,
+                  everything: bool = False) -> list:
+        """The software files of a task folder — or every file with
+        *everything* (see ``versioning.list_files``)."""
+        if not dept or not task:
+            return []
+        files = self.files.get(dept, {}).get(task, [])
+        return files if everything else [f for f in files if f.dcc != "other"]
 
     def scene_filename(self, dept: str, task: str, version: int) -> str:
         pad = self.pvm.version_padding

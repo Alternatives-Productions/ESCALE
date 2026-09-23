@@ -42,9 +42,9 @@ from escale.gui.dialogs import (
 from escale.gui.export_page import ExportPage
 from escale.gui.inspector import Inspector
 from escale.gui.media_page import MediaPage
+from escale.gui.protocol_page import ProtocolPage
 from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import Sidebar
-from escale.gui.variables_page import VariablesPage
 from escale.gui.viewmodel import ProjectVM
 from escale.gui.widgets import Toast, btn, hline, label, vstr
 
@@ -52,7 +52,7 @@ log = logging.getLogger(__name__)
 
 _TITLES = {
     "production": "Production", "media": "Media", "export": "Export",
-    "variables": "Variables", "settings": "Settings",
+    "protocol": "Protocol", "settings": "Settings",
 }
 
 # pages that keep showing when the selected entity changes
@@ -146,9 +146,8 @@ class MainWindow(QMainWindow):
         self.export_page.import_requested.connect(self.import_product)
         self._add_page("export", self.export_page)
 
-        self.variables_page = VariablesPage(self)
-        self.variables_page.toast.connect(self.toast)
-        self._add_page("variables", self.variables_page)
+        self.protocol_page = ProtocolPage(self)
+        self._add_page("protocol", self.protocol_page)
 
         self.settings_page = SettingsPage(self)
         self.settings_page.toast.connect(self.toast)
@@ -268,8 +267,12 @@ class MainWindow(QMainWindow):
         sel = self.sel or {}
         if sel.get("type") != "file":
             return None
-        versions = self.entity.versions_for(sel.get("dept"), sel.get("task")) \
-            if self.entity else []
+        if self.entity is None:
+            return None
+        if sel.get("filename"):    # any file, PROTOCOL-named or not
+            files = self.entity.files_for(sel.get("dept"), sel.get("task"))
+            return next((f for f in files if f.filename == sel["filename"]), None)
+        versions = self.entity.versions_for(sel.get("dept"), sel.get("task"))
         return next((v for v in versions if v.version == sel.get("version")), None)
 
     def version_is_wip(self, vm, dept, task, version) -> bool:
@@ -421,24 +424,37 @@ class MainWindow(QMainWindow):
             self.toast("Pick an asset or shot first")
             return
         dept, task = self._ctx()
+        latest = versioning.get_latest_version(vm.entity, dept, task)
+        nxt = {b: versioning.get_next_version(vm.entity, dept, task, b)
+               for b in ("patch", "minor", "major")}
         dlg = SimplePrompt(self, "Save version",
-                           f"{vm.full_name} · {dept}/{task}",
-                           "What changed in this version?", "Save next version")
+                           f"{vm.full_name} · {dept}/{task}"
+                           + (f" · latest {vstr(latest)}" if latest else ""),
+                           "What changed in this version?", "Save next version",
+                           options=["patch", "minor", "major"], options_label="Step",
+                           option_text={"patch": "Iteration", "minor": "Minor",
+                                        "major": "Major"},
+                           option_hints={
+                               b: f"{vstr(v)}  ·  " + {
+                                   "patch": "everyday save",
+                                   "minor": "a step the next department should know about",
+                                   "major": "a new take"}[b]
+                               for b, v in nxt.items()})
         if not dlg.exec() or dlg.result_data is None:
             return
         try:
             path = versioning.save_version(
                 vm.entity, dept, task, ".hip",
                 comment=dlg.result_data["comment"],
-                user=self.user_settings.get("login", ""))
+                user=self.user_settings.get("login", ""),
+                bump=dlg.result_data["value"] or "patch")
         except EscaleError as exc:
             log.warning("save version failed: %s", exc)
             QMessageBox.warning(self, "Save version", str(exc))
             return
         vm.invalidate()
         version = versioning.get_latest_version(vm.entity, dept, task)
-        self.toast(f"Saved {vstr(version, self.pvm.version_padding)} "
-                   f"in {dept}/{task}")
+        self.toast(f"Saved {vstr(version)} in {dept}/{task}")
         self.render()
 
     def publish(self) -> None:
@@ -513,7 +529,8 @@ class MainWindow(QMainWindow):
         self.toast(f"Created shot · {shot.full_name}")
         self.select_entity(vm)
 
-    # -- settings / variables persistence -----------------------------------
+    # -- settings / variables persistence (Variables is a plugin; it calls
+    # save_variable / create_variable through the window) ---------------------
 
     def save_settings(self, general: dict, naming: dict, user: dict) -> None:
         log.info("saving settings (project + user)")

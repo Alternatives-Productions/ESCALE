@@ -30,14 +30,14 @@ def _write_plugin(folder, pid, name=None, extra_yaml="", code=None):
 
 def test_builtin_plugins_ship_with_the_package():
     found = {p.id: p for p in plugins.discover([plugins.builtin_dir()])}
-    assert set(found) >= {"macro", "usd_layering"}
+    assert set(found) >= {"macro", "usd_layering", "variables"}
     for p in found.values():
         assert p.ok, p.error
         assert p.builtin
         assert p.name and p.icon and p.description
     # sidebar order: Macro before USD Layering
     ids = [p.id for p in plugins.discover([plugins.builtin_dir()])]
-    assert ids.index("macro") < ids.index("usd_layering")
+    assert ids.index("macro") < ids.index("usd_layering") < ids.index("variables")
 
 
 def test_builtin_readme_exists():
