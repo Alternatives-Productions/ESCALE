@@ -31,6 +31,14 @@ escale = "escale.cli:main"
 [tool.setuptools.packages.find]
 include = ["escale*"]
 
+[tool.setuptools.package-data]
+escale = [
+    "plugins/README.md",
+    "plugins/*/plugin.yaml",
+    "gui/assets/*.png",
+    "gui/assets/fonts/IBMPlex*/*",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

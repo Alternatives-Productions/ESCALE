@@ -34,3 +34,8 @@ class PublishError(EscaleError):
 class ConfigError(EscaleError):
     """Raised when project configuration is invalid or missing."""
     pass
+
+
+class PluginError(EscaleError):
+    """Raised when a plugin folder cannot be read or loaded."""
+    pass

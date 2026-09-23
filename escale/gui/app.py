@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from escale.core import plugins as core_plugins
 from escale.core import user_settings as core_user
 from escale.core.exceptions import ProjectNotFoundError
 from escale.core.project import Project
@@ -60,6 +61,7 @@ def launch(project_path: str | None = None) -> int:
     app.setApplicationName("ESCALE")
     theme.register_fonts()
     settings = core_user.load()
+    core_plugins.ensure_user_dir()   # ~/.config/escale/plugins + README
     base = float(settings.get("preferences", {}).get("text_size", 14.5))
     font = QFont(theme.SANS)
     font.setPixelSize(round(base))

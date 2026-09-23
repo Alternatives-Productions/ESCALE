@@ -1,0 +1,9 @@
+# ESCALE plugin manifest — see ../README.md
+id: macro
+name: Macro
+icon: macro
+description: Record and run repeatable pipeline actions — batch saves, publishes, renames — across many assets or shots at once.
+version: 0.1.0
+author: Alternatives Productions
+order: 10
+enabled: true

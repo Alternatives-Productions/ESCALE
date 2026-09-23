@@ -1,4 +1,4 @@
-"""Settings page — User (Profile / Applications / Preferences) and
+"""Settings page — User (Profile / Applications / Preferences / Plugins) and
 Project (General / Folder structure with naming templates)."""
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core import plugins as core_plugins
 from escale.core import templates as core_templates
 from escale.core import variables as core_vars
 from escale.gui import icons, theme
@@ -31,6 +32,7 @@ from escale.gui.widgets import (
 
 _SUBS = {
     "profile": "Profile", "apps": "Applications", "prefs": "Preferences",
+    "plugins": "Plugins",
     "general": "General", "folders": "Folder structure",
 }
 
@@ -131,6 +133,7 @@ class SettingsPage(QWidget):
             core_templates.get_templates(self.win.pvm.project).items()
         }
         us = self.win.user_settings
+        self._plugins = core_plugins.discover()
         self._user = {
             "display_name": us.get("display_name", ""),
             "login": us.get("login", ""),
@@ -138,6 +141,9 @@ class SettingsPage(QWidget):
             "role": us.get("role", ""),
             "dcc": dict(us.get("dcc", {})),
             "preferences": dict(us.get("preferences", {})),
+            # every discovered plugin resolved to its current switch, so a
+            # save writes explicit values and a broken manifest keeps its state
+            "plugins": {p.id: core_plugins.is_enabled(p, us) for p in self._plugins},
         }
 
     def render(self) -> None:
@@ -167,6 +173,8 @@ class SettingsPage(QWidget):
             self._render_profile()
         elif self.sub == "apps":
             self._render_apps()
+        elif self.sub == "plugins":
+            self._render_plugins()
         else:
             self._render_prefs()
         self.scroll.setWidget(host)
@@ -175,7 +183,7 @@ class SettingsPage(QWidget):
         clear_layout(self._nav)
         for cat, title, subs in (
                 ("user", "USER", [("profile", "user"), ("apps", "cube"),
-                                  ("prefs", "gear")]),
+                                  ("prefs", "gear"), ("plugins", "plug")]),
                 ("project", "PROJECT", [("general", "info"), ("folders", "folder")])):
             box = QVBoxLayout()
             box.setSpacing(2)
@@ -475,6 +483,97 @@ class SettingsPage(QWidget):
         size.changed.connect(lambda v: prefs.update(text_size=float(v)))
         sec.addWidget(_field("Base text size", size, "applies on restart"))
         self._content.addLayout(sec)
+
+    def _render_plugins(self) -> None:
+        switches = self._user["plugins"]
+        sec = _section("Plugins")
+        blurb = label(
+            "Each plugin adds a page to the sidebar. Switch one off and it is "
+            "neither shown nor loaded. Changes apply on Save.", "dim")
+        blurb.setWordWrap(True)
+        sec.addWidget(blurb)
+        if not self._plugins:
+            sec.addWidget(label("No plugins found.", "dim"))
+        for info in self._plugins:
+            sec.addWidget(self._plugin_card(info, switches))
+        self._content.addLayout(sec)
+
+        sec = _section("Your plugins folder")
+        folder = core_plugins.user_dir()
+        hint = label(
+            "Drop a plugin folder here (see the README inside), then save "
+            "Settings to load it. Every folder in $ESCALE_PLUGIN_PATH is "
+            "scanned too.", "dim")
+        hint.setWordWrap(True)
+        sec.addWidget(hint)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        path = line_edit(text=str(folder), mono=True)
+        path.setEnabled(False)
+        row.addWidget(path, 1)
+        open_btn = btn("Open folder", "open", sm=True)
+        open_btn.clicked.connect(lambda: self._open_plugins_dir(folder))
+        row.addWidget(open_btn)
+        sec.addWidget(_field("Location", self._wrap(row)))
+        self._content.addLayout(sec)
+
+    def _plugin_card(self, info, switches: dict) -> QWidget:
+        card = QFrame()
+        card.setObjectName("card")
+        card.setStyleSheet(
+            f"#card {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
+            f"border-radius: 12px; }}")
+        lay = QHBoxLayout(card)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(14)
+        ico = QLabel()
+        ico.setFixedSize(36, 36)
+        ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ico.setPixmap(icons.icon_pixmap(
+            info.icon if info.icon in icons.names() else "cube",
+            theme.RED if switches.get(info.id) else theme.FAINT, 18))
+        ico.setStyleSheet(f"background: {theme.PANEL2}; border-radius: 10px;")
+        lay.addWidget(ico)
+        txt = QVBoxLayout()
+        txt.setSpacing(3)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(label(info.name, "strong"))
+        meta = f"v{info.version}" + (f" · {info.author}" if info.author else "")
+        meta += " · built-in" if info.builtin else ""
+        head.addWidget(label(meta, "faint small"))
+        head.addStretch(1)
+        txt.addLayout(head)
+        if info.description:
+            desc = label(info.description, "dim")
+            desc.setWordWrap(True)
+            txt.addWidget(desc)
+        error = info.error or self.win.plugin_errors.get(info.id, "")
+        if error:
+            err = label(error)
+            err.setWordWrap(True)
+            err.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+            txt.addWidget(err)
+        where = label(str(info.path), "faint small")
+        where.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 11px; color: {theme.FAINT};')
+        txt.addWidget(where)
+        lay.addLayout(txt, 1)
+        if info.ok:
+            toggle = PillRow([("on", "On", None), ("off", "Off", None)],
+                             "on" if switches.get(info.id) else "off")
+            toggle.changed.connect(
+                lambda v, pid=info.id: switches.update({pid: v == "on"}))
+            lay.addWidget(toggle)
+        else:
+            lay.addWidget(label("unavailable", "faint small"))
+        return card
+
+    def _open_plugins_dir(self, folder) -> None:
+        if core_plugins.ensure_user_dir() is None:
+            self.toast.emit(f"Cannot create {folder}")
+            return
+        self.win.open_path(str(folder))
 
     # ------------------------------------------------------------------
 

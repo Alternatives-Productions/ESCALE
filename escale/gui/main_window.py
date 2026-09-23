@@ -1,14 +1,18 @@
-"""Main window — sidebar | topbar | body (page + inspector), state, actions."""
+"""Main window — sidebar | topbar | body (page + inspector), state, actions.
+
+Pages live in ``self.pages`` (id -> widget) on a stacked widget. The core
+pages are fixed; plugin pages (see :mod:`escale.core.plugins`) are mounted
+between Export and Variables and re-mounted whenever Settings are saved.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from qtpy.QtCore import Qt, QUrl, Signal
+from qtpy.QtCore import QUrl, Signal
 from qtpy.QtGui import QDesktopServices
 from qtpy.QtWidgets import (
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QMessageBox,
     QStackedWidget,
@@ -16,15 +20,15 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core import plugins as core_plugins
 from escale.core import templates as core_templates
 from escale.core import user_settings as core_user
 from escale.core import versioning
 from escale.core.publish import products_for as core_products_for
 from escale.core.publish import publish as core_do_publish
 from escale.core.entity import Asset, Shot
-from escale.core.exceptions import EscaleError
+from escale.core.exceptions import EscaleError, PluginError
 from escale.core.project import Project
-from escale.gui import theme
 from escale.gui.browser import BrowserPage, cap
 from escale.gui.dialogs import (
     CreateAssetDialog,
@@ -38,53 +42,15 @@ from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import Sidebar
 from escale.gui.variables_page import VariablesPage
 from escale.gui.viewmodel import ProjectVM
-from escale.gui.widgets import EmptyState, PathBar, Toast, btn, hline, label, vstr
+from escale.gui.widgets import Toast, btn, hline, label, vstr
 
 _TITLES = {
     "production": "Production", "media": "Media", "export": "Export",
-    "macro": "Macro", "usd": "USD Layering", "variables": "Variables",
-    "settings": "Settings",
+    "variables": "Variables", "settings": "Settings",
 }
 
-
-class PlaceholderPage(QWidget):
-    """Macro / USD Layering — centered blurb + 'Coming soon'."""
-
-    def __init__(self, window, title: str, icon_name: str, blurb: str,
-                 bullets: list[str], parent=None):
-        super().__init__(parent)
-        self.win = window
-        self._title = title
-        self._icon = icon_name
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        main = QVBoxLayout()
-        main.setSpacing(0)
-        self.pathbar = PathBar()
-        self.pathbar.search.hide()
-        main.addWidget(self.pathbar)
-        main.addWidget(EmptyState(icon_name, blurb, title=title,
-                                  bullets=bullets, pill_text="Coming soon"), 1)
-        host = QWidget()
-        host.setLayout(main)
-        lay.addWidget(host, 1)
-        insp = QWidget()
-        insp.setFixedWidth(340)
-        insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        insp.setObjectName("insp")
-        insp.setStyleSheet(
-            f"#insp {{ background: {theme.PANEL};"
-            f"border-left: 1px solid {theme.LINE}; }}")
-        il = QVBoxLayout(insp)
-        il.addWidget(EmptyState(icon_name, f"{title} details will appear here."))
-        lay.addWidget(insp)
-
-    def render(self) -> None:
-        self.pathbar.set_crumbs([
-            {"label": self.win.pvm.name, "icon": "home"},
-            {"label": self._title, "icon": self._icon},
-        ])
+# pages that keep showing when the selected entity changes
+_ENTITY_PAGES = ("production", "media", "export")
 
 
 class MainWindow(QMainWindow):
@@ -137,6 +103,9 @@ class MainWindow(QMainWindow):
         frame.addWidget(hline())
 
         self.stack = QStackedWidget()
+        self.pages: dict[str, QWidget] = {}
+        self.plugins: list = []                 # PluginInfo, enabled + mounted
+        self.plugin_errors: dict[str, str] = {}  # id -> why it failed to load
         # production = browser + inspector side by side
         prod = QWidget()
         pl = QHBoxLayout(prod)
@@ -155,44 +124,29 @@ class MainWindow(QMainWindow):
         self.inspector.publish_requested.connect(self.publish)
         self.inspector.save_requested.connect(self.save_version)
         pl.addWidget(self.inspector)
-        self.stack.addWidget(prod)
+        self._add_page("production", prod)
 
         self.media_page = MediaPage(self)
         self.media_page.open_requested.connect(self.open_path)
         self.media_page.play_requested.connect(self.play_media)
-        self.stack.addWidget(self.media_page)
+        self._add_page("media", self.media_page)
 
         self.export_page = ExportPage(self)
         self.export_page.open_requested.connect(self.open_path)
         self.export_page.import_requested.connect(self.import_product)
-        self.stack.addWidget(self.export_page)
-
-        self.macro_page = PlaceholderPage(
-            self, "Macro", "macro",
-            "Record and run repeatable pipeline actions — batch saves, "
-            "publishes, renames — across many assets or shots at once.",
-            ["Record a sequence of actions", "Run on a selection of entities",
-             "Schedule or trigger from events"])
-        self.stack.addWidget(self.macro_page)
-
-        self.usd_page = PlaceholderPage(
-            self, "USD Layering", "stack",
-            "Inspect and arrange the USD layer stack for a shot or asset: "
-            "which department publishes sit on top, what overrides what, "
-            "and where a value comes from.",
-            ["Layer stack per entity", "Opinion strength & overrides",
-             "Compose a shot from department layers"])
-        self.stack.addWidget(self.usd_page)
+        self._add_page("export", self.export_page)
 
         self.variables_page = VariablesPage(self)
         self.variables_page.toast.connect(self.toast)
-        self.stack.addWidget(self.variables_page)
+        self._add_page("variables", self.variables_page)
 
         self.settings_page = SettingsPage(self)
         self.settings_page.toast.connect(self.toast)
         self.settings_page.closed.connect(lambda: self.set_page("production"))
         self.settings_page.saved.connect(self._settings_saved)
-        self.stack.addWidget(self.settings_page)
+        self._add_page("settings", self.settings_page)
+
+        self.mount_plugins()
 
         frame.addWidget(self.stack, 1)
         frame_host = QWidget()
@@ -202,10 +156,54 @@ class MainWindow(QMainWindow):
         self._toast = Toast(self)
         self.render()
 
-    # -- state -----------------------------------------------------------
+    # -- pages / plugins ---------------------------------------------------
 
-    _PAGE_INDEX = {"production": 0, "media": 1, "export": 2, "macro": 3,
-                   "usd": 4, "variables": 5, "settings": 6}
+    def _add_page(self, page_id: str, widget: QWidget) -> None:
+        self.pages[page_id] = widget
+        self.stack.addWidget(widget)
+
+    def mount_plugins(self) -> None:
+        """(Re)build the plugin pages from the user's switches.
+
+        Disabled or broken plugins get no page; a plugin whose code fails is
+        recorded in ``plugin_errors`` (shown in Settings) and skipped, so one
+        bad plugin never blocks the window.
+        """
+        for info in self.plugins:
+            widget = self.pages.pop(info.id, None)
+            if widget is not None:
+                self.stack.removeWidget(widget)
+                widget.deleteLater()
+        self.plugins = []
+        self.plugin_errors = {}
+        mounted = []
+        for info in core_plugins.enabled(settings=self.user_settings):
+            try:
+                module = core_plugins.load_module(info)
+                page = module.create_page(self)
+                if not callable(getattr(page, "render", None)):
+                    raise PluginError(f"{info.name}: page has no render() method")
+            except PluginError as exc:
+                self.plugin_errors[info.id] = str(exc)
+                continue
+            except Exception as exc:  # a plugin's bug must never take the app down
+                self.plugin_errors[info.id] = (
+                    f"{info.name}: {type(exc).__name__}: {exc}")
+                continue
+            self._add_page(info.id, page)
+            self.plugins.append(info)
+            mounted.append((info.id, info.icon, info.name))
+        self.sidebar.set_plugin_pages(mounted)
+        if self.page not in self.pages:
+            self.page = "production"
+
+    def page_title(self, page: str) -> str:
+        for info in self.plugins:
+            if info.id == page:
+                return info.name
+        return _TITLES.get(page, "ESCALE")
+
+    # -- state -----------------------------------------------------------
 
     def toast(self, message: str) -> None:
         self._toast.show_message(message)
@@ -222,7 +220,7 @@ class MainWindow(QMainWindow):
         self.sel = None
         self.media_page.reset()
         self.export_page.reset()
-        if self.page in ("settings", "variables", "macro", "usd"):
+        if self.page not in _ENTITY_PAGES:
             self.page = "production"
         self.render()
 
@@ -265,25 +263,17 @@ class MainWindow(QMainWindow):
         return vm.dept_status.get(dept, "empty") != "done"
 
     def render(self) -> None:
-        self._title.setText(_TITLES.get(self.page, "ESCALE"))
+        if self.page not in self.pages:
+            self.page = "production"
+        self._title.setText(self.page_title(self.page))
         self.sidebar.set_page(self.page)
         self.sidebar.set_selected(self.entity)
-        self.stack.setCurrentIndex(self._PAGE_INDEX[self.page])
+        self.stack.setCurrentWidget(self.pages[self.page])
         if self.page == "production":
             self.browser.render()
             self.inspector.render()
-        elif self.page == "media":
-            self.media_page.render()
-        elif self.page == "export":
-            self.export_page.render()
-        elif self.page == "variables":
-            self.variables_page.render()
-        elif self.page == "settings":
-            self.settings_page.render()
-        elif self.page == "macro":
-            self.macro_page.render()
-        elif self.page == "usd":
-            self.usd_page.render()
+        else:
+            self.pages[self.page].render()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -442,6 +432,8 @@ class MainWindow(QMainWindow):
         })
         self.user_settings.setdefault("dcc", {}).update(user["dcc"])
         self.user_settings.setdefault("preferences", {}).update(user["preferences"])
+        self.user_settings["plugins"] = {
+            k: bool(v) for k, v in user.get("plugins", {}).items()}
         core_user.save(self.user_settings)
         self.sidebar.set_user(self.user_settings.get("login", ""))
 
@@ -449,6 +441,7 @@ class MainWindow(QMainWindow):
         self.pvm.reload()
         self.sidebar.pvm = self.pvm
         self.sidebar.rebuild_tree()
+        self.mount_plugins()
         self.render()
 
     _BUILTIN_TARGETS = {

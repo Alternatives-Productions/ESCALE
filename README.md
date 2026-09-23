@@ -52,6 +52,15 @@ Houdini 21 / Maya 2026 (both ship PySide6) when the DCC plugins land.
 
 The last project you opened reopens automatically on next launch.
 
+## Plugins
+
+Optional pages are plugins — a folder with a `plugin.yaml` manifest and a
+`plugin.py` exposing `create_page(window)`. Macro and USD Layering ship as
+built-ins under `escale/plugins/`; your own go in `~/.config/escale/plugins/`
+(created on first launch, with a README that walks through writing one) or
+any folder listed in `$ESCALE_PLUGIN_PATH`. Switch them on and off in
+**Settings → User → Plugins**. See [escale/plugins/README.md](escale/plugins/README.md).
+
 ## CLI
 
 ```bat
