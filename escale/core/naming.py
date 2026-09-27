@@ -58,11 +58,13 @@ def validate_camel_case(name: str) -> bool:
 
 
 def _validate_abbreviation(abbreviation: str) -> str:
-    """Validate and return uppercased 3-letter project abbreviation."""
+    """Validate and return the uppercased project abbreviation: letters only,
+    at least 3 of them, no maximum (``ADP``, ``TRIAL``)."""
     upper = abbreviation.upper()
-    if len(upper) != 3 or not upper.isalpha():
+    if len(upper) < 3 or not upper.isascii() or not upper.isalpha():
         raise NamingError(
-            f"Project abbreviation must be exactly 3 letters, got '{abbreviation}'"
+            f"Project abbreviation must be at least 3 letters (A-Z only), "
+            f"got '{abbreviation}'"
         )
     return upper
 
@@ -382,7 +384,7 @@ def parse_scene_filename(filename: str) -> dict:
 # ---------------------------------------------------------------------------
 
 _TEXTURE_RE = re.compile(
-    r"^([A-Z]{3})_([a-z]+)_([a-zA-Z0-9]+)_(\w+)_(\w+)_([\w]+)\.(\d{4})\.tif$"
+    r"^([A-Z]{3,})_([a-z]+)_([a-zA-Z0-9]+)_(\w+)_(\w+)_([\w]+)\.(\d{4})\.tif$"
 )
 
 
@@ -483,7 +485,7 @@ def build_hda_name(
 # ---------------------------------------------------------------------------
 
 _RENDER_RE = re.compile(
-    r"^([A-Z]{3})_(sq\d{4})_(sh\d{4})_(\w+)_v(\d{4})_(\w+)\.\$F4\.exr$"
+    r"^([A-Z]{3,})_(sq\d{4})_(sh\d{4})_(\w+)_v(\d{4})_(\w+)\.\$F4\.exr$"
 )
 
 

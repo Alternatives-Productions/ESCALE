@@ -41,16 +41,16 @@ def source_file(tmp_path):
 # --- product tables (verbatim from spec) ---
 
 def test_asset_products_contents():
-    assert ASSET_PRODUCTS["usdModeling"] == {"ext": ".usd", "dept": "Modeling", "dcc": "houdini"}
-    assert ASSET_PRODUCTS["maRigging"] == {"ext": ".ma", "dept": "Rigging", "dcc": "maya"}
+    assert ASSET_PRODUCTS["usdModeling"] == {"ext": ".usd", "dept": "modeling", "dcc": "houdini"}
+    assert ASSET_PRODUCTS["maRigging"] == {"ext": ".ma", "dept": "rigging", "dcc": "maya"}
     assert len(ASSET_PRODUCTS) == 8
 
 
 def test_shot_products_contents():
-    assert SHOT_PRODUCTS["abcLayout"] == {"ext": ".abc", "dept": "Layout"}
+    assert SHOT_PRODUCTS["abcLayout"] == {"ext": ".abc", "dept": "layout"}
     assert SHOT_PRODUCTS["abcAnimation"] == {
         "ext": ".abc",
-        "dept": "Animation",
+        "dept": "animation",
         "suffix": "{charaName}",
     }
     assert SHOT_PRODUCTS["bgeoFX"]["ext"] == ".bgeo.sc"

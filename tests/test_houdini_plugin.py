@@ -90,10 +90,10 @@ def test_scene_becomes_a_protocol_version(tmp_path):
     project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
     asset = Asset.create(project, "char", "hero")
     tmp = hou_app.new_scene_in_temp(inst)
-    path = save_version(asset, "Modeling", "main", tmp.suffix, source_path=tmp,
+    path = save_version(asset, "modeling", "main", tmp.suffix, source_path=tmp,
                         comment="empty scene", user="ann")
     assert path.name == "ADP_char_hero_modeling_main_v1.0.0.hipnc"
-    (v,) = list_versions(asset, "Modeling", "main")
+    (v,) = list_versions(asset, "modeling", "main")
     assert v.comment == "empty scene" and v.path.read_text() == "hip"
 
 

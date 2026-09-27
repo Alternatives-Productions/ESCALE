@@ -115,7 +115,6 @@ def build(root: Path) -> Path:
     cfg["departments"]["asset"] = ["model", "lookdev", "rig", "groom", "texture"]
     cfg["departments"]["shot"] = ["layout", "anim", "fx", "light", "comp"]
     cfg["tasks"]["default"] = ["main", "review"]
-    cfg["asset_category_folders"] = {"char": "Characters", "prop": "Props", "env": "Environments", "clus": "Clusters", "lib": "Library"}
     cfg["fps"] = 24
     cfg["resolution"] = "3840 × 2160"
     cfg["colorspace"] = "ACEScg"

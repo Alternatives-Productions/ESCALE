@@ -26,88 +26,88 @@ def test_all_todo_by_default(asset):
 
 
 def test_versions_make_wip(asset):
-    save_version(asset, "Modeling", "main", ".hip")
+    save_version(asset, "modeling", "main", ".hip")
     st = status.dept_statuses(asset)
-    assert st["Modeling"] == "wip"
-    assert st["Rigging"] == "todo"
+    assert st["modeling"] == "wip"
+    assert st["rigging"] == "todo"
 
 
 def test_publish_makes_done(asset, tmp_path):
-    save_version(asset, "Modeling", "main", ".hip")
+    save_version(asset, "modeling", "main", ".hip")
     src = tmp_path / "out.usd"
     src.write_text("usd")
     publish(asset, "usdModeling", [src], user="a.rourke")
     st = status.dept_statuses(asset)
-    assert st["Modeling"] == "done"
+    assert st["modeling"] == "done"
 
 
 def test_sidecar_override_wins(asset):
-    save_version(asset, "Modeling", "main", ".hip")
-    status.set_dept_status(asset, "Modeling", "done")
-    assert status.dept_statuses(asset)["Modeling"] == "done"
-    status.set_dept_status(asset, "Modeling", None)
-    assert status.dept_statuses(asset)["Modeling"] == "wip"
+    save_version(asset, "modeling", "main", ".hip")
+    status.set_dept_status(asset, "modeling", "done")
+    assert status.dept_statuses(asset)["modeling"] == "done"
+    status.set_dept_status(asset, "modeling", None)
+    assert status.dept_statuses(asset)["modeling"] == "wip"
 
 
 def test_dept_overrides_lists_hand_set_statuses(asset):
     assert status.dept_overrides(asset) == {}
-    status.set_dept_status(asset, "Modeling", "done")
-    status.set_dept_status(asset, "Rigging", "retake")
-    assert status.dept_overrides(asset) == {"Modeling": "done", "Rigging": "retake"}
-    status.set_dept_status(asset, "Modeling", None)
-    assert status.dept_overrides(asset) == {"Rigging": "retake"}
+    status.set_dept_status(asset, "modeling", "done")
+    status.set_dept_status(asset, "rigging", "retake")
+    assert status.dept_overrides(asset) == {"modeling": "done", "rigging": "retake"}
+    status.set_dept_status(asset, "modeling", None)
+    assert status.dept_overrides(asset) == {"rigging": "retake"}
 
 
 def test_every_protocol_status_can_be_forced(asset):
     for st in status.STATUSES:
-        status.set_dept_status(asset, "Modeling", st)
-        assert status.dept_statuses(asset)["Modeling"] == st
+        status.set_dept_status(asset, "modeling", st)
+        assert status.dept_statuses(asset)["modeling"] == st
         assert st in status.STATUS_LABELS and st in status.STATUS_MEANING
 
 
 def test_legacy_empty_reads_as_todo(asset):
     from escale.core.config import Config
-    Config.set_entity_metadata(asset.path, {"dept_status": {"Modeling": "empty",
-                                                            "Rigging": "bogus"}})
-    assert status.dept_statuses(asset)["Modeling"] == "todo"
-    assert status.dept_statuses(asset)["Rigging"] == "todo"   # bogus ignored
-    assert status.dept_overrides(asset) == {"Modeling": "todo"}
-    status.set_dept_status(asset, "Fur", "empty")            # legacy spelling accepted
-    assert status.dept_overrides(asset)["Fur"] == "todo"
+    Config.set_entity_metadata(asset.path, {"dept_status": {"modeling": "empty",
+                                                            "rigging": "bogus"}})
+    assert status.dept_statuses(asset)["modeling"] == "todo"
+    assert status.dept_statuses(asset)["rigging"] == "todo"   # bogus ignored
+    assert status.dept_overrides(asset) == {"modeling": "todo"}
+    status.set_dept_status(asset, "fur", "empty")            # legacy spelling accepted
+    assert status.dept_overrides(asset)["fur"] == "todo"
 
 
 def test_task_inherits_department_status(asset):
-    save_version(asset, "Modeling", "main", ".hip")
-    asset.create_task("Modeling", "review")
-    assert status.task_statuses(asset, "Modeling") == {"main": "wip", "review": "wip"}
-    status.set_dept_status(asset, "Modeling", "retake")
-    assert status.task_statuses(asset, "Modeling") == {"main": "retake", "review": "retake"}
+    save_version(asset, "modeling", "main", ".hip")
+    asset.create_task("modeling", "review")
+    assert status.task_statuses(asset, "modeling") == {"main": "wip", "review": "wip"}
+    status.set_dept_status(asset, "modeling", "retake")
+    assert status.task_statuses(asset, "modeling") == {"main": "retake", "review": "retake"}
 
 
 def test_task_override_only_changes_that_task(asset):
-    save_version(asset, "Modeling", "main", ".hip")
-    asset.create_task("Modeling", "review")
-    status.set_task_status(asset, "Modeling", "review", "done")
-    assert status.task_statuses(asset, "Modeling") == {"main": "wip", "review": "done"}
-    assert status.dept_statuses(asset)["Modeling"] == "wip"      # department untouched
-    assert status.task_overrides(asset) == {"Modeling": {"review": "done"}}
-    assert status.task_overrides(asset, "Modeling") == {"review": "done"}
-    status.set_task_status(asset, "Modeling", "review", None)
-    assert status.task_statuses(asset, "Modeling")["review"] == "wip"
+    save_version(asset, "modeling", "main", ".hip")
+    asset.create_task("modeling", "review")
+    status.set_task_status(asset, "modeling", "review", "done")
+    assert status.task_statuses(asset, "modeling") == {"main": "wip", "review": "done"}
+    assert status.dept_statuses(asset)["modeling"] == "wip"      # department untouched
+    assert status.task_overrides(asset) == {"modeling": {"review": "done"}}
+    assert status.task_overrides(asset, "modeling") == {"review": "done"}
+    status.set_task_status(asset, "modeling", "review", None)
+    assert status.task_statuses(asset, "modeling")["review"] == "wip"
     assert status.task_overrides(asset) == {}
 
 
 def test_task_override_accepts_legacy_and_rejects_unknown(asset):
-    asset.create_task("Modeling", "main")
-    status.set_task_status(asset, "Modeling", "main", "empty")
-    assert status.task_statuses(asset, "Modeling")["main"] == "todo"
+    asset.create_task("modeling", "main")
+    status.set_task_status(asset, "modeling", "main", "empty")
+    assert status.task_statuses(asset, "modeling")["main"] == "todo"
     with pytest.raises(ValueError):
-        status.set_task_status(asset, "Modeling", "main", "finished")
+        status.set_task_status(asset, "modeling", "main", "finished")
 
 
 def test_set_invalid_status_raises(asset):
     with pytest.raises(ValueError):
-        status.set_dept_status(asset, "Modeling", "finished")
+        status.set_dept_status(asset, "modeling", "finished")
 
 
 def test_completion_weights():

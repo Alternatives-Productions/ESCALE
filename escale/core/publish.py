@@ -16,38 +16,39 @@ from escale.core.exceptions import PublishError
 log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Product type tables (copied verbatim from design spec section 5.4)
+# Product type tables (design spec section 5.4; departments spelled as the
+# config's defaults — lowercase)
 # ---------------------------------------------------------------------------
 
 # Asset product types
 ASSET_PRODUCTS = {
-    "usdModeling":          {"ext": ".usd",  "dept": "Modeling",  "dcc": "houdini"},
-    "abcModeling":          {"ext": ".abc",  "dept": "Modeling",  "dcc": "maya"},
-    "usdLookdev":           {"ext": ".usd",  "dept": "Lookdev",  "dcc": "houdini"},
-    "usdStaticFur":         {"ext": ".usd",  "dept": "Fur",      "dcc": "houdini"},
-    "usdStaticFurLookdev":  {"ext": ".usd",  "dept": "Fur",      "dcc": "houdini"},
-    "abcStaticFurGuide":    {"ext": ".abc",  "dept": "Fur",      "dcc": "houdini"},
-    "usdDynamicFur":        {"ext": ".usd",  "dept": "CFX",      "dcc": "houdini"},
-    "maRigging":            {"ext": ".ma",   "dept": "Rigging",  "dcc": "maya"},
+    "usdModeling":          {"ext": ".usd",  "dept": "modeling",  "dcc": "houdini"},
+    "abcModeling":          {"ext": ".abc",  "dept": "modeling",  "dcc": "maya"},
+    "usdLookdev":           {"ext": ".usd",  "dept": "lookdev",  "dcc": "houdini"},
+    "usdStaticFur":         {"ext": ".usd",  "dept": "fur",      "dcc": "houdini"},
+    "usdStaticFurLookdev":  {"ext": ".usd",  "dept": "fur",      "dcc": "houdini"},
+    "abcStaticFurGuide":    {"ext": ".abc",  "dept": "fur",      "dcc": "houdini"},
+    "usdDynamicFur":        {"ext": ".usd",  "dept": "cfx",      "dcc": "houdini"},
+    "maRigging":            {"ext": ".ma",   "dept": "rigging",  "dcc": "maya"},
 }
 
 # Shot product types
 SHOT_PRODUCTS = {
-    "abcLayout":                 {"ext": ".abc",     "dept": "Layout"},
-    "abcMasterLayout":           {"ext": ".abc",     "dept": "Layout"},
-    "usdLayerMasterLayout":      {"ext": ".usd",     "dept": "Layout"},
-    "fbxCamera":                 {"ext": ".fbx",     "dept": "Layout"},
-    "abcCamera":                 {"ext": ".abc",     "dept": "Layout"},
-    "abcAnimation":              {"ext": ".abc",     "dept": "Animation",      "suffix": "{charaName}"},
-    "usdAnimation":              {"ext": ".usd",     "dept": "Animation",      "suffix": "{charaName}"},
-    "abcMattePainting":          {"ext": ".abc",     "dept": "MattePainting"},
-    "usdLayerMasterEnvironment": {"ext": ".usd",     "dept": "Environment"},
-    "usdLayerMasterLighting":    {"ext": ".usd",     "dept": "Lighting"},
-    "bgeoFX":                    {"ext": ".bgeo.sc", "dept": "FX",             "suffix": "{fxName}"},
-    "usdFX":                     {"ext": ".usd",     "dept": "FX",             "suffix": "{fxName}"},
-    "usdLayerEnvironment":       {"ext": ".usd",     "dept": "Environment"},
-    "usdLayerLighting":          {"ext": ".usd",     "dept": "Lighting"},
-    "usdCFX":                    {"ext": ".usd",     "dept": "CFX",            "suffix": "{type}{chara}"},
+    "abcLayout":                 {"ext": ".abc",     "dept": "layout"},
+    "abcMasterLayout":           {"ext": ".abc",     "dept": "layout"},
+    "usdLayerMasterLayout":      {"ext": ".usd",     "dept": "layout"},
+    "fbxCamera":                 {"ext": ".fbx",     "dept": "layout"},
+    "abcCamera":                 {"ext": ".abc",     "dept": "layout"},
+    "abcAnimation":              {"ext": ".abc",     "dept": "animation",      "suffix": "{charaName}"},
+    "usdAnimation":              {"ext": ".usd",     "dept": "animation",      "suffix": "{charaName}"},
+    "abcMattePainting":          {"ext": ".abc",     "dept": "mattepainting"},
+    "usdLayerMasterEnvironment": {"ext": ".usd",     "dept": "environment"},
+    "usdLayerMasterLighting":    {"ext": ".usd",     "dept": "lighting"},
+    "bgeoFX":                    {"ext": ".bgeo.sc", "dept": "fx",             "suffix": "{fxName}"},
+    "usdFX":                     {"ext": ".usd",     "dept": "fx",             "suffix": "{fxName}"},
+    "usdLayerEnvironment":       {"ext": ".usd",     "dept": "environment"},
+    "usdLayerLighting":          {"ext": ".usd",     "dept": "lighting"},
+    "usdCFX":                    {"ext": ".usd",     "dept": "cfx",            "suffix": "{type}{chara}"},
 }
 
 _VERSION_DIR_RE = re.compile(r"^v(\d{4})$")

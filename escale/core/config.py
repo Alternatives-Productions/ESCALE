@@ -11,9 +11,21 @@ import yaml
 
 from escale.core.exceptions import ConfigError
 
-_CONFIG_FILENAME = "project_config.yaml"
-_PIPELINE_DIR = "00_Pipeline"
-_ENTITY_META_FILENAME = ".escale.yaml"
+# The folder names ESCALE relies on — the ONE place they are spelled. The
+# lists in get_default_config() are built from them and every other module
+# imports them (project.py, entity.py, folder_ops.py, templates.py). They
+# follow THE PROTOCOL's file-management note: lowercase / camelCase folders.
+CONFIG_FILENAME = "project_config.yaml"
+ENTITY_META_FILENAME = ".escale.yaml"
+PIPELINE_DIR = "00_pipeline"        # holds project_config.yaml + pipeline subfolders
+PRODUCTION_DIR = "03_production"    # the folder ESCALE browses: assets + shots
+ASSETS_DIR = "assets"
+SHOTS_DIR = "shots"
+SCENEFILES_DIR = "scenefiles"       # <entity>/scenefiles/<department>/<task>/
+EXPORT_DIR = "export"               # publishes
+PLAYBLASTS_DIR = "playblasts"
+RENDERS_DIR = "renders"
+TEXTURES_DIR = "textures"           # assets only
 
 
 class Config:
@@ -38,19 +50,18 @@ class Config:
             "asset_categories": ["char", "prop", "env", "clus", "lib"],
             "shot_increment": 10,
             "folder_hierarchy": [
-                "00_pipeline",
+                PIPELINE_DIR,
                 "02_preproduction",
-                "03_production",
+                PRODUCTION_DIR,
                 "04_ressources",
                 "05_deliverables",
                 "06_environment",
             ],
+            # as listed in the vault note "PROTOCOL File management"
             "pipeline_subfolders": [
-                "plugin", "hooks", "presetScenes",
-                "commands", "HDA", "icons",
-                "customAsset",
+                "plugin", "hooks", "presetScenes", "HDA", "commands", "thumbnails",
             ],
-            "production_subfolders": ["assets", "shots"],
+            "production_subfolders": [ASSETS_DIR, SHOTS_DIR],
             "asset_category_folders": {
                 "char": "character",
                 "prop": "prop",
@@ -58,7 +69,8 @@ class Config:
                 "clus": "cluster",
                 "lib": "library",
             },
-            "entity_subfolders": ["export", "playblasts", "renders", "scenefiles", "textures"],
+            "entity_subfolders": [EXPORT_DIR, PLAYBLASTS_DIR, RENDERS_DIR,
+                                  SCENEFILES_DIR, TEXTURES_DIR],
             "dcc": {},
             "texture": {
                 "default_resolution": "4K",
@@ -95,20 +107,20 @@ class Config:
 
     @staticmethod
     def save(project_root: Path | str, config: dict) -> None:
-        """Save config to ``<project_root>/00_Pipeline/project_config.yaml``."""
+        """Save config to ``<project_root>/00_pipeline/project_config.yaml``."""
         root = Path(project_root)
-        pipeline_dir = root / _PIPELINE_DIR
+        pipeline_dir = root / PIPELINE_DIR
         if not pipeline_dir.exists():
             pipeline_dir.mkdir(parents=True)
-        config_path = pipeline_dir / _CONFIG_FILENAME
+        config_path = pipeline_dir / CONFIG_FILENAME
         with open(config_path, "w", encoding="utf-8") as f:
             yaml.dump(config, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     @staticmethod
     def load(project_root: Path | str) -> dict:
-        """Load config from ``<project_root>/00_Pipeline/project_config.yaml``."""
+        """Load config from ``<project_root>/00_pipeline/project_config.yaml``."""
         root = Path(project_root)
-        config_path = root / _PIPELINE_DIR / _CONFIG_FILENAME
+        config_path = root / PIPELINE_DIR / CONFIG_FILENAME
         if not config_path.exists():
             raise ConfigError(f"Project config not found at {config_path}")
         with open(config_path, "r", encoding="utf-8") as f:
@@ -120,7 +132,7 @@ class Config:
     @staticmethod
     def get_entity_metadata(entity_path: Path | str) -> dict:
         """Load per-entity metadata from ``.escale.yaml`` sidecar."""
-        meta_path = Path(entity_path) / _ENTITY_META_FILENAME
+        meta_path = Path(entity_path) / ENTITY_META_FILENAME
         if not meta_path.exists():
             return {}
         with open(meta_path, "r", encoding="utf-8") as f:
@@ -135,6 +147,6 @@ class Config:
         """
         existing = Config.get_entity_metadata(entity_path)
         existing.update(metadata)
-        meta_path = Path(entity_path) / _ENTITY_META_FILENAME
+        meta_path = Path(entity_path) / ENTITY_META_FILENAME
         with open(meta_path, "w", encoding="utf-8") as f:
             yaml.dump(existing, f, default_flow_style=False, sort_keys=False, allow_unicode=True)

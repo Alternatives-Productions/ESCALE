@@ -22,7 +22,7 @@
 
 ## On disk
 
-`<entity>/Scenefiles/<Department>/<task>/` — one folder per department, one
+`<entity>/scenefiles/<department>/<task>/` — one folder per department, one
 per task inside it. Every department starts with a `main` task; add others
 (`review`, `layoutA`…) when the work really splits.
 

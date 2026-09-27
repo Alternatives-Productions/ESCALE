@@ -56,6 +56,10 @@ class ProductVM:
         self.latest = versions[-1]
 
 
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:] if text else text
+
+
 class EntityVM:
     """One asset or shot, with everything its pages need."""
 
@@ -203,8 +207,9 @@ class ProjectVM:
     def reload(self) -> None:
         cfg = self.project.config
         folders = cfg.get("asset_category_folders", {})
+        # folders are lowercase on disk (``character``); shown capitalised
         self.categories = [
-            {"code": code, "label": folders.get(code, code),
+            {"code": code, "label": _cap(folders.get(code, code)),
              "hue": theme.category_hue(code, i)}
             for i, code in enumerate(cfg.get("asset_categories", list(folders)))
         ]

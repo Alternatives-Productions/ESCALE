@@ -16,5 +16,5 @@
 
 ## On disk
 
-`03_Production/Shots/<sq####>/<sq####_sh####>/` with the entity subfolders
-(`Scenefiles`, `Export`, `Renders`, `Playblasts`).
+`03_production/shots/<sq####>/<sq####_sh####>/` with the entity subfolders
+(`scenefiles`, `export`, `renders`, `playblasts`).

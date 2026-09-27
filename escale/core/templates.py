@@ -9,6 +9,15 @@ override any template under the ``naming_templates`` key of
 from __future__ import annotations
 
 from escale.core import variables as _vars
+from escale.core.config import (
+    ASSETS_DIR,
+    EXPORT_DIR,
+    PLAYBLASTS_DIR,
+    PRODUCTION_DIR,
+    RENDERS_DIR,
+    SCENEFILES_DIR,
+    SHOTS_DIR,
+)
 
 # Ordered: the Settings page shows them in this order.
 DEFAULT_TEMPLATES: dict[str, dict] = {
@@ -18,27 +27,27 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
     },
     "playblast": {
         "label": "Playblast",
-        "template": "Playblasts/$ENTITY_$DEPT_$TASK_$VERSION.$EXT",
+        "template": f"{PLAYBLASTS_DIR}/$ENTITY_$DEPT_$TASK_$VERSION.$EXT",
     },
     "render": {
         "label": "Render",
-        "template": "Renders/$DEPT/$VERSION/$AOV/$ENTITY_$AOV.$FRAME.exr",
+        "template": f"{RENDERS_DIR}/$DEPT/$VERSION/$AOV/$ENTITY_$AOV.$FRAME.exr",
     },
     "export": {
         "label": "Export / publish",
-        "template": "Export/$PRODUCT/$VERSION/$ENTITY_$PRODUCT.$EXT",
+        "template": f"{EXPORT_DIR}/$PRODUCT/$VERSION/$ENTITY_$PRODUCT.$EXT",
     },
     "assetFolder": {
         "label": "Asset folder",
-        "template": "03_Production/Assets/$CATEGORY_FOLDER/$ENTITY",
+        "template": f"{PRODUCTION_DIR}/{ASSETS_DIR}/$CATEGORY_FOLDER/$ENTITY",
     },
     "shotFolder": {
         "label": "Shot folder",
-        "template": "03_Production/Shots/$SEQUENCE/$ENTITY",
+        "template": f"{PRODUCTION_DIR}/{SHOTS_DIR}/$SEQUENCE/$ENTITY",
     },
     "deptFolder": {
         "label": "Department folder",
-        "template": "$ENTITY_FOLDER/Scenefiles/$DEPT/$TASK",
+        "template": f"$ENTITY_FOLDER/{SCENEFILES_DIR}/$DEPT/$TASK",
     },
     "assetName": {
         "label": "Asset name",
@@ -93,12 +102,12 @@ def example_context(project) -> dict:
     abbr = project.abbreviation if project else "ADP"
     entity = f"{abbr}_char_battleTank"
     return {
-        "dept": "model",
+        "dept": "modeling",
         "task": "main",
         "version": (2, 0, 1),
         "padding": int(project.config.get("versioning", {}).get("padding", 4)) if project else 4,
         "category": "char",
-        "category_folder": "Character",
+        "category_folder": "character",
         "name": "battleTank",
         "variant": "1A",
         "sequence": "sq0010",
@@ -106,7 +115,7 @@ def example_context(project) -> dict:
         "shot": "0020",
         "shotname": "sh0020",
         "entity": entity,
-        "entity_folder": f"03_Production/Assets/Character/{entity}",
+        "entity_folder": f"{PRODUCTION_DIR}/{ASSETS_DIR}/character/{entity}",
         "ext": "hip",
         "product": "usdModeling",
         "aov": "beauty",

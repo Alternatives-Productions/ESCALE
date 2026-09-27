@@ -147,15 +147,15 @@ def test_scaffold_project_creates_hierarchy(tmp_path):
 
     # Pipeline subfolders
     for sub in config["pipeline_subfolders"]:
-        assert (tmp_path / "00_Pipeline" / sub).is_dir()
+        assert (tmp_path / "00_pipeline" / sub).is_dir()
 
     # Production subfolders
     for sub in config["production_subfolders"]:
-        assert (tmp_path / "03_Production" / sub).is_dir()
+        assert (tmp_path / "03_production" / sub).is_dir()
 
     # Asset category folders
     for folder_name in config["asset_category_folders"].values():
-        assert (tmp_path / "03_Production" / "Assets" / folder_name).is_dir()
+        assert (tmp_path / "03_production" / "assets" / folder_name).is_dir()
 
     assert isinstance(created, list)
     assert all(p.exists() for p in created)
@@ -164,7 +164,7 @@ def test_scaffold_project_creates_hierarchy(tmp_path):
 def test_scaffold_project_saves_config(tmp_path):
     config = Config.get_default_config()
     scaffold_project(tmp_path, config)
-    assert (tmp_path / "00_Pipeline" / "project_config.yaml").is_file()
+    assert (tmp_path / "00_pipeline" / "project_config.yaml").is_file()
     loaded = Config.load(tmp_path)
     assert loaded["folder_hierarchy"] == config["folder_hierarchy"]
 
@@ -173,7 +173,7 @@ def test_scaffold_project_saves_config(tmp_path):
 
 def test_scaffold_entity(tmp_path):
     entity_path = tmp_path / "ADP_char_hero"
-    subfolders = ["Export", "Playblasts", "Renders", "Scenefiles", "Textures"]
+    subfolders = ["export", "playblasts", "renders", "scenefiles", "textures"]
     created = scaffold_entity(entity_path, subfolders)
     assert entity_path.is_dir()
     for sub in subfolders:

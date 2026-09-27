@@ -26,21 +26,23 @@ def test_asset_full_name_with_variant(project):
 
 
 def test_asset_display_category(project):
+    """The category folder name as the config spells it (lowercase on disk;
+    the interface capitalises it for display)."""
     a = Asset(project, "char", "hero")
-    assert a.display_category == "Character"
+    assert a.display_category == "character"
     b = Asset(project, "env", "city")
-    assert b.display_category == "Environment"
+    assert b.display_category == "environment"
 
 
 def test_asset_path(project):
     a = Asset(project, "char", "hero")
-    assert a.path == project.assets_root / "Character" / "ADP_char_hero"
+    assert a.path == project.assets_root / "character" / "ADP_char_hero"
 
 
 def test_asset_create_scaffolds_subfolders(project):
     a = Asset.create(project, "char", "hero")
     assert a.path.is_dir()
-    for sub in ["Export", "Playblasts", "Renders", "Scenefiles", "Textures"]:
+    for sub in ["export", "playblasts", "renders", "scenefiles", "textures"]:
         assert (a.path / sub).is_dir()
 
 
@@ -74,20 +76,20 @@ def test_asset_from_path_with_variant(project):
 
 def test_asset_subfolder_paths(project):
     a = Asset.create(project, "char", "hero")
-    assert a.export_path() == a.path / "Export"
-    assert a.textures_path() == a.path / "Textures"
-    assert a.renders_path() == a.path / "Renders"
-    assert a.playblasts_path() == a.path / "Playblasts"
-    assert a.scenefiles_path("Modeling", "main") == a.path / "Scenefiles" / "Modeling" / "main"
+    assert a.export_path() == a.path / "export"
+    assert a.textures_path() == a.path / "textures"
+    assert a.renders_path() == a.path / "renders"
+    assert a.playblasts_path() == a.path / "playblasts"
+    assert a.scenefiles_path("modeling", "main") == a.path / "scenefiles" / "modeling" / "main"
 
 
 def test_asset_list_departments_and_tasks(project):
     a = Asset.create(project, "char", "hero")
     assert a.list_departments() == []
-    (a.path / "Scenefiles" / "Modeling" / "main").mkdir(parents=True)
-    (a.path / "Scenefiles" / "Rigging" / "main").mkdir(parents=True)
-    assert a.list_departments() == ["Modeling", "Rigging"]
-    assert a.list_tasks("Modeling") == ["main"]
+    (a.path / "scenefiles" / "modeling" / "main").mkdir(parents=True)
+    (a.path / "scenefiles" / "rigging" / "main").mkdir(parents=True)
+    assert a.list_departments() == ["modeling", "rigging"]
+    assert a.list_tasks("modeling") == ["main"]
 
 
 def test_create_department(project):
@@ -157,7 +159,7 @@ def test_asset_delete_trash(project):
     a = Asset.create(project, "char", "hero")
     a.delete(trash=True)
     assert not a.path.exists()
-    assert (project.assets_root / "Character" / ".trash" / "ADP_char_hero").is_dir()
+    assert (project.assets_root / "character" / ".trash" / "ADP_char_hero").is_dir()
 
 
 def test_is_asset_helper(project):
@@ -193,7 +195,7 @@ def test_shot_path(project):
 def test_shot_create_scaffolds(project):
     s = Shot.create(project, "sq0010", "sh0010")
     assert s.path.is_dir()
-    for sub in ["Export", "Playblasts", "Renders", "Scenefiles"]:
+    for sub in ["export", "playblasts", "renders", "scenefiles"]:
         assert (s.path / sub).is_dir()
 
 
@@ -213,10 +215,10 @@ def test_shot_from_path(project):
 
 def test_shot_subfolder_paths(project):
     s = Shot.create(project, "sq0010", "sh0010")
-    assert s.export_path() == s.path / "Export"
-    assert s.renders_path() == s.path / "Renders"
-    assert s.playblasts_path() == s.path / "Playblasts"
-    assert s.scenefiles_path("Animation", "main") == s.path / "Scenefiles" / "Animation" / "main"
+    assert s.export_path() == s.path / "export"
+    assert s.renders_path() == s.path / "renders"
+    assert s.playblasts_path() == s.path / "playblasts"
+    assert s.scenefiles_path("animation", "main") == s.path / "scenefiles" / "animation" / "main"
 
 
 def test_shot_delete_trash(project):

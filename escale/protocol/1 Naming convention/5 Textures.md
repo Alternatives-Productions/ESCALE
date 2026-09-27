@@ -43,4 +43,4 @@
 
 ## On disk
 
-`<asset>/Textures/v####/` — a texture set is versioned as a whole.
+`<asset>/textures/v####/` — a texture set is versioned as a whole.

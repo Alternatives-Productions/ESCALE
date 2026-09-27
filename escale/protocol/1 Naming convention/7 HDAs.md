@@ -6,7 +6,7 @@
   `dop`, `cop`…
 - Versioning follows Houdini's own convention: `2.0` is a major (breaking)
   change, `1.1` a minor one.
-- Digital assets are stored in the project's `00_Pipeline/` folder so every
+- Digital assets are stored in the project's `00_pipeline/HDA/` folder so every
   scene finds them.
 
 **Examples**

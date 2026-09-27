@@ -4,8 +4,8 @@ The software THE PROTOCOL is built on and the **work files** each one writes.
 ESCALE lists a file in a task folder only if it is one of these types — badged
 with its software whether or not its name follows the convention. Any other
 file type (caches, images, text…) stays out of the Production browser: those
-belong in `Export/`, `Renders/`, `Playblasts/` or `Textures/`, not in
-`Scenefiles/`.
+belong in `export/`, `renders/`, `playblasts/` or `textures/`, not in
+`scenefiles/`.
 
 | Software | Files ESCALE recognizes | Used for |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ belong in `Export/`, `Renders/`, `Playblasts/` or `Textures/`, not in
 
 ## Rules
 
-1. **`Scenefiles/<Department>/<task>/` holds work files only** — one of the
+1. **`scenefiles/<department>/<task>/` holds work files only** — one of the
    types above.
 2. A work file named `entity_department_task_v2.0.1.ext` is a **version**:
    ESCALE can save the next one, publish from it, show who / when / comment.
