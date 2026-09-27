@@ -149,6 +149,16 @@ def main() -> None:
     dlg.grab().save(str(OUT / "v02_dialog_new_asset.png"))
     dlg.reject()
 
+    # 12b — the New Project dialog with the folder layout editor
+    from escale.gui.dialogs import NewProjectDialog
+    dlg = NewProjectDialog(win, str(DEMO.parent))
+    dlg.name.setText("Nebula")
+    dlg.abbr.setText("NBL")
+    dlg.show()
+    pump(app)
+    dlg.grab().save(str(OUT / "v02_dialog_new_project.png"))
+    dlg.reject()
+
     # 13 — landing page (generative backdrop offscreen; video only live)
     from escale.gui.landing import Landing
     landing = Landing()

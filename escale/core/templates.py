@@ -17,6 +17,7 @@ from escale.core.config import (
     RENDERS_DIR,
     SCENEFILES_DIR,
     SHOTS_DIR,
+    folder_name,
 )
 
 # Ordered: the Settings page shows them in this order.
@@ -60,6 +61,33 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
 }
 
 
+def default_templates(project=None) -> dict[str, dict]:
+    """The defaults for *project*: the same templates as
+    :data:`DEFAULT_TEMPLATES`, spelled with the project's own folder names
+    (a project may rename ``scenefiles`` or ``03_production``)."""
+    if project is None:
+        return {k: dict(v) for k, v in DEFAULT_TEMPLATES.items()}
+    cfg = project.config
+    swap = {
+        PLAYBLASTS_DIR: folder_name(cfg, "playblasts"),
+        RENDERS_DIR: folder_name(cfg, "renders"),
+        EXPORT_DIR: folder_name(cfg, "export"),
+        SCENEFILES_DIR: folder_name(cfg, "scenefiles"),
+        f"{PRODUCTION_DIR}/{ASSETS_DIR}": f"{folder_name(cfg, 'production')}/{folder_name(cfg, 'assets')}",
+        f"{PRODUCTION_DIR}/{SHOTS_DIR}": f"{folder_name(cfg, 'production')}/{folder_name(cfg, 'shots')}",
+    }
+    out = {}
+    for key, spec in DEFAULT_TEMPLATES.items():
+        tpl = spec["template"]
+        # the default names sit at the start of the template or after "/"
+        for old, new in swap.items():
+            if tpl.startswith(old + "/"):
+                tpl = new + tpl[len(old):]
+            tpl = tpl.replace("/" + old + "/", "/" + new + "/")
+        out[key] = {"label": spec["label"], "template": tpl}
+    return out
+
+
 def get_templates(project) -> dict[str, dict]:
     """Return the project's naming templates: defaults + config overrides.
 
@@ -68,7 +96,7 @@ def get_templates(project) -> dict[str, dict]:
     """
     overrides = project.config.get("naming_templates", {}) if project else {}
     out: dict[str, dict] = {}
-    for key, spec in DEFAULT_TEMPLATES.items():
+    for key, spec in default_templates(project).items():
         tpl = spec["template"]
         if isinstance(overrides, dict):
             raw = overrides.get(key)
@@ -89,7 +117,7 @@ def set_template(project, key: str, template: str) -> None:
     if key not in DEFAULT_TEMPLATES:
         raise KeyError(f"Unknown naming template '{key}'")
     overrides = project.config.setdefault("naming_templates", {})
-    if template.strip() == DEFAULT_TEMPLATES[key]["template"]:
+    if template.strip() == default_templates(project)[key]["template"]:
         overrides.pop(key, None)
         if not overrides:
             project.config.pop("naming_templates", None)
@@ -107,7 +135,8 @@ def example_context(project) -> dict:
         "version": (2, 0, 1),
         "padding": int(project.config.get("versioning", {}).get("padding", 4)) if project else 4,
         "category": "char",
-        "category_folder": "character",
+        "category_folder": (project.config.get("asset_category_folders", {}).get("char", "character")
+                            if project else "character"),
         "name": "battleTank",
         "variant": "1A",
         "sequence": "sq0010",
@@ -115,7 +144,10 @@ def example_context(project) -> dict:
         "shot": "0020",
         "shotname": "sh0020",
         "entity": entity,
-        "entity_folder": f"{PRODUCTION_DIR}/{ASSETS_DIR}/character/{entity}",
+        "entity_folder": (f"{folder_name(project.config, 'production')}/"
+                          f"{folder_name(project.config, 'assets')}/"
+                          f"{project.config.get('asset_category_folders', {}).get('char', 'character')}/{entity}"
+                          if project else f"{PRODUCTION_DIR}/{ASSETS_DIR}/character/{entity}"),
         "ext": "hip",
         "product": "usdModeling",
         "aov": "beauty",

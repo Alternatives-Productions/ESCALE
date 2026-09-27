@@ -27,8 +27,10 @@ from qtpy.QtWidgets import (
 )
 
 import escale
+from escale.core import layout as core_layout
 from escale.core import user_settings as core_user
 from escale.core.exceptions import EscaleError, ProjectNotFoundError
+from escale.core.config import Config
 from escale.core.project import Project
 from escale.gui import icons, theme
 from escale.gui.dialogs import Modal, NewProjectDialog, PillRow, field, line_edit
@@ -360,13 +362,15 @@ class Landing(QWidget):
         recents = core_user.load().get("recent_projects", [])
         default_root = str(Path(str(recents[0]["root"])).parent) if recents \
             else str(Path.home())
-        dlg = NewProjectDialog(self, default_root)
+        my_layout = core_user.load().get("layout") or None
+        dlg = NewProjectDialog(self, default_root, layout=my_layout)
         if not dlg.exec() or dlg.result_data is None:
             return
         d = dlg.result_data
+        cfg = core_layout.with_layout(Config.get_default_config(), d["layout"])
         try:
             project = Project.create(Path(d["root"]) / d["name"],
-                                     d["name"], d["abbr"])
+                                     d["name"], d["abbr"], config=cfg)
         except (EscaleError, OSError) as exc:
             QMessageBox.warning(self, "New project", str(exc))
             return

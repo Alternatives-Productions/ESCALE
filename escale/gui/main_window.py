@@ -23,6 +23,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core import layout as core_layout
 from escale.core import plugins as core_plugins
 from escale.core import status as core_status
 from escale.core import templates as core_templates
@@ -617,8 +618,11 @@ class MainWindow(QMainWindow):
     # -- settings / variables persistence (Variables is a plugin; it calls
     # save_variable / create_variable through the window) ---------------------
 
-    def save_settings(self, general: dict, naming: dict, user: dict) -> None:
+    def save_settings(self, general: dict, naming: dict, user: dict,
+                      layout: dict | None = None) -> None:
         log.info("saving settings (project + user)")
+        if layout:
+            self.apply_layout(layout)
         cfg = self.pvm.project.config
         cfg.setdefault("project", {})
         cfg["project"]["name"] = general["name"]
@@ -657,6 +661,26 @@ class MainWindow(QMainWindow):
             k: bool(v) for k, v in user.get("plugins", {}).items()}
         core_user.save(self.user_settings)
         self.sidebar.set_user(self.user_settings.get("login", ""))
+
+    def apply_layout(self, layout: dict) -> None:
+        """Rename / add / remove the project's folders on disk to match
+        *layout*; what could not be done is reported and kept as it was."""
+        project = self.pvm.project
+        if layout == core_layout.layout_of(project.config):
+            return
+        try:
+            report = core_layout.apply(project, layout)
+        except (ValueError, OSError) as exc:
+            log.warning("layout not applied: %s", exc)
+            QMessageBox.warning(self, "Folders", str(exc))
+            return
+        if report:
+            log.warning("layout applied with %d problem(s): %s", len(report), report)
+            QMessageBox.information(
+                self, "Folders",
+                "Applied, except:\n\n" + "\n".join(f"- {line}" for line in report))
+        else:
+            log.info("layout applied")
 
     def _settings_saved(self) -> None:
         self.pvm.reload()

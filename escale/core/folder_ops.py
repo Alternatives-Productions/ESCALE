@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from escale.core.config import ASSETS_DIR, PIPELINE_DIR, PRODUCTION_DIR, Config
+from escale.core.config import Config, folder_name, normalize_layout
 
 # ---------------------------------------------------------------------------
 # Extension classification
@@ -136,65 +136,38 @@ def browse(path: Path | str) -> list[FolderEntry]:
 # ---------------------------------------------------------------------------
 
 def scaffold_project(root: Path | str, config: dict) -> list[Path]:
-    """Create the project folder hierarchy from *config*.
+    """Create the project folder hierarchy from *config* (see
+    :func:`escale.core.config.normalize_layout` for the keys).
 
     Creates:
       * the top-level ``folder_hierarchy`` folders,
-      * ``pipeline_subfolders`` under the pipeline folder (``00_pipeline``),
-      * ``production_subfolders`` under the production folder (``03_production``),
-      * ``asset_category_folders`` under ``03_production/assets``.
+      * ``pipeline_subfolders`` under the pipeline folder,
+      * ``production_subfolders`` under the production folder,
+      * ``asset_category_folders`` under the assets folder.
 
     Persists *config* via :meth:`Config.save` and returns every created path.
     """
     root_path = Path(root)
-    created: list[Path] = []
+    normalize_layout(config)
+    created: list[Path] = [create_directory(root_path)]
 
-    created.append(create_directory(root_path))
-
-    hierarchy = config.get("folder_hierarchy", [])
-    for folder in hierarchy:
+    for folder in config.get("folder_hierarchy", []):
         created.append(create_directory(root_path / folder))
 
-    # Pipeline subfolders under 00_pipeline
-    pipeline_root = _find_hierarchy_folder(root_path, hierarchy, PIPELINE_DIR)
-    if pipeline_root is not None:
-        for sub in config.get("pipeline_subfolders", []):
-            created.append(create_directory(pipeline_root / sub))
+    pipeline_root = root_path / folder_name(config, "pipeline")
+    for sub in config.get("pipeline_subfolders", []):
+        created.append(create_directory(pipeline_root / sub))
 
-    # Production subfolders under 03_production
-    production_root = _find_hierarchy_folder(root_path, hierarchy, PRODUCTION_DIR)
-    if production_root is not None:
-        for sub in config.get("production_subfolders", []):
-            created.append(create_directory(production_root / sub))
+    production_root = root_path / folder_name(config, "production")
+    for sub in config.get("production_subfolders", []):
+        created.append(create_directory(production_root / sub))
 
-        # Asset category folders under 03_production/assets
-        assets_root = production_root / ASSETS_DIR
-        if assets_root.exists():
-            for folder_name in config.get("asset_category_folders", {}).values():
-                created.append(create_directory(assets_root / folder_name))
+    assets_root = production_root / folder_name(config, "assets")
+    for name in config.get("asset_category_folders", {}).values():
+        created.append(create_directory(assets_root / name))
 
     Config.save(root_path, config)
-
     return created
-
-
-def _find_hierarchy_folder(root: Path, hierarchy: list[str], target: str) -> Path | None:
-    """Return ``root/<entry>`` for the hierarchy entry matching *target*.
-
-    Matches an exact entry name first, then an entry whose trailing path
-    component (after a numeric prefix) equals *target* — case-insensitively,
-    so the lookup is resilient to numbering tweaks and to the old capitalised
-    layout (``03_Production``). Returns ``None`` if nothing matches.
-    """
-    bare_target = target.split("_", 1)[-1].lower()  # "03_production" -> "production"
-    for entry in hierarchy:
-        if entry == target:
-            return root / entry
-    for entry in hierarchy:
-        if entry.split("_", 1)[-1].lower() == bare_target:
-            return root / entry
-    candidate = root / target
-    return candidate if candidate.exists() else None
 
 
 def scaffold_entity(entity_path: Path | str, subfolders: list[str]) -> list[Path]:

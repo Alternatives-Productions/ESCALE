@@ -21,6 +21,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core import layout as core_layout
+from escale.core import user_settings as core_user
 from escale.gui import icons, theme
 from escale.gui.widgets import btn, label, set_cls
 
@@ -411,8 +413,13 @@ class CreateShotDialog(Modal):
 
 
 class NewProjectDialog(Modal):
-    def __init__(self, parent, default_root: str = ""):
+    """Name, abbreviation, root folder — and the folder layout the project
+    will be scaffolded with (your default layout if you saved one, else THE
+    PROTOCOL's), editable right here."""
+
+    def __init__(self, parent, default_root: str = "", layout: dict | None = None):
         super().__init__(parent, "New Project", "Project", wide=True)
+        self.setFixedWidth(680)
         self.result_data = None
         grid = QHBoxLayout()
         grid.setSpacing(14)
@@ -436,20 +443,37 @@ class NewProjectDialog(Modal):
         self.body.addWidget(field("Root folder", self.root,
                                   "type a path, or click the folder icon"))
 
-        self.scaffold = QFrame()
-        self.scaffold.setObjectName("scaffold")
-        self.scaffold.setStyleSheet(
-            f"#scaffold {{ background: {theme.BG}; border: 1px solid {theme.LINE};"
-            f"border-radius: 10px; }}")
-        sl = QVBoxLayout(self.scaffold)
-        sl.setContentsMargins(14, 12, 14, 12)
-        sl.setSpacing(2)
-        self._tree_labels = QLabel()
-        self._tree_labels.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; line-height: 1.7;')
-        sl.addWidget(label("WILL SCAFFOLD", "insp-kind"))
-        sl.addWidget(self._tree_labels)
-        self.body.addWidget(self.scaffold)
+        from escale.gui.layout_editor import LayoutEditor
+        from qtpy.QtWidgets import QScrollArea
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(label("FOLDERS", "insp-kind"))
+        head.addWidget(label("rename, add or remove — created with the project", "faint small"))
+        head.addStretch(1)
+        reset = btn("PROTOCOL layout", "refresh", sm=True, ghost=True)
+        reset.setToolTip("Back to THE PROTOCOL's default folders")
+        reset.clicked.connect(lambda *_: self.editor.set_layout(core_layout.default_layout()))
+        head.addWidget(reset)
+        self.save_default = btn("Save as my default", sm=True)
+        self.save_default.setToolTip("New projects will start from this layout")
+        self.save_default.clicked.connect(self._save_default)
+        head.addWidget(self.save_default)
+        self.body.addLayout(head)
+        self.editor = LayoutEditor(layout or core_layout.default_layout(),
+                                   project_name="Project")
+        self.editor.changed.connect(self._sync)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFixedHeight(340)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(self.editor)
+        self.body.addWidget(scroll)
+        self._problems = label("", "small")
+        self._problems.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self._problems.setWordWrap(True)
+        self._problems.hide()
+        self.body.addWidget(self._problems)
 
         cancel = btn("Cancel", ghost=True)
         cancel.clicked.connect(self.reject)
@@ -476,25 +500,29 @@ class NewProjectDialog(Modal):
         self._sync()
 
     def _sync(self) -> None:
-        from escale.core.config import Config
         name_ok = bool(re.match(r"^[A-Z][A-Za-z0-9]+$", self.name.text()))
         abbr_ok = bool(re.match(r"^[A-Z]{3,}$", self.abbr.text()))
         mark_state(self.name, "" if not self.name.text()
                    else ("valid" if name_ok else "invalid"))
         mark_state(self.abbr, "" if not self.abbr.text()
                    else ("valid" if abbr_ok else "invalid"))
-        folders = Config.get_default_config()["folder_hierarchy"]
-        root = f"{self.name.text() or 'Project'}/"
-        rows = [f'<span style="color:{theme.INK}">{root}</span>']
-        for f in folders:
-            rows.append(f'<span style="color:{theme.FAINT}">└─ </span>'
-                        f'<span style="color:{theme.MUTE}">{f}</span>')
-        self._tree_labels.setText("<br>".join(rows))
-        self.create.setEnabled(name_ok and abbr_ok and bool(self.root.text()))
+        self.editor.set_project_name(self.name.text() or "Project")
+        problems = self.editor.problems()
+        self._problems.setText(" · ".join(problems))
+        self._problems.setVisible(bool(problems))
+        self.save_default.setEnabled(not problems)
+        self.create.setEnabled(name_ok and abbr_ok and bool(self.root.text())
+                               and not problems)
+
+    def _save_default(self) -> None:
+        if self.editor.problems():
+            return
+        core_user.update(layout=self.editor.current())
+        self.save_default.setText("Saved as my default")
 
     def _create(self) -> None:
         self.result_data = {"name": self.name.text(), "abbr": self.abbr.text(),
-                            "root": self.root.text()}
+                            "root": self.root.text(), "layout": self.editor.current()}
         self.accept()
 
 
