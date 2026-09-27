@@ -6,12 +6,15 @@ import re
 from pathlib import Path
 
 from escale.core import folder_ops
-from escale.core.config import Config
+from escale.core.config import (
+    ASSETS_DIR,
+    CONFIG_FILENAME,
+    PIPELINE_DIR,
+    PRODUCTION_DIR,
+    SHOTS_DIR,
+    Config,
+)
 from escale.core.exceptions import ProjectNotFoundError
-
-_PIPELINE_DIR = "00_Pipeline"
-_CONFIG_FILENAME = "project_config.yaml"
-_PRODUCTION_DIR = "03_Production"
 
 _SEQUENCE_RE = re.compile(r"^sq\d{4}$")
 
@@ -21,7 +24,7 @@ class Project:
 
     Attributes:
         name: Human-readable project name.
-        abbreviation: 3-letter project code used as a name prefix.
+        abbreviation: uppercase project code (3 letters or more) used as a name prefix.
         root: Project root directory.
         config: The loaded project configuration dict.
     """
@@ -56,12 +59,12 @@ class Project:
 
     @classmethod
     def load(cls, root: Path | str) -> "Project":
-        """Load an existing project from its ``00_Pipeline/project_config.yaml``.
+        """Load an existing project from its ``00_pipeline/project_config.yaml``.
 
         Raises :class:`ProjectNotFoundError` if no config is present.
         """
         root_path = Path(root)
-        config_path = root_path / _PIPELINE_DIR / _CONFIG_FILENAME
+        config_path = root_path / PIPELINE_DIR / CONFIG_FILENAME
         if not config_path.exists():
             raise ProjectNotFoundError(f"No project found at {root_path} (missing {config_path})")
         config = Config.load(root_path)
@@ -93,11 +96,11 @@ class Project:
 
     @property
     def assets_root(self) -> Path:
-        return self.root / _PRODUCTION_DIR / "Assets"
+        return self.root / PRODUCTION_DIR / ASSETS_DIR
 
     @property
     def shots_root(self) -> Path:
-        return self.root / _PRODUCTION_DIR / "Shots"
+        return self.root / PRODUCTION_DIR / SHOTS_DIR
 
     @property
     def asset_departments(self) -> list[str]:

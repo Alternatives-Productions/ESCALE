@@ -32,6 +32,6 @@
 
 ## On disk
 
-`03_Production/Assets/<Category>/<XXX_category_assetName>/` with the entity
-subfolders (`Scenefiles`, `Export`, `Textures`, `Renders`, `Playblasts`) —
+`03_production/assets/<category>/<XXX_category_assetName>/` with the entity
+subfolders (`scenefiles`, `export`, `textures`, `renders`, `playblasts`) —
 see the *Folder hierarchy* chapter.

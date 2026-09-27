@@ -3,7 +3,7 @@
 A **publish** is the official output of a department: a copy of the files
 put where the next department picks them up, with its own version count.
 
-**On disk:** `<entity>/Export/<productType>/v####/`
+**On disk:** `<entity>/export/<productType>/v####/`
 
 The product type says *what* is published and in which format; it is also
 what turns a department **Done** automatically.

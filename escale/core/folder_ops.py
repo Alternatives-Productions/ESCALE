@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from escale.core.config import Config
+from escale.core.config import ASSETS_DIR, PIPELINE_DIR, PRODUCTION_DIR, Config
 
 # ---------------------------------------------------------------------------
 # Extension classification
@@ -140,9 +140,9 @@ def scaffold_project(root: Path | str, config: dict) -> list[Path]:
 
     Creates:
       * the top-level ``folder_hierarchy`` folders,
-      * ``pipeline_subfolders`` under ``00_Pipeline``,
-      * ``production_subfolders`` under ``03_Production``,
-      * ``asset_category_folders`` under ``03_Production/Assets``.
+      * ``pipeline_subfolders`` under the pipeline folder (``00_pipeline``),
+      * ``production_subfolders`` under the production folder (``03_production``),
+      * ``asset_category_folders`` under ``03_production/assets``.
 
     Persists *config* via :meth:`Config.save` and returns every created path.
     """
@@ -155,20 +155,20 @@ def scaffold_project(root: Path | str, config: dict) -> list[Path]:
     for folder in hierarchy:
         created.append(create_directory(root_path / folder))
 
-    # Pipeline subfolders under 00_Pipeline
-    pipeline_root = _find_hierarchy_folder(root_path, hierarchy, "00_Pipeline")
+    # Pipeline subfolders under 00_pipeline
+    pipeline_root = _find_hierarchy_folder(root_path, hierarchy, PIPELINE_DIR)
     if pipeline_root is not None:
         for sub in config.get("pipeline_subfolders", []):
             created.append(create_directory(pipeline_root / sub))
 
-    # Production subfolders under 03_Production
-    production_root = _find_hierarchy_folder(root_path, hierarchy, "03_Production")
+    # Production subfolders under 03_production
+    production_root = _find_hierarchy_folder(root_path, hierarchy, PRODUCTION_DIR)
     if production_root is not None:
         for sub in config.get("production_subfolders", []):
             created.append(create_directory(production_root / sub))
 
-        # Asset category folders under 03_Production/Assets
-        assets_root = production_root / "Assets"
+        # Asset category folders under 03_production/assets
+        assets_root = production_root / ASSETS_DIR
         if assets_root.exists():
             for folder_name in config.get("asset_category_folders", {}).values():
                 created.append(create_directory(assets_root / folder_name))
@@ -182,15 +182,16 @@ def _find_hierarchy_folder(root: Path, hierarchy: list[str], target: str) -> Pat
     """Return ``root/<entry>`` for the hierarchy entry matching *target*.
 
     Matches an exact entry name first, then an entry whose trailing path
-    component (after a numeric prefix) equals *target* so the lookup is
-    resilient to numbering tweaks. Returns ``None`` if nothing matches.
+    component (after a numeric prefix) equals *target* — case-insensitively,
+    so the lookup is resilient to numbering tweaks and to the old capitalised
+    layout (``03_Production``). Returns ``None`` if nothing matches.
     """
-    bare_target = target.split("_", 1)[-1]  # "03_Production" -> "Production"
+    bare_target = target.split("_", 1)[-1].lower()  # "03_production" -> "production"
     for entry in hierarchy:
         if entry == target:
             return root / entry
     for entry in hierarchy:
-        if entry.split("_", 1)[-1] == bare_target:
+        if entry.split("_", 1)[-1].lower() == bare_target:
             return root / entry
     candidate = root / target
     return candidate if candidate.exists() else None

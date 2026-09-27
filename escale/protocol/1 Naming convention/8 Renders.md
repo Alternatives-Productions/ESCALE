@@ -25,4 +25,4 @@
 
 ## On disk
 
-`<shot>/Renders/<identifier>/v####/` — the frames of one version together.
+`<shot>/renders/<identifier>/v####/` — the frames of one version together.

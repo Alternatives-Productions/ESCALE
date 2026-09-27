@@ -25,7 +25,7 @@ def test_create_sets_attributes(tmp_path):
 
 def test_create_scaffolds_and_writes_config(tmp_path):
     p = Project.create(tmp_path / "proj", "MyProject", "MYP")
-    assert (p.root / "00_Pipeline" / "project_config.yaml").is_file()
+    assert (p.root / "00_pipeline" / "project_config.yaml").is_file()
     assert p.config["project"]["name"] == "MyProject"
     assert p.config["project"]["abbreviation"] == "MYP"
 
@@ -62,13 +62,13 @@ def test_save_config(tmp_path):
 # --- properties ---
 
 def test_path_properties(project):
-    assert project.assets_root == project.root / "03_Production" / "Assets"
-    assert project.shots_root == project.root / "03_Production" / "Shots"
+    assert project.assets_root == project.root / "03_production" / "assets"
+    assert project.shots_root == project.root / "03_production" / "shots"
 
 
 def test_department_properties(project):
-    assert "Modeling" in project.asset_departments
-    assert "Animation" in project.shot_departments
+    assert "modeling" in project.asset_departments
+    assert "animation" in project.shot_departments
 
 
 def test_add_department_to_config(project):

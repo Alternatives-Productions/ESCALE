@@ -51,15 +51,15 @@ def test_get_thumbnail_returns_newest(asset):
 # --- playblast_path ---
 
 def test_playblast_path_asset(asset):
-    p = playblast_path(asset, "Modeling", "main", 3)
-    assert p == asset.playblasts_path() / "ADP_char_hero_Modeling_main_v0003.mp4"
+    p = playblast_path(asset, "modeling", "main", 3)
+    assert p == asset.playblasts_path() / "ADP_char_hero_modeling_main_v0003.mp4"
 
 
 def test_playblast_path_shot(shot):
-    p = playblast_path(shot, "Animation", "main", 1)
-    assert p == shot.playblasts_path() / "sq0010_sh0010_Animation_main_v0001.mp4"
+    p = playblast_path(shot, "animation", "main", 1)
+    assert p == shot.playblasts_path() / "sq0010_sh0010_animation_main_v0001.mp4"
 
 
 def test_playblast_path_zero_padding(asset):
-    p = playblast_path(asset, "Lookdev", "main", 42)
+    p = playblast_path(asset, "lookdev", "main", 42)
     assert p.name.endswith("v0042.mp4")

@@ -93,12 +93,17 @@ class TestBuildAssetName:
             build_asset_name("ADP", "invalid", "spaceMarine")
 
     def test_invalid_abbreviation_too_short(self):
-        with pytest.raises(NamingError, match="abbreviation must be exactly 3"):
+        with pytest.raises(NamingError, match="abbreviation must be at least 3"):
             build_asset_name("AD", "char", "spaceMarine")
 
-    def test_invalid_abbreviation_too_long(self):
-        with pytest.raises(NamingError, match="abbreviation must be exactly 3"):
-            build_asset_name("ADPT", "char", "spaceMarine")
+    def test_invalid_abbreviation_not_letters(self):
+        with pytest.raises(NamingError, match="abbreviation must be at least 3"):
+            build_asset_name("AD1", "char", "spaceMarine")
+
+    def test_long_abbreviation_is_fine(self):
+        """3 letters is the minimum, there is no maximum."""
+        assert build_asset_name("ADPT", "char", "spaceMarine") == "ADPT_char_spaceMarine"
+        assert build_asset_name("trial", "char", "joel") == "TRIAL_char_joel"
 
     def test_invalid_name_not_camel_case(self):
         with pytest.raises(NamingError, match="camelCase"):
@@ -160,7 +165,10 @@ class TestParseAssetName:
 
     def test_parse_invalid_abbreviation_raises(self):
         with pytest.raises(NamingError):
-            parse_asset_name("TOOLONG_char_spaceMarine")
+            parse_asset_name("AD_char_spaceMarine")
+
+    def test_parse_long_abbreviation(self):
+        assert parse_asset_name("TOOLONG_char_spaceMarine")["abbreviation"] == "TOOLONG"
 
     def test_parse_non_camel_case_name_raises(self):
         with pytest.raises(NamingError, match="camelCase"):

@@ -10,8 +10,8 @@ from escale.core.exceptions import ConfigError
 
 @pytest.fixture
 def tmp_project(tmp_path):
-    """Create a minimal project directory with 00_Pipeline folder."""
-    pipeline_dir = tmp_path / "00_Pipeline"
+    """Create a minimal project directory with the 00_pipeline folder."""
+    pipeline_dir = tmp_path / "00_pipeline"
     pipeline_dir.mkdir()
     return tmp_path
 
@@ -22,18 +22,18 @@ def sample_config():
     return {
         "project": {"name": "ADEPT", "abbreviation": "ADP"},
         "departments": {
-            "asset": ["Modeling", "Rigging", "Texturing", "Lookdev", "Fur"],
+            "asset": ["modeling", "rigging", "texturing", "lookdev", "fur"],
             "shot": [
-                "Layout", "Environment", "MattePainting", "CFX",
-                "FX", "Animation", "Lighting", "Compositing",
+                "layout", "environment", "mattepainting", "cfx",
+                "fx", "animation", "lighting", "compositing",
             ],
         },
         "tasks": {"default": ["main", "secondary"]},
         "asset_categories": ["char", "prop", "env", "clus", "lib"],
         "shot_increment": 10,
         "folder_hierarchy": [
-            "00_Pipeline", "01_Management", "02_Art",
-            "03_Production", "04_Ressources", "05_Tasks",
+            "00_pipeline", "02_preproduction",
+            "03_production", "04_ressources", "05_deliverables", "06_environment",
         ],
         "versioning": {"padding": 4, "prefix": "v"},
     }
@@ -53,7 +53,7 @@ class TestGetDefaultConfig:
 
     def test_has_folder_hierarchy(self):
         config = Config.get_default_config()
-        assert "00_Pipeline" in config["folder_hierarchy"]
+        assert "00_pipeline" in config["folder_hierarchy"]
 
     def test_has_versioning(self):
         config = Config.get_default_config()
@@ -64,7 +64,7 @@ class TestGetDefaultConfig:
 class TestSaveAndLoad:
     def test_save_creates_yaml(self, tmp_project, sample_config):
         Config.save(tmp_project, sample_config)
-        assert (tmp_project / "00_Pipeline" / "project_config.yaml").exists()
+        assert (tmp_project / "00_pipeline" / "project_config.yaml").exists()
 
     def test_load_reads_back(self, tmp_project, sample_config):
         Config.save(tmp_project, sample_config)
@@ -82,7 +82,7 @@ class TestSaveAndLoad:
 
     def test_save_creates_pipeline_dir_if_missing(self, tmp_path, sample_config):
         Config.save(tmp_path, sample_config)
-        assert (tmp_path / "00_Pipeline" / "project_config.yaml").exists()
+        assert (tmp_path / "00_pipeline" / "project_config.yaml").exists()
 
 
 class TestEntityMetadata:

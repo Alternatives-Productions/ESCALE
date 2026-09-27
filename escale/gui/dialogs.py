@@ -5,10 +5,12 @@ primary disabled until valid."""
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QDialog,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -418,15 +420,21 @@ class NewProjectDialog(Modal):
         self.name.textChanged.connect(lambda _: self._sync())
         grid.addWidget(field("Project name", self.name, "PascalCase"), 1)
         self.abbr = line_edit("ADP", mono=True)
-        self.abbr.setMaxLength(4)
         self.abbr.textChanged.connect(self._upper)
-        grid.addWidget(field("Abbreviation", self.abbr, "3 caps"), 1)
+        grid.addWidget(field("Abbreviation", self.abbr, "3 caps or more"), 1)
         host = QWidget()
         host.setLayout(grid)
         self.body.addWidget(host)
-        self.root = line_edit(text=default_root, mono=True)
+        self.root = line_edit("Where the project folder is created", mono=True,
+                              text=default_root)
         self.root.textChanged.connect(lambda _: self._sync())
-        self.body.addWidget(field("Root folder", self.root))
+        # the folder icon at the right end of the field opens a folder picker
+        pick = self.root.addAction(icons.icon("folderOpen", theme.MUTE, 15),
+                                   QLineEdit.ActionPosition.TrailingPosition)
+        pick.setToolTip("Choose the folder…")
+        pick.triggered.connect(self._pick_root)
+        self.body.addWidget(field("Root folder", self.root,
+                                  "type a path, or click the folder icon"))
 
         self.scaffold = QFrame()
         self.scaffold.setObjectName("scaffold")
@@ -452,6 +460,15 @@ class NewProjectDialog(Modal):
         self.name.setFocus()
         self._sync()
 
+    def _pick_root(self) -> None:
+        start = self.root.text().strip()
+        if not start or not Path(start).is_dir():
+            start = str(Path.home())
+        path = QFileDialog.getExistingDirectory(
+            self, "Where to create the project", start)
+        if path:
+            self.root.setText(path)
+
     def _upper(self, text: str) -> None:
         self.abbr.blockSignals(True)
         self.abbr.setText(text.upper())
@@ -461,7 +478,7 @@ class NewProjectDialog(Modal):
     def _sync(self) -> None:
         from escale.core.config import Config
         name_ok = bool(re.match(r"^[A-Z][A-Za-z0-9]+$", self.name.text()))
-        abbr_ok = bool(re.match(r"^[A-Z]{3}$", self.abbr.text()))
+        abbr_ok = bool(re.match(r"^[A-Z]{3,}$", self.abbr.text()))
         mark_state(self.name, "" if not self.name.text()
                    else ("valid" if name_ok else "invalid"))
         mark_state(self.abbr, "" if not self.abbr.text()

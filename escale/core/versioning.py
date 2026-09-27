@@ -1,6 +1,6 @@
 """Auto-increment scene-file versioning.
 
-Versions live under ``<entity>/Scenefiles/<dept>/<task>/`` as
+Versions live under ``<entity>/scenefiles/<dept>/<task>/`` as
 ``<full_name>_<dept>_<task>_v####.ext``. Comments/users are stored in a
 ``.escale.yaml`` sidecar in that directory under a ``versions`` mapping.
 """

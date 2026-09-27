@@ -43,7 +43,7 @@ Houdini 21 / Maya 2026 (both ship PySide6) when the DCC plugins land.
 ## GUI quick tour
 
 - **New Project / Open Project** in the toolbar. New scaffolds the full PROTOCOL
-  hierarchy (`00_Pipeline … 05_Tasks`) and writes `00_Pipeline/project_config.yaml`.
+  hierarchy (`00_pipeline … 06_environment`, lowercase) and writes `00_pipeline/project_config.yaml`.
 - **Left tree** — assets grouped by category, shots grouped by sequence.
 - **Center grid** — entity cards with thumbnails (from each entity's `Playblasts/`).
 - **Right panel** — pick a department + task, see version history, and:

@@ -7,16 +7,17 @@ from datetime import datetime
 from pathlib import Path
 
 from escale.core import folder_ops, naming
-from escale.core.config import Config
+from escale.core.config import (
+    EXPORT_DIR,
+    PLAYBLASTS_DIR,
+    RENDERS_DIR,
+    SCENEFILES_DIR,
+    TEXTURES_DIR,
+    Config,
+)
 from escale.core.exceptions import EntityExistsError, NamingError
 
 log = logging.getLogger(__name__)
-
-_SCENEFILES_DIR = "Scenefiles"
-_EXPORT_DIR = "Export"
-_TEXTURES_DIR = "Textures"
-_RENDERS_DIR = "Renders"
-_PLAYBLASTS_DIR = "Playblasts"
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
@@ -65,30 +66,30 @@ class _EntityBase:
     # -- subfolder paths ---------------------------------------------------
 
     def department_path(self, department: str) -> Path:
-        return self.path / _SCENEFILES_DIR / department
+        return self.path / SCENEFILES_DIR / department
 
     def scenefiles_path(self, department: str, task: str) -> Path:
         return self.department_path(department) / task
 
     def export_path(self) -> Path:
-        return self.path / _EXPORT_DIR
+        return self.path / EXPORT_DIR
 
     def renders_path(self) -> Path:
-        return self.path / _RENDERS_DIR
+        return self.path / RENDERS_DIR
 
     def playblasts_path(self) -> Path:
-        return self.path / _PLAYBLASTS_DIR
+        return self.path / PLAYBLASTS_DIR
 
     # -- enumeration -------------------------------------------------------
 
     def list_departments(self) -> list[str]:
-        return _list_subdirs(self.path / _SCENEFILES_DIR)
+        return _list_subdirs(self.path / SCENEFILES_DIR)
 
     def list_tasks(self, department: str) -> list[str]:
-        return _list_subdirs(self.path / _SCENEFILES_DIR / department)
+        return _list_subdirs(self.path / SCENEFILES_DIR / department)
 
     def create_department(self, department: str) -> Path:
-        """Create ``Scenefiles/<department>`` (empty — no task yet) and return it.
+        """Create ``scenefiles/<department>`` (empty — no task yet) and return it.
 
         Letters and digits only; an existing folder raises
         :class:`EntityExistsError`.
@@ -106,7 +107,7 @@ class _EntityBase:
         return directory
 
     def create_task(self, department: str, task: str = DEFAULT_TASK) -> Path:
-        """Create ``Scenefiles/<department>/<task>`` and return it.
+        """Create ``scenefiles/<department>/<task>`` and return it.
 
         The task name must be camelCase (``main``, ``review``, ``layoutA``);
         an existing task raises :class:`EntityExistsError`.
@@ -203,7 +204,7 @@ class Asset(_EntityBase):
     # -- asset-specific paths ---------------------------------------------
 
     def textures_path(self) -> Path:
-        return self.path / _TEXTURES_DIR
+        return self.path / TEXTURES_DIR
 
 
 class Shot(_EntityBase):

@@ -8,8 +8,9 @@ a script — from its name alone.
   lowercase, no spaces, no accents, no special characters.
 - **Underscores separate the parts** of a name, never words inside a part:
   `ADP_char_spaceMarine`, not `ADP_char_space_marine`.
-- **The project abbreviation** is a 3-letter uppercase code (`ADP` for
-  ADEPT, `JRN`, `OSM`) and prefixes every asset, shot and file name.
+- **The project abbreviation** is an uppercase code of **3 letters or more**
+  (`ADP` for ADEPT, `JRN`, `TRIAL`) and prefixes every asset, shot and file
+  name. Letters only — no digits, no accents.
 - **Numbers are zero-padded** where they sort as text: sequences `sq0010`,
   shots `sh0010`, frames `.1001.`, publishes `v0003`. Work-file versions are
   the exception: `v2.0.1` — **major.minor.patch**, no padding.

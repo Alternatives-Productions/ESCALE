@@ -36,7 +36,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     cp = sub.add_parser("create-project", help="Scaffold a new project on disk")
     cp.add_argument("--name", required=True)
-    cp.add_argument("--abbr", required=True, help="3-letter project abbreviation")
+    cp.add_argument("--abbr", required=True, help="project abbreviation (3 letters or more, e.g. ADP)")
     cp.add_argument("--root", required=True, help="Project root folder to create")
 
     ca = sub.add_parser("create-asset", help="Create an asset")
