@@ -42,8 +42,11 @@ Houdini 21 / Maya 2026 (both ship PySide6) when the DCC plugins land.
 
 ## GUI quick tour
 
-- **New Project / Open Project** in the toolbar. New scaffolds the full PROTOCOL
-  hierarchy (`00_pipeline … 06_environment`, lowercase) and writes `00_pipeline/project_config.yaml`.
+- **New Project / Open Project** on the landing page. New scaffolds the PROTOCOL
+  hierarchy (`00_pipeline … 06_environment`, lowercase) — editable in the dialog:
+  rename any folder, add or remove free ones, save your own default layout. The
+  folders ESCALE relies on are *roles* (`config["folders"]`), so a project can name
+  them as it likes; Settings → Folder structure changes an existing project on disk.
 - **Left tree** — assets grouped by category, shots grouped by sequence.
 - **Center grid** — entity cards with thumbnails (from each entity's `Playblasts/`).
 - **Right panel** — pick a department + task, see version history, and:

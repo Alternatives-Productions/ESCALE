@@ -6,14 +6,7 @@ import re
 from pathlib import Path
 
 from escale.core import folder_ops
-from escale.core.config import (
-    ASSETS_DIR,
-    CONFIG_FILENAME,
-    PIPELINE_DIR,
-    PRODUCTION_DIR,
-    SHOTS_DIR,
-    Config,
-)
+from escale.core.config import CONFIG_FILENAME, Config, folder_name, normalize_layout
 from escale.core.exceptions import ProjectNotFoundError
 
 _SEQUENCE_RE = re.compile(r"^sq\d{4}$")
@@ -49,6 +42,7 @@ class Project:
         root_path = Path(root)
         if config is None:
             config = Config.get_default_config()
+        normalize_layout(config)
         config.setdefault("project", {})
         config["project"]["name"] = name
         config["project"]["abbreviation"] = abbreviation.upper()
@@ -64,9 +58,10 @@ class Project:
         Raises :class:`ProjectNotFoundError` if no config is present.
         """
         root_path = Path(root)
-        config_path = root_path / PIPELINE_DIR / CONFIG_FILENAME
-        if not config_path.exists():
-            raise ProjectNotFoundError(f"No project found at {root_path} (missing {config_path})")
+        config_path = Config.find(root_path)
+        if config_path is None:
+            raise ProjectNotFoundError(
+                f"No project found at {root_path} (no folder with {CONFIG_FILENAME})")
         config = Config.load(root_path)
         project_section = config.get("project", {})
         name = project_section.get("name", "")
@@ -94,13 +89,26 @@ class Project:
 
     # -- properties --------------------------------------------------------
 
+    def folder(self, role: str) -> str:
+        """The name this project gives to a folder role (``"scenefiles"`` →
+        ``"scenefiles"`` unless renamed in the layout)."""
+        return folder_name(self.config, role)
+
+    @property
+    def pipeline_dir(self) -> Path:
+        return self.root / self.folder("pipeline")
+
+    @property
+    def production_root(self) -> Path:
+        return self.root / self.folder("production")
+
     @property
     def assets_root(self) -> Path:
-        return self.root / PRODUCTION_DIR / ASSETS_DIR
+        return self.production_root / self.folder("assets")
 
     @property
     def shots_root(self) -> Path:
-        return self.root / PRODUCTION_DIR / SHOTS_DIR
+        return self.production_root / self.folder("shots")
 
     @property
     def asset_departments(self) -> list[str]:

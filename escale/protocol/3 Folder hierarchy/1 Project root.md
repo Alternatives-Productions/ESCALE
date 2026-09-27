@@ -30,7 +30,11 @@ projectRoot/
 - `00_pipeline/project_config.yaml` holds the project's identity (name,
   abbreviation), image settings, departments, product types and naming
   templates — it is the file ESCALE reads and writes.
-- The hierarchy is configurable per project; the folders above are the
-  default scaffold ESCALE creates with a new project. Nothing in ESCALE
+- The hierarchy is configurable per project: the folders above are the
+  default scaffold, and the New Project dialog (or Settings → Folder
+  structure, for an existing project) lets you rename any folder, add
+  yours and remove the free ones. The nine folders ESCALE relies on
+  (pipeline, production, assets, shots, scenefiles, export, playblasts,
+  renders, textures) can be renamed but not removed. Nothing in ESCALE
   reads the pipeline subfolders yet — `plugin`, `hooks` and `presetScenes`
   are where those features will land.

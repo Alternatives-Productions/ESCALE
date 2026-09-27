@@ -18,11 +18,13 @@ from qtpy.QtWidgets import (
 )
 
 from escale.core import plugins as core_plugins
+from escale.core import layout as core_layout
 from escale.core import templates as core_templates
 from escale.core import variables as core_vars
 from escale.gui import icons, theme
 from escale.gui.dialogs import PillRow, line_edit
 from escale.gui.sidebar import NavItem
+from escale.gui.layout_editor import LayoutEditor
 from escale.gui.widgets import (
     Avatar,
     btn,
@@ -84,6 +86,8 @@ class SettingsPage(QWidget):
         self._general: dict = {}
         self._naming: dict = {}
         self._user: dict = {}
+        self._layout: dict = {}
+        self._layout_editor = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -135,6 +139,8 @@ class SettingsPage(QWidget):
             k: dict(v) for k, v in
             core_templates.get_templates(self.win.pvm.project).items()
         }
+        self._layout = core_layout.layout_of(self.win.pvm.project.config)
+        self._layout_editor = None
         us = self.win.user_settings
         self._plugins = core_plugins.discover()
         self._user = {
@@ -385,27 +391,44 @@ class SettingsPage(QWidget):
         sec.addWidget(table)
         self._content.addLayout(sec)
 
-        sec = _section("Project scaffold")
-        sec.addWidget(label("Folders created for a new project.", "dim"))
-        tree = QFrame()
-        tree.setObjectName("scaffold")
-        tree.setStyleSheet(
-            f"#scaffold {{ background: {theme.BG}; border: 1px solid {theme.LINE};"
-            f"border-radius: 10px; }}")
-        trl = QVBoxLayout(tree)
-        trl.setContentsMargins(14, 12, 14, 12)
-        trl.setSpacing(2)
-        rows = [f'<span style="color:{theme.INK}">'
-                f"{self._general.get('name', self.win.pvm.name)}/</span>"]
-        for folder in self.win.pvm.project.config.get("folder_hierarchy", []):
-            rows.append(f'<span style="color:{theme.FAINT}">└─ </span>'
-                        f'<span style="color:{theme.MUTE}">{folder}</span>')
-        tree_label = QLabel("<br>".join(rows))
-        tree_label.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px;')
-        trl.addWidget(tree_label)
-        sec.addWidget(tree)
+        sec = _section("Folders")
+        blurb = label(
+            "The project's folders. Blue-tagged ones are the folders ESCALE relies "
+            "on: rename them freely, they cannot be removed. On Save, a renamed "
+            "folder is renamed on disk (inside every asset and shot too), a new "
+            "folder is created everywhere it belongs, and a removed folder is "
+            "deleted only if it is empty — otherwise it is kept and you are told.",
+            "dim")
+        blurb.setWordWrap(True)
+        sec.addWidget(blurb)
+        head = QHBoxLayout()
+        head.addStretch(1)
+        reset = btn("PROTOCOL layout", "refresh", sm=True, ghost=True)
+        reset.clicked.connect(lambda *_: self._layout_editor.set_layout(
+            core_layout.default_layout()))
+        head.addWidget(reset)
+        mine = btn("My default layout", sm=True, ghost=True)
+        mine.setToolTip("The layout saved from the New Project dialog")
+        mine.setEnabled(bool(self.win.user_settings.get("layout")))
+        mine.clicked.connect(lambda *_: self._layout_editor.set_layout(
+            self.win.user_settings.get("layout") or core_layout.default_layout()))
+        head.addWidget(mine)
+        sec.addLayout(head)
+        self._layout_editor = LayoutEditor(self._layout, project_name=self.win.pvm.name)
+        self._layout_editor.changed.connect(self._layout_changed)
+        sec.addWidget(self._layout_editor)
+        self._layout_problems = label("", "small")
+        self._layout_problems.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self._layout_problems.setWordWrap(True)
+        self._layout_problems.hide()
+        sec.addWidget(self._layout_problems)
         self._content.addLayout(sec)
+
+    def _layout_changed(self) -> None:
+        self._layout = self._layout_editor.current()
+        problems = self._layout_editor.problems()
+        self._layout_problems.setText(" · ".join(problems))
+        self._layout_problems.setVisible(bool(problems))
 
     def _tpl_changed(self, key: str, text: str) -> None:
         self._naming[key]["template"] = text
@@ -617,6 +640,10 @@ class SettingsPage(QWidget):
     # ------------------------------------------------------------------
 
     def _save(self) -> None:
-        self.win.save_settings(self._general, self._naming, self._user)
+        problems = core_layout.validate(self._layout) if self._layout else []
+        if problems:
+            self.toast.emit("Folders: " + problems[0])
+            return
+        self.win.save_settings(self._general, self._naming, self._user, self._layout)
         self.toast.emit("Settings saved")
         self.saved.emit()

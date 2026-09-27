@@ -7,14 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from escale.core import folder_ops, naming
-from escale.core.config import (
-    EXPORT_DIR,
-    PLAYBLASTS_DIR,
-    RENDERS_DIR,
-    SCENEFILES_DIR,
-    TEXTURES_DIR,
-    Config,
-)
+from escale.core.config import Config
 from escale.core.exceptions import EntityExistsError, NamingError
 
 log = logging.getLogger(__name__)
@@ -54,6 +47,7 @@ class _EntityBase:
 
     project: object
     name: str
+    has_textures = True      # shots switch this off (no textures folder)
 
     @property
     def full_name(self) -> str:  # pragma: no cover - overridden
@@ -66,27 +60,27 @@ class _EntityBase:
     # -- subfolder paths ---------------------------------------------------
 
     def department_path(self, department: str) -> Path:
-        return self.path / SCENEFILES_DIR / department
+        return self.path / self.project.folder("scenefiles") / department
 
     def scenefiles_path(self, department: str, task: str) -> Path:
         return self.department_path(department) / task
 
     def export_path(self) -> Path:
-        return self.path / EXPORT_DIR
+        return self.path / self.project.folder("export")
 
     def renders_path(self) -> Path:
-        return self.path / RENDERS_DIR
+        return self.path / self.project.folder("renders")
 
     def playblasts_path(self) -> Path:
-        return self.path / PLAYBLASTS_DIR
+        return self.path / self.project.folder("playblasts")
 
     # -- enumeration -------------------------------------------------------
 
     def list_departments(self) -> list[str]:
-        return _list_subdirs(self.path / SCENEFILES_DIR)
+        return _list_subdirs(self.path / self.project.folder("scenefiles"))
 
     def list_tasks(self, department: str) -> list[str]:
-        return _list_subdirs(self.path / SCENEFILES_DIR / department)
+        return _list_subdirs(self.department_path(department))
 
     def create_department(self, department: str) -> Path:
         """Create ``scenefiles/<department>`` (empty — no task yet) and return it.
@@ -140,7 +134,10 @@ class _EntityBase:
 
     def _scaffold(self, created_by: str = "") -> None:
         """Build the subfolder tree and write the metadata sidecar."""
-        subfolders = self.project.config.get("entity_subfolders", [])
+        subfolders = list(self.project.config.get("entity_subfolders", []))
+        if not self.has_textures:
+            textures = self.project.folder("textures")
+            subfolders = [s for s in subfolders if s != textures]
         folder_ops.scaffold_entity(self.path, subfolders)
         Config.set_entity_metadata(
             self.path,
@@ -204,11 +201,13 @@ class Asset(_EntityBase):
     # -- asset-specific paths ---------------------------------------------
 
     def textures_path(self) -> Path:
-        return self.path / TEXTURES_DIR
+        return self.path / self.project.folder("textures")
 
 
 class Shot(_EntityBase):
     """A shot, identified by sequence + shot number (``sq0010_sh0010``)."""
+
+    has_textures = False
 
     def __init__(self, project, sequence, shot):
         self.project = project

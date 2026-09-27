@@ -41,6 +41,7 @@ def defaults() -> dict:
             "protocol_dir": "",            # folder of notes for the Protocol tab; blank = built-in
         },
         "variables": {},
+        "layout": {},            # my default folder layout for new projects; {} = THE PROTOCOL's
         "plugins": {},           # {plugin id: True/False}; missing = plugin default
         "last_project": "",
         "recent_projects": [],   # [{name, abbr, root}], newest first
