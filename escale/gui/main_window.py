@@ -29,7 +29,9 @@ from escale.core import status as core_status
 from escale.core import templates as core_templates
 from escale.core import user_settings as core_user
 from escale.core import versioning
-from escale.core.publish import products_for as core_products_for
+from escale.core.publish import add_product_type as core_add_product_type
+from escale.core.publish import create_product as core_create_product
+from escale.core.publish import product_names as core_product_names
 from escale.core.publish import publish as core_do_publish
 from escale.core.entity import DEFAULT_TASK, Asset, Shot
 from escale.core.exceptions import EscaleError, PluginError
@@ -39,6 +41,7 @@ from escale.gui.dialogs import (
     CreateAssetDialog,
     CreateShotDialog,
     NewDepartmentDialog,
+    NewProductDialog,
     NewTaskDialog,
     SimplePrompt,
 )
@@ -157,6 +160,9 @@ class MainWindow(QMainWindow):
         self.export_page = ExportPage(self)
         self.export_page.open_requested.connect(self.open_path)
         self.export_page.import_requested.connect(self.import_product)
+        self.export_page.product_create_requested.connect(self.create_product)
+        self.export_page.product_custom_requested.connect(self.create_custom_product)
+        self.export_page.publish_requested.connect(self.publish)
         self._add_page("export", self.export_page)
 
         self.protocol_page = ProtocolPage(self)
@@ -581,13 +587,20 @@ class MainWindow(QMainWindow):
         self.toast(f"Saved {vstr(version)} in {dept}/{task}")
         self.render()
 
-    def publish(self) -> None:
+    def publish(self, product=None) -> None:
+        """Publish the current latest scene file into ``export/<product>/``.
+        *product* (a str) preselects the product type — the Export page's
+        *Publish to X…*; a button's ``clicked(bool)`` lands here too, hence
+        the type check."""
         vm = self.entity
         if vm is None:
             self.toast("Pick an asset or shot first")
             return
         dept, task = self._ctx()
-        products = list(core_products_for(vm.entity))
+        # the catalog + the product folders already on disk, chosen one first
+        products = core_product_names(vm.entity)
+        if isinstance(product, str) and product in products:
+            products = [product] + [p for p in products if p != product]
         dlg = SimplePrompt(self, "Publish", vm.full_name,
                            "Publish note (optional)", "Publish",
                            options=products, options_label="Product type")
@@ -611,6 +624,53 @@ class MainWindow(QMainWindow):
             return
         vm.invalidate()
         self.toast(f"Published {ptype} {vstr(info.version)} → Export/{ptype}")
+        self.render()
+
+    def create_product(self, product_type: str) -> None:
+        """Export page → New product → a catalog type: make its (empty)
+        folder so it shows as a group before the first publish."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        try:
+            core_create_product(vm.entity, product_type)
+        except EscaleError as exc:
+            log.warning("create product failed: %s", exc)
+            self.toast(str(exc))
+            return
+        vm.invalidate()
+        self.export_page.sel_name = product_type
+        self.export_page.sel_version = None
+        self.toast(f"Created product · {product_type}")
+        self.render()
+
+    def create_custom_product(self) -> None:
+        """Export page → New product → Custom…: a product type of Thomas's
+        own, saved in the project config for every {asset|shot}, then its
+        folder on this entity."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        existing = core_product_names(vm.entity)
+        depts = (self.pvm.project.asset_departments if vm.kind == "asset"
+                 else self.pvm.project.shot_departments)
+        dlg = NewProductDialog(self, vm.full_name, vm.kind, existing, list(depts))
+        if not dlg.exec() or dlg.result_data is None:
+            return
+        d = dlg.result_data
+        try:
+            core_add_product_type(self.pvm.project, vm.kind, d["name"], d["ext"], d["dept"])
+            core_create_product(vm.entity, d["name"])
+        except EscaleError as exc:
+            log.warning("custom product failed: %s", exc)
+            QMessageBox.warning(self, "New product type", str(exc))
+            return
+        vm.invalidate()
+        self.export_page.sel_name = d["name"]
+        self.export_page.sel_version = None
+        self.toast(f"Created product type · {d['name']} (every {vm.kind})")
         self.render()
 
     def new_asset(self) -> None:

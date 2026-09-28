@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 
 from escale.core import media as core_media
-from escale.core.publish import list_publishes, products_for
+from escale.core.publish import list_products, list_publishes, products_for
 from escale.core import status as core_status
 from escale.core import versioning
 from escale.core.config import Config
@@ -48,12 +48,17 @@ def product_format(product_type: str, products: dict, files: list) -> str:
 
 
 class ProductVM:
-    def __init__(self, name: str, fmt: str, dept: str, versions: list):
+    """One product folder of the export folder (``usdModeling``…) and its
+    publishes; a folder with no publish yet has ``latest`` None."""
+
+    def __init__(self, name: str, fmt: str, dept: str, versions: list,
+                 known: bool = True):
         self.name = name
         self.fmt = fmt
         self.dept = dept
+        self.known = known                # in the catalog (built-in or project)
         self.versions = versions          # list[PublishInfo], ascending
-        self.latest = versions[-1]
+        self.latest = versions[-1] if versions else None
 
 
 def _cap(text: str) -> str:
@@ -134,12 +139,15 @@ class EntityVM:
         for info in list_publishes(entity):
             grouped.setdefault(info.product_type, []).append(info)
         self.products = []
-        for ptype, infos in grouped.items():
-            infos.sort(key=lambda i: i.version)
+        # every product folder on disk, the empty ones included
+        for ptype in list_products(entity):
+            infos = sorted(grouped.get(ptype, []), key=lambda i: i.version)
             spec = products_table.get(ptype, {})
-            fmt = product_format(ptype, products_table, infos[-1].files)
-            dept = str(spec.get("dept", "")) or "media"
-            self.products.append(ProductVM(ptype, fmt, dept, infos))
+            fmt = product_format(ptype, products_table,
+                                 infos[-1].files if infos else [])
+            dept = str(spec.get("dept", ""))
+            self.products.append(ProductVM(ptype, fmt, dept, infos,
+                                           known=ptype in products_table))
 
         self.media = core_media.list_media(entity)
         meta = Config.get_entity_metadata(entity.path)
