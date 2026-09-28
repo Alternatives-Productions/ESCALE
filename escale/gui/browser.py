@@ -34,6 +34,7 @@ from escale.gui.widgets import (
     ElidedLabel,
     EmptyState,
     FlowGridLayout,
+    IconButton,
     LatestTag,
     PathBar,
     Pill,
@@ -72,12 +73,15 @@ def _global_pos(event):
 
 # scene files — Date/Size fold first, then Modified by (the handoff's
 # container queries). Files carry no status: their task does.
+# dates carry the hour: several versions land on the same day
+DATE_FMT = "%Y-%m-%d %H:%M"
+DATE_W = 124            # the Date column, header and rows alike
 _COLS = [("Version", 72, 0), ("Modified by", -1, 520),
-         ("Date", 92, 760), ("Size", 70, 760)]
+         ("Date", DATE_W, 760), ("Size", 70, 760)]
 NAME_MIN = 160          # the name column can be dragged wider, never narrower
 # departments and tasks
 _FOLDER_COLS = [("Status", 122, 520), ("Versions", 80, 0), ("Modified by", -1, 520),
-                ("Date", 92, 760)]
+                ("Date", DATE_W, 760)]
 
 
 class FileRow(QFrame):
@@ -137,7 +141,7 @@ class FileRow(QFrame):
         self._cols.append(userw)
 
         date = label(date_text, "dim")
-        date.setFixedWidth(92)
+        date.setFixedWidth(DATE_W)
         lay.addWidget(date)
         self._cols.append(date)
 
@@ -336,7 +340,7 @@ class FolderLine(QFrame):
         self._cols.append(userw)
 
         date = label(date_text, "dim")
-        date.setFixedWidth(92)
+        date.setFixedWidth(DATE_W)
         lay.addWidget(date)
         self._cols.append(date)
         self._sync()
@@ -433,6 +437,7 @@ class BrowserPage(QWidget):
     dept_add_requested = Signal()
     status_change_requested = Signal(str, object, object)   # dept, task | None, status | None
     file_action_requested = Signal(object, str, str)   # plugin handler, dept, task
+    refresh_requested = Signal()         # re-read the project from disk
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
@@ -447,6 +452,12 @@ class BrowserPage(QWidget):
         self.show_all = False   # every file of the folder, not only software files
         self._all_key = None    # (entity, dept, task) the switch was last used in
         self._name_width: int | None = None   # dragged width of the NAME column
+        refresh = IconButton("refresh")
+        refresh.setToolTip("Refresh — re-read the project from disk (F5). Use it when "
+                           "a file or folder added outside ESCALE, or on a slow share, "
+                           "is not showing yet.")
+        refresh.clicked.connect(self.refresh_requested.emit)
+        self.pathbar.add_right(refresh)
         self._seg = Seg2([("list", "list"), ("grid", "grid")], "list")
         self._seg.changed.connect(self.view_changed.emit)
         self.pathbar.add_right(self._seg)
@@ -562,7 +573,7 @@ class BrowserPage(QWidget):
                 f"{len(versions)} · {len(tasks)} task{'s' if len(tasks) != 1 else ''}"
                 if versions else ("—" if not tasks else f"0 · {len(tasks)} task"),
                 last.user if last else "",
-                last.date.strftime("%Y-%m-%d") if last else "—",
+                last.date.strftime(DATE_FMT) if last else "—",
                 expandable=bool(tasks), open_=open_)
             row.set_selected(bool(sel and sel.get("type") == "dept"
                                   and sel.get("dept") == dept))
@@ -618,7 +629,7 @@ class BrowserPage(QWidget):
         row = FolderLine(
             task, vm.hue, pill, count,
             last.user if last else "",
-            last.date.strftime("%Y-%m-%d") if last else "—",
+            last.date.strftime(DATE_FMT) if last else "—",
             depth=depth, mono=True)
         row.set_selected(bool(sel and sel.get("type") == "task"
                               and sel.get("dept") == dept and sel.get("task") == task))
@@ -862,7 +873,7 @@ class BrowserPage(QWidget):
             row = FileRow(
                 filename=f.filename,
                 version_text=vstr(f.version, pad) if f.version is not None else "—",
-                user=f.user, date_text=f.date.strftime("%Y-%m-%d"),
+                user=f.user, date_text=f.date.strftime(DATE_FMT),
                 size_text=fmt_bytes(f.size), latest=f.filename == latest,
                 kind_label=f.dcc_label if f.dcc != "other" else "",
                 conforms=f.conforms,

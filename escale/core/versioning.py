@@ -1,7 +1,7 @@
 """Auto-increment scene-file versioning.
 
 Versions live under ``<entity>/scenefiles/<dept>/<task>/`` as
-``<full_name>_<dept>_<task>_v####.ext``. Comments/users are stored in a
+``<full_name>_<dept>_<task>_v01.001.ext`` (major.minor — see naming.Version). Comments/users are stored in a
 ``.escale.yaml`` sidecar in that directory under a ``versions`` mapping.
 """
 
@@ -24,7 +24,7 @@ _META_FILENAME = ".escale.yaml"
 
 @dataclass
 class VersionInfo:
-    version: Version          # major.minor.patch
+    version: Version          # major.minor
     filename: str
     path: Path
     date: datetime
@@ -44,25 +44,34 @@ class FileInfo:
     dcc: str                 # filetypes id ("blender", "houdini", "other"…)
     dcc_label: str
     version: Version | None  # parsed from the name when there is one
-    conforms: bool           # a proper entityName_dept_task_v####.ext
+    conforms: bool           # a proper entityName_dept_task_v01.001.ext
     user: str = ""
     comment: str = ""
 
 
 def _version_key(version) -> str:
-    """The sidecar key for a version, e.g. ``v2.0.1``."""
+    """The sidecar key for a version, e.g. ``v01.001``."""
     return Version.parse(version).text
 
 
 def _sidecar_for(versions_meta: dict, version) -> dict:
-    """This version's sidecar entry — today's key, or the ``v0003`` key
-    files saved by earlier versions of ESCALE were recorded under."""
+    """This version's sidecar entry — today's key, or the ``v0003`` /
+    ``v2.0.1`` keys files saved by earlier versions of ESCALE were
+    recorded under."""
     if not isinstance(versions_meta, dict):
         return {}
     version = Version.parse(version)
     entry = versions_meta.get(version.text)
-    if entry is None and version.minor == 0 and version.patch == 0:
+    if entry is None and version.minor == 0:
         entry = versions_meta.get(f"v{version.major:04d}")
+    if entry is None:
+        for key, value in versions_meta.items():
+            try:
+                if Version.parse(key) == version:
+                    entry = value
+                    break
+            except Exception:
+                continue
     return entry if isinstance(entry, dict) else {}
 
 
@@ -180,10 +189,10 @@ def get_latest_version(entity, department: str, task: str) -> Version | None:
 
 
 def get_next_version(entity, department: str, task: str,
-                     bump: str = "patch") -> Version:
-    """The version the next save gets: ``1.0.0`` for a first save, else the
-    latest bumped on *bump* (``patch`` — the default everyday save —,
-    ``minor`` or ``major``)."""
+                     bump: str = "minor") -> Version:
+    """The version the next save gets: ``v01.001`` for a first save, else the
+    latest bumped on *bump* (``minor`` — the default everyday save — or
+    ``major``, a new take)."""
     latest = get_latest_version(entity, department, task)
     return FIRST_VERSION if latest is None else latest.bump(bump)
 
@@ -196,11 +205,11 @@ def save_version(
     source_path: Path | str | None = None,
     comment: str = "",
     user: str = "",
-    bump: str = "patch",
+    bump: str = "minor",
 ) -> Path:
     """Create the next scene-file version and return its path.
 
-    *bump* picks the step (``patch`` by default, ``minor``, ``major``).
+    *bump* picks the step (``minor`` by default, ``major``).
     Copies *source_path* into place if provided, otherwise writes an empty
     file. Stores comment/user/date in the directory's sidecar.
     """
@@ -215,7 +224,7 @@ def save_version(
     else:
         dest.touch()
 
-    # Record metadata under versions/<vXXXX> in the directory sidecar.
+    # Record metadata under versions/<v01.001> in the directory sidecar.
     existing = Config.get_entity_metadata(directory)
     versions = existing.get("versions")
     if not isinstance(versions, dict):
