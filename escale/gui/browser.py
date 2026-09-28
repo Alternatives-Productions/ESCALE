@@ -700,7 +700,8 @@ class BrowserPage(QWidget):
 
     def _fill_menu(self, menu: QMenu, actions: list) -> None:
         """Add ``(label, handler)`` entries; a ``(label, [entries])`` pair
-        becomes a submenu and ``None`` a separator."""
+        becomes a submenu, ``(label, None)`` a greyed-out line and ``None``
+        a separator."""
         for item in actions:
             if item is None:
                 menu.addSeparator()
@@ -710,6 +711,8 @@ class BrowserPage(QWidget):
                 sub = menu.addMenu(text)
                 sub.setCursor(Qt.CursorShape.PointingHandCursor)
                 self._fill_menu(sub, handler)
+            elif handler is None:
+                menu.addAction(text).setEnabled(False)
             else:
                 menu.addAction(text).triggered.connect(lambda *_, h=handler: h())
 
@@ -729,12 +732,38 @@ class BrowserPage(QWidget):
     # -- level: files — menus --------------------------------------------
 
     def _plugin_items(self, dept: str, task: str) -> list:
-        """The plugins' entries for the files level, grouped into submenus
-        (``window.register_file_action``): e.g. Houdini ▸ Create empty scene."""
+        """The plugins' entries for the files level, grouped into submenus:
+        the fixed ones (``window.register_file_action``, e.g. Houdini ▸
+        Create empty scene) then the computed submenus
+        (``window.register_file_menu``, e.g. Houdini ▸ Preset scenes ▸ OSM ▸ …).
+        Every leaf runs through ``file_action_requested`` as ``handler(dept, task)``."""
+
+        def wrap(entries: list) -> list:
+            out = []
+            for item in entries:
+                if item is None:
+                    out.append(None)
+                    continue
+                text, handler = item
+                if isinstance(handler, list):
+                    out.append((text, wrap(handler)))
+                elif handler is None:
+                    out.append((text, None))
+                else:
+                    out.append((text, lambda h=handler:
+                                self.file_action_requested.emit(h, dept, task)))
+            return out
+
         groups: dict[str, list] = {}
         for group, text, handler in self.win.file_actions:
             groups.setdefault(group, []).append(
                 (text, lambda h=handler: self.file_action_requested.emit(h, dept, task)))
+        for group, text, provider in getattr(self.win, "file_menus", []):
+            entries = wrap(self.win.file_menu_entries(provider, dept, task))
+            bucket = groups.setdefault(group, [])
+            if bucket and bucket[-1] is not None:
+                bucket.append(None)
+            bucket.append((text, entries))
         items = []
         for group, entries in groups.items():
             if group:

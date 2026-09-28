@@ -48,6 +48,11 @@ PLAYBLASTS_DIR = DEFAULT_FOLDERS["playblasts"]
 RENDERS_DIR = DEFAULT_FOLDERS["renders"]
 TEXTURES_DIR = DEFAULT_FOLDERS["textures"]
 
+# A free pipeline subfolder (no role — its name is fixed): the template
+# scenes the DCC plugins offer from a task folder's right-click menu, one
+# subfolder per category (``presetScenes/OSM/assetIngester.hip``).
+PRESET_SCENES_DIR = "presetScenes"
+
 # the config keys that together describe the folder layout
 LAYOUT_KEYS = ("folders", "folder_hierarchy", "pipeline_subfolders",
                "production_subfolders", "entity_subfolders", "asset_category_folders")
@@ -123,7 +128,8 @@ class Config:
             ],
             # as listed in the vault note "PROTOCOL File management"
             "pipeline_subfolders": [
-                "plugin", "hooks", "presetScenes", "HDA", "customAssets", "commands", "thumbnails",
+                "plugin", "hooks", PRESET_SCENES_DIR, "HDA", "customAssets", "commands",
+                "thumbnails",
             ],
             "production_subfolders": [ASSETS_DIR, SHOTS_DIR],
             "asset_category_folders": {

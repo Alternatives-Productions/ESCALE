@@ -97,6 +97,49 @@ def test_scene_becomes_a_protocol_version(tmp_path):
     assert v.comment == "empty scene" and v.path.read_text() == "hip"
 
 
+def _preset_tree(root):
+    """A presetScenes folder like a real project's: categories, a root-level
+    scene, and the noise the menu must ignore (backups, notes, dot-folders)."""
+    presets = root / "00_pipeline" / "presetScenes"
+    (presets / "OSM").mkdir(parents=True)
+    (presets / "OSM" / "shotTemplateRenderman.hip").write_text("shot")
+    (presets / "OSM" / "assetIngesterRenderman.hipnc").write_text("asset")
+    (presets / "OSM" / "notes.txt").write_text("not a scene")
+    (presets / "OSM" / "backup").mkdir()
+    (presets / "OSM" / "backup" / "assetIngesterRenderman_bak1.hip").write_text("old")
+    (presets / "Karma" / "deep").mkdir(parents=True)          # only a nested scene
+    (presets / "Karma" / "deep" / "hidden.hip").write_text("x")
+    (presets / "Empty").mkdir()
+    (presets / ".git").mkdir()
+    (presets / "quickStart.hiplc").write_text("root")
+    return presets
+
+
+def test_list_presets_reads_category_roots_only(tmp_path):
+    presets = _preset_tree(tmp_path)
+    found = hou_app.list_presets(presets)
+    assert [(cat, [p.name for p in scenes]) for cat, scenes in found] == [
+        ("", ["quickStart.hiplc"]),
+        ("OSM", ["assetIngesterRenderman.hipnc", "shotTemplateRenderman.hip"]),
+    ]
+    assert hou_app.list_presets(tmp_path / "nowhere") == []
+    assert hou_app.list_presets(presets / "Empty") == []             # no scene at all
+
+
+def test_preset_becomes_a_protocol_version(tmp_path):
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    presets = _preset_tree(project.root)
+    assert presets == project.pipeline_dir / "presetScenes"
+    asset = Asset.create(project, "char", "hero")
+    preset = presets / "OSM" / "shotTemplateRenderman.hip"
+    path = save_version(asset, "lookdev", "main", preset.suffix, source_path=preset,
+                        comment="from preset shotTemplateRenderman", user="ann")
+    assert path.name == "ADP_char_hero_lookdev_main_v1.0.0.hip"
+    assert path.read_text() == "shot" and preset.read_text() == "shot"   # copied, not moved
+    (v,) = list_versions(asset, "lookdev", "main")
+    assert v.comment == "from preset shotTemplateRenderman"
+
+
 def test_open_scene_launches_houdini(tmp_path):
     hfs = _fake_install(tmp_path, "21.0.512")
     (inst,) = hou_app.find_installs(str(hfs), extra_roots=[])

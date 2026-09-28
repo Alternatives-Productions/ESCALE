@@ -6,7 +6,8 @@ version: installs are discovered from the usual locations (``$HFS``,
 ``/Applications/Houdini/Houdini*``) and from the path the user set in
 Settings → Applications → Houdini; scenes are created by the *user's own*
 ``hython`` (see ``make_scene.py``), so the file is always native to the
-Houdini that will open it.
+Houdini that will open it. Preset scenes (``list_presets``) are plain
+files copied from the project's ``presetScenes`` folder — no Houdini needed.
 """
 
 from __future__ import annotations
@@ -185,6 +186,37 @@ def _written(dest: Path) -> Path | None:
         if alt.is_file() and alt.stat().st_size > 0:
             return alt
     return None
+
+
+def list_presets(root: Path | str) -> list[tuple[str, list[Path]]]:
+    """The preset scenes under *root* (the project's ``presetScenes``
+    folder), as ``[(category, [scene, ...]), ...]``.
+
+    Scenes sitting directly in *root* come first under the category ``""``;
+    every direct subfolder is a category listing only the scene files at
+    its own root — nothing inside deeper folders (``backup/``…), nothing
+    that is not a Houdini scene. Categories without a scene are left out;
+    everything is sorted case-insensitively.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return []
+
+    def scenes(folder: Path) -> list[Path]:
+        return sorted((p for p in folder.iterdir()
+                       if p.is_file() and is_scene(p) and not p.name.startswith(".")),
+                      key=lambda p: p.name.lower())
+
+    out: list[tuple[str, list[Path]]] = []
+    top = scenes(root)
+    if top:
+        out.append(("", top))
+    for sub in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if sub.is_dir() and not sub.name.startswith("."):
+            found = scenes(sub)
+            if found:
+                out.append((sub.name, found))
+    return out
 
 
 def new_scene_in_temp(install: Install) -> Path:

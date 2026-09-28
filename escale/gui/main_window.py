@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
         self.plugin_errors: dict[str, str] = {}  # id -> why it failed to load
         self.openers: dict[str, tuple] = {}     # ".hip" -> (callable, label)
         self.file_actions: list[tuple] = []     # (group, label, handler(dept, task))
+        self.file_menus: list[tuple] = []       # (group, label, provider(dept, task) -> entries)
         self._plugin_popover = None
         # production = browser + inspector side by side
         prod = QWidget()
@@ -199,6 +200,7 @@ class MainWindow(QMainWindow):
         self.plugin_errors = {}
         self.openers = {}
         self.file_actions = []
+        self.file_menus = []
         mounted = []
         for info in core_plugins.enabled(settings=self.user_settings):
             try:
@@ -244,6 +246,24 @@ class MainWindow(QMainWindow):
         *group* sit in a submenu named after it (e.g. Houdini ▸ Create…)."""
         self.file_actions.append((group, label, handler))
         log.debug("file action %s%s", f"{group} > " if group else "", label)
+
+    def register_file_menu(self, label: str, provider, group: str = "") -> None:
+        """Add a submenu to the files-level right-click menu whose entries are
+        computed when the menu opens: ``provider(dept, task)`` returns a list
+        of ``(label, handler)`` — ``handler(dept, task)``, or ``None`` for a
+        greyed-out line — ``(label, [entries])`` for a nested submenu, and
+        ``None`` for a separator (e.g. Houdini ▸ Preset scenes ▸ OSM ▸ …)."""
+        self.file_menus.append((group, label, provider))
+        log.debug("file menu %s%s", f"{group} > " if group else "", label)
+
+    def file_menu_entries(self, provider, dept: str, task: str) -> list:
+        """A plugin's dynamic entries for ``dept/task``; a failing provider
+        yields an empty menu, never an exception in the menu handler."""
+        try:
+            return list(provider(dept, task) or [])
+        except Exception:  # a plugin's bug must never take the app down
+            log.exception("file menu failed on %s/%s", dept, task)
+            return []
 
     def run_file_action(self, handler, dept: str, task: str) -> None:
         try:
