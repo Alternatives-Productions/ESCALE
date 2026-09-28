@@ -247,7 +247,9 @@ class Version(tuple):
     PARTS = ("major", "minor")
 
     def __new__(cls, major=1, minor=0):
-        if isinstance(major, (tuple, list)) and not isinstance(major, Version):
+        if isinstance(major, Version):
+            return major
+        if isinstance(major, (tuple, list)):
             major, minor = (list(major) + [0, 0])[:2]
         return super().__new__(cls, (int(major), int(minor)))
 

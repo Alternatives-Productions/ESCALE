@@ -42,10 +42,19 @@ def fmt_bytes(b: int) -> str:
 
 
 def vstr(n, pad: int = 4) -> str:
-    """``v01.001`` for a naming.Version; ``v0003`` for a publish / legacy int."""
-    if isinstance(n, tuple):
-        return Version(n).text
-    return f"v{n:0{pad}d}"
+    """``v01.001`` for a naming.Version; ``v0003`` for a publish / legacy int;
+    an empty string for anything that is not a version (never raises — a
+    file with an unreadable number shows no version rather than crashing)."""
+    try:
+        if isinstance(n, tuple):
+            return Version(n).text
+        if isinstance(n, bool) or n is None:
+            return ""
+        if isinstance(n, int):
+            return f"v{n:0{pad}d}"
+        return Version.parse(n).text
+    except Exception:
+        return ""
 
 
 class ColumnGrip(QWidget):

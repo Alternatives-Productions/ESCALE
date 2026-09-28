@@ -387,6 +387,7 @@ def test_version_class():
     assert Version(3, 0) == 3 and Version(3, 1) != 3
     assert Version(1, 2) < Version(1, 10) < Version(2, 1)
     assert Version(1, 10).text == "v01.010" and Version(12, 1000).text == "v12.1000"
+    assert Version(v) is v and Version((2, 1)) == v and Version([2]) == Version(2, 0)
     assert v.bump("minor") == Version(2, 2)
     assert v.bump("major") == Version(3, 1)
     assert build_scene_filename("ADP_char_x", "modeling", "main", v, ".hip") == \
