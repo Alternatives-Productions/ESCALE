@@ -569,7 +569,7 @@ class BrowserPage(QWidget):
             pill.menu_requested.connect(
                 lambda pos, d=dept: self._status_menu(pos, vm, d, None))
             row = FolderLine(
-                cap(dept), None if st in INACTIVE else vm.hue, pill,
+                cap(dept), theme.STATUS_COLORS.get(st, theme.FAINT), pill,
                 f"{len(versions)} · {len(tasks)} task{'s' if len(tasks) != 1 else ''}"
                 if versions else ("—" if not tasks else f"0 · {len(tasks)} task"),
                 last.user if last else "",
@@ -618,7 +618,8 @@ class BrowserPage(QWidget):
                   depth: int = 0) -> FolderLine:
         last = versions[-1] if versions else None
         # a task inherits its department's status unless it has its own
-        pill = StatusPill(vm.status_of(dept, task))
+        st = vm.status_of(dept, task)
+        pill = StatusPill(st)
         pill.menu_requested.connect(
             lambda pos, t=task: self._status_menu(pos, vm, dept, t))
         sel = self.win.sel
@@ -627,7 +628,7 @@ class BrowserPage(QWidget):
         if n_files > len(versions):
             count = f"{len(versions)} · {n_files} files"
         row = FolderLine(
-            task, vm.hue, pill, count,
+            task, theme.STATUS_COLORS.get(st, theme.FAINT), pill, count,
             last.user if last else "",
             last.date.strftime(DATE_FMT) if last else "—",
             depth=depth, mono=True)
