@@ -123,7 +123,7 @@ class Config:
             ],
             # as listed in the vault note "PROTOCOL File management"
             "pipeline_subfolders": [
-                "plugin", "hooks", "presetScenes", "HDA", "commands", "thumbnails",
+                "plugin", "hooks", "presetScenes", "HDA", "customAssets", "commands", "thumbnails",
             ],
             "production_subfolders": [ASSETS_DIR, SHOTS_DIR],
             "asset_category_folders": {
