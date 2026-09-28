@@ -92,7 +92,7 @@ def test_scene_becomes_a_protocol_version(tmp_path):
     tmp = hou_app.new_scene_in_temp(inst)
     path = save_version(asset, "modeling", "main", tmp.suffix, source_path=tmp,
                         comment="empty scene", user="ann")
-    assert path.name == "ADP_char_hero_modeling_main_v1.0.0.hipnc"
+    assert path.name == "ADP_char_hero_modeling_main_v01.001.hipnc"
     (v,) = list_versions(asset, "modeling", "main")
     assert v.comment == "empty scene" and v.path.read_text() == "hip"
 
@@ -134,7 +134,7 @@ def test_preset_becomes_a_protocol_version(tmp_path):
     preset = presets / "OSM" / "shotTemplateRenderman.hip"
     path = save_version(asset, "lookdev", "main", preset.suffix, source_path=preset,
                         comment="from preset shotTemplateRenderman", user="ann")
-    assert path.name == "ADP_char_hero_lookdev_main_v1.0.0.hip"
+    assert path.name == "ADP_char_hero_lookdev_main_v01.001.hip"
     assert path.read_text() == "shot" and preset.read_text() == "shot"   # copied, not moved
     (v,) = list_versions(asset, "lookdev", "main")
     assert v.comment == "from preset shotTemplateRenderman"

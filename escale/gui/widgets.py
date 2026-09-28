@@ -23,6 +23,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core.naming import Version
 from escale.core.status import STATUS_LABELS, STATUS_MEANING, STATUSES
 from escale.gui import icons, theme
 
@@ -41,9 +42,9 @@ def fmt_bytes(b: int) -> str:
 
 
 def vstr(n, pad: int = 4) -> str:
-    """``v2.0.1`` for a naming.Version; ``v0003`` for a legacy int."""
+    """``v01.001`` for a naming.Version; ``v0003`` for a publish / legacy int."""
     if isinstance(n, tuple):
-        return "v" + ".".join(str(int(p)) for p in n)
+        return Version(n).text
     return f"v{n:0{pad}d}"
 
 

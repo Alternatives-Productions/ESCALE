@@ -238,20 +238,20 @@ class TestValidateShotName:
 
 class TestBuildSceneFilename:
     def test_asset_scene(self):
-        assert build_scene_filename("ADP_char_spaceMarine", "modeling", "main", 3, ".hip") == "ADP_char_spaceMarine_modeling_main_v3.0.0.hip"
+        assert build_scene_filename("ADP_char_spaceMarine", "modeling", "main", 3, ".hip") == "ADP_char_spaceMarine_modeling_main_v03.000.hip"
 
     def test_shot_scene(self):
-        assert build_scene_filename("sq0010_sh0010", "animation", "main", 1, ".hip") == "sq0010_sh0010_animation_main_v1.0.0.hip"
+        assert build_scene_filename("sq0010_sh0010", "animation", "main", 1, ".hip") == "sq0010_sh0010_animation_main_v01.000.hip"
 
     def test_maya_scene(self):
-        assert build_scene_filename("ADP_prop_gun", "rigging", "main", 12, ".ma") == "ADP_prop_gun_rigging_main_v12.0.0.ma"
+        assert build_scene_filename("ADP_prop_gun", "rigging", "main", 12, ".ma") == "ADP_prop_gun_rigging_main_v12.000.ma"
 
     def test_version_zero_raises(self):
         with pytest.raises(NamingError, match="must be positive"):
             build_scene_filename("ADP_char_spaceMarine", "modeling", "main", 0, ".hip")
 
     def test_extension_dot_added(self):
-        assert build_scene_filename("ADP_char_spaceMarine", "modeling", "main", 1, "hip") == "ADP_char_spaceMarine_modeling_main_v1.0.0.hip"
+        assert build_scene_filename("ADP_char_spaceMarine", "modeling", "main", 1, "hip") == "ADP_char_spaceMarine_modeling_main_v01.000.hip"
 
 
 class TestParseSceneFilename:
@@ -367,28 +367,32 @@ def test_parse_scene_filename_dotted_legacy_and_compound_ext():
     assert parse_scene_filename("ADP_prop_gun_fx_main_v3.bgeo.sc")["version"] == Version(3)
     assert parse_scene_filename("ADP_prop_gun_fx_main_v3.bgeo.sc")["extension"] == ".bgeo.sc"
     assert parse_scene_filename("ADP_prop_gun_modeling_main_v012.blend")["version"] == Version(12)
+    p = parse_scene_filename("ADP_prop_gun_modeling_main_v02.013.hip")
+    assert p["version"] == Version(2, 13) and p["extension"] == ".hip"
+    p = parse_scene_filename("ADP_prop_gun_fx_main_v02.013.bgeo.sc")
+    assert p["version"] == Version(2, 13) and p["extension"] == ".bgeo.sc"
+    # files saved by early ESCALE's three-number scheme: the third number is dropped
     p = parse_scene_filename("ADP_prop_gun_modeling_main_v2.1.3.hip")
-    assert p["version"] == Version(2, 1, 3) and p["extension"] == ".hip"
-    p = parse_scene_filename("ADP_prop_gun_fx_main_v2.1.3.bgeo.sc")
-    assert p["version"] == Version(2, 1, 3) and p["extension"] == ".bgeo.sc"
+    assert p["version"] == Version(2, 1) and p["extension"] == ".hip"
 
 
 def test_version_class():
     from escale.core.naming import Version
-    v = Version(2, 0, 1)
-    assert (v.major, v.minor, v.patch) == (2, 0, 1)
-    assert v.text == "v2.0.1" and str(v) == "v2.0.1"
-    assert Version.parse("v0003") == Version(3, 0, 0) == 3
-    assert Version.parse("2.1") == Version(2, 1, 0)
-    assert Version(3, 0, 0) == 3 and Version(3, 0, 1) != 3
-    assert Version(1, 2, 0) < Version(1, 10, 0) < Version(2, 0, 0)
-    assert v.bump("patch") == Version(2, 0, 2)
-    assert v.bump("minor") == Version(2, 1, 0)
-    assert v.bump("major") == Version(3, 0, 0)
+    v = Version(2, 1)
+    assert (v.major, v.minor) == (2, 1)
+    assert v.text == "v02.001" and str(v) == "v02.001"
+    assert Version.parse("v02.001") == Version.parse("2.1") == v
+    assert Version.parse("v0003") == Version(3, 0) == 3
+    assert Version.parse("v2.0.1") == Version(2, 0)      # early three-number spelling
+    assert Version(3, 0) == 3 and Version(3, 1) != 3
+    assert Version(1, 2) < Version(1, 10) < Version(2, 1)
+    assert Version(1, 10).text == "v01.010" and Version(12, 1000).text == "v12.1000"
+    assert v.bump("minor") == Version(2, 2)
+    assert v.bump("major") == Version(3, 1)
     assert build_scene_filename("ADP_char_x", "modeling", "main", v, ".hip") == \
-        "ADP_char_x_modeling_main_v2.0.1.hip"
+        "ADP_char_x_modeling_main_v02.001.hip"
     with pytest.raises(NamingError):
-        v.bump("huge")
+        v.bump("patch")
     with pytest.raises(NamingError):
         Version.parse("v2.x")
 
@@ -398,6 +402,7 @@ def test_guess_version():
     assert guess_version("joel_sculpt_v003.blend") == Version(3)
     assert guess_version("shot-V12.ma") == Version(12)
     assert guess_version("thing_v1_v2.hip") == Version(2)
-    assert guess_version("x_v2.1.0.hip") == Version(2, 1, 0)
+    assert guess_version("x_v02.010.hip") == Version(2, 10)
+    assert guess_version("x_v2.1.0.hip") == Version(2, 1)
     assert guess_version("vase.hip") is None          # "vase" is not a version
     assert guess_version("scan.ztl") is None

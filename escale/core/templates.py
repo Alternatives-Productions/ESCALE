@@ -132,7 +132,7 @@ def example_context(project) -> dict:
     return {
         "dept": "modeling",
         "task": "main",
-        "version": (2, 0, 1),
+        "version": (2, 1),
         "padding": int(project.config.get("versioning", {}).get("padding", 4)) if project else 4,
         "category": "char",
         "category_folder": (project.config.get("asset_category_folders", {}).get("char", "character")

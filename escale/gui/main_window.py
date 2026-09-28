@@ -13,7 +13,7 @@ import logging
 from pathlib import Path
 
 from qtpy.QtCore import QUrl, Signal
-from qtpy.QtGui import QDesktopServices
+from qtpy.QtGui import QDesktopServices, QKeySequence, QShortcut
 from qtpy.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
@@ -138,6 +138,8 @@ class MainWindow(QMainWindow):
         self.browser.dept_add_requested.connect(self.add_department)
         self.browser.status_change_requested.connect(self.set_status)
         self.browser.file_action_requested.connect(self.run_file_action)
+        self.browser.refresh_requested.connect(self.refresh)
+        QShortcut(QKeySequence("F5"), self).activated.connect(self.refresh)
         pl.addWidget(self.browser, 1)
         self.inspector = Inspector(self)
         self.inspector.file_picked.connect(self._pick_file)
@@ -322,6 +324,24 @@ class MainWindow(QMainWindow):
             self.settings_page.begin()
         self.page = page
         self.render()
+
+    def refresh(self) -> None:
+        """Re-read the project from disk and redraw where the user is: the
+        refresh button in the browser's path bar / F5. Everything is
+        re-listed (assets, shots, the selected entity's folders and files);
+        the selection, the level and the page stay put."""
+        log.info("refresh: re-reading %s", self.pvm.project.root)
+        current = self.entity.id if self.entity is not None else None
+        self.pvm.reload()
+        self.sidebar.pvm = self.pvm
+        self.sidebar.rebuild_tree()
+        if current is not None:
+            self.entity = next((e for e in self.pvm.assets + self.pvm.shots
+                                if e.id == current), None)
+            if self.entity is None:          # gone from disk meanwhile
+                self.nav, self.sel = {}, None
+        self.render()
+        self.toast("Refreshed")
 
     def select_entity(self, vm) -> None:
         log.debug("entity -> %s", vm.full_name if vm else None)
@@ -532,18 +552,16 @@ class MainWindow(QMainWindow):
         dept, task = self._ctx()
         latest = versioning.get_latest_version(vm.entity, dept, task)
         nxt = {b: versioning.get_next_version(vm.entity, dept, task, b)
-               for b in ("patch", "minor", "major")}
+               for b in ("minor", "major")}
         dlg = SimplePrompt(self, "Save version",
                            f"{vm.full_name} · {dept}/{task}"
                            + (f" · latest {vstr(latest)}" if latest else ""),
                            "What changed in this version?", "Save next version",
-                           options=["patch", "minor", "major"], options_label="Step",
-                           option_text={"patch": "Iteration", "minor": "Minor",
-                                        "major": "Major"},
+                           options=["minor", "major"], options_label="Step",
+                           option_text={"minor": "Minor", "major": "Major"},
                            option_hints={
                                b: f"{vstr(v)}  ·  " + {
-                                   "patch": "everyday save",
-                                   "minor": "a step the next department should know about",
+                                   "minor": "everyday save",
                                    "major": "a new take"}[b]
                                for b, v in nxt.items()})
         if not dlg.exec() or dlg.result_data is None:
@@ -553,7 +571,7 @@ class MainWindow(QMainWindow):
                 vm.entity, dept, task, ".hip",
                 comment=dlg.result_data["comment"],
                 user=self.user_settings.get("login", ""),
-                bump=dlg.result_data["value"] or "patch")
+                bump=dlg.result_data["value"] or "minor")
         except EscaleError as exc:
             log.warning("save version failed: %s", exc)
             QMessageBox.warning(self, "Save version", str(exc))

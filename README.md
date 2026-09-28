@@ -50,8 +50,8 @@ Houdini 21 / Maya 2026 (both ship PySide6) when the DCC plugins land.
 - **Left tree** — assets grouped by category, shots grouped by sequence.
 - **Center grid** — entity cards with thumbnails (from each entity's `Playblasts/`).
 - **Right panel** — pick a department + task, see version history, and:
-  - **Save Version** — reserves the next `vMAJOR.MINOR.PATCH` scene file
-    (`v2.0.1`; you pick patch / minor / major, ESCALE picks the number).
+  - **Save Version** — reserves the next `vMAJOR.MINOR` scene file
+    (`v01.001`; you pick minor / major, ESCALE picks the number).
   - **Open / Open Folder** — open a version or the entity folder in your OS.
   - **Publish…** — copy files into `Export/<product>/v####` using the product
     types from the spec (`usdModeling`, `abcLayout`, …).

@@ -313,7 +313,7 @@ class SettingsPage(QWidget):
 
     def _sync_pad_hints(self) -> None:
         g = self._general
-        self._vpad_hint.setText(f"v{12:0{g['vpad']}d} · publishes & old files (work files are v2.0.1)")
+        self._vpad_hint.setText(f"v{12:0{g['vpad']}d} · publishes & old files (work files are v01.001)")
         self._fpad_hint.setText(f"frame.{1:0{g['fpad']}d}.exr")
 
     def _wrap(self, lay) -> QWidget:

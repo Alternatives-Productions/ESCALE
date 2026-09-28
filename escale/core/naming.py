@@ -223,28 +223,33 @@ def validate_shot_name(name: str) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
-# Scene filenames  entityName_department_task_v####.ext
+# Scene filenames  entityName_department_task_v01.001.ext
 # ---------------------------------------------------------------------------
 
+# Zero-padding of the two numbers in a version: ``v01.001``.
+MAJOR_PAD = 2
+MINOR_PAD = 3
+
+
 class Version(tuple):
-    """A scene-file version ``major.minor.patch`` — written ``v2.0.1``.
+    """A scene-file version ``major.minor`` — written ``v01.001``.
 
     - **major** — a new take of the work (a restart, a different approach);
-    - **minor** — a step forward that the next department should know about;
-    - **patch** — the everyday save.
+    - **minor** — the everyday save.
 
-    Older files named ``v0003`` read as ``3.0.0``. Sorts and compares as a
-    tuple; also equal to a bare int when minor and patch are zero, so old
-    code that says ``version == 3`` keeps working.
+    Older files named ``v0003`` read as ``3.0`` (``v03.000``) and the early
+    three-number names (``v2.0.1``) as ``2.0`` — the third number is dropped.
+    Sorts and compares as a tuple; also equal to a bare int when minor is
+    zero, so old code that says ``version == 3`` keeps working.
     """
 
     __slots__ = ()
-    PARTS = ("major", "minor", "patch")
+    PARTS = ("major", "minor")
 
-    def __new__(cls, major=1, minor=0, patch=0):
+    def __new__(cls, major=1, minor=0):
         if isinstance(major, (tuple, list)) and not isinstance(major, Version):
-            major, minor, patch = (list(major) + [0, 0, 0])[:3]
-        return super().__new__(cls, (int(major), int(minor), int(patch)))
+            major, minor = (list(major) + [0, 0])[:2]
+        return super().__new__(cls, (int(major), int(minor)))
 
     @property
     def major(self) -> int:
@@ -255,23 +260,19 @@ class Version(tuple):
         return self[1]
 
     @property
-    def patch(self) -> int:
-        return self[2]
-
-    @property
     def text(self) -> str:
-        """``v2.0.1``"""
-        return f"v{self[0]}.{self[1]}.{self[2]}"
+        """``v01.001`` — the one spelling, in filenames and on screen."""
+        return f"v{self[0]:0{MAJOR_PAD}d}.{self[1]:0{MINOR_PAD}d}"
 
     def __str__(self) -> str:
         return self.text
 
     def __repr__(self) -> str:
-        return f"Version({self[0]}, {self[1]}, {self[2]})"
+        return f"Version({self[0]}, {self[1]})"
 
     def __eq__(self, other) -> bool:
         if isinstance(other, int) and not isinstance(other, bool):
-            return tuple(self) == (other, 0, 0)
+            return tuple(self) == (other, 0)
         return tuple(self) == tuple(other) if isinstance(other, tuple) else NotImplemented
 
     def __ne__(self, other) -> bool:
@@ -281,20 +282,19 @@ class Version(tuple):
     def __hash__(self) -> int:
         return hash(tuple(self))
 
-    def bump(self, part: str = "patch") -> "Version":
-        """The next version: ``major`` -> x+1.0.0, ``minor`` -> x.y+1.0,
-        ``patch`` -> x.y.z+1."""
+    def bump(self, part: str = "minor") -> "Version":
+        """The next version: ``minor`` -> x.y+1, ``major`` -> x+1.001 (a new
+        take starts at its first save)."""
         if part == "major":
-            return Version(self[0] + 1, 0, 0)
+            return Version(self[0] + 1, 1)
         if part == "minor":
-            return Version(self[0], self[1] + 1, 0)
-        if part == "patch":
-            return Version(self[0], self[1], self[2] + 1)
-        raise NamingError(f"Unknown version part '{part}', expected major/minor/patch")
+            return Version(self[0], self[1] + 1)
+        raise NamingError(f"Unknown version part '{part}', expected major/minor")
 
     @classmethod
     def parse(cls, text) -> "Version":
-        """``"v2.0.1"``, ``"2.0.1"``, ``"v0003"``, ``3`` -> Version."""
+        """``"v01.001"``, ``"1.1"``, ``"v0003"``, ``3`` -> Version. An early
+        three-number ``"v2.0.1"`` reads as ``2.0``."""
         if isinstance(text, Version):
             return text
         if isinstance(text, int):
@@ -302,14 +302,14 @@ class Version(tuple):
         raw = str(text).strip().lstrip("vV")
         parts = raw.split(".")
         if not parts or not all(p.isdigit() for p in parts) or len(parts) > 3:
-            raise NamingError(f"Cannot read version '{text}': expected v2.0.1 or v0002")
-        return cls(*[int(p) for p in parts])
+            raise NamingError(f"Cannot read version '{text}': expected v01.001 or v0002")
+        return cls(*[int(p) for p in parts[:2]])
 
 
-FIRST_VERSION = Version(1, 0, 0)
+FIRST_VERSION = Version(1, 1)
 
-# ``_v2.0.1.ext`` (or the older ``_v0002.ext``); the extension may be
-# compound (``.bgeo.sc``).
+# ``_v01.001.ext`` (the older ``_v0002.ext`` and the early ``_v2.0.1.ext``
+# too); the extension may be compound (``.bgeo.sc``).
 _SCENE_VERSION_RE = re.compile(r"_v(\d+(?:\.\d+){0,2})((?:\.\w+)+)$")
 _LOOSE_VERSION_RE = re.compile(
     r"(?:^|[_.\-\s])v(\d+(?:\.\d+){0,2})(?=[_.\-\s]|$)", re.IGNORECASE)
@@ -317,7 +317,7 @@ _LOOSE_VERSION_RE = re.compile(
 
 def guess_version(filename: str) -> Version | None:
     """Best-effort version from any filename (``foo_v003.blend``,
-    ``shot-V12.ma``, ``x_v2.1.0.hip``): the last ``v…`` token, or ``None``."""
+    ``shot-V12.ma``, ``x_v02.001.hip``): the last ``v…`` token, or ``None``."""
     found = _LOOSE_VERSION_RE.findall(filename)
     return Version.parse(found[-1]) if found else None
 
@@ -329,15 +329,15 @@ def build_scene_filename(
     version,
     extension: str,
 ) -> str:
-    """Build a scene filename: ``entityName_department_task_vM.m.p.ext``.
+    """Build a scene filename: ``entityName_department_task_vMM.mmm.ext``.
 
-    >>> build_scene_filename("ADP_char_spaceMarine", "modeling", "main", Version(2, 0, 1), ".hip")
-    'ADP_char_spaceMarine_modeling_main_v2.0.1.hip'
+    >>> build_scene_filename("ADP_char_spaceMarine", "modeling", "main", Version(2, 1), ".hip")
+    'ADP_char_spaceMarine_modeling_main_v02.001.hip'
     >>> build_scene_filename("ADP_char_spaceMarine", "modeling", "main", 3, ".hip")
-    'ADP_char_spaceMarine_modeling_main_v3.0.0.hip'
+    'ADP_char_spaceMarine_modeling_main_v03.000.hip'
     """
     version = Version.parse(version)
-    if version.major <= 0 and version.minor <= 0 and version.patch <= 0:
+    if version.major <= 0 and version.minor <= 0:
         raise NamingError("Version must be positive")
     dept = department.lower()
     tsk = task.lower()
@@ -351,14 +351,16 @@ def parse_scene_filename(filename: str) -> dict:
     """Parse a scene filename into its components.
 
     Returns dict with keys: entity_name, department, task, version
-    (a :class:`Version`), extension. ``v0003`` reads as ``3.0.0``.
+    (a :class:`Version`), extension. ``v01.001``, the old padded ``v0003``
+    (read as ``3.0``) and the early three-number ``v2.0.1`` (``2.0``) are all
+    accepted.
 
-    >>> parse_scene_filename("ADP_char_spaceMarine_modeling_main_v2.0.1.hip")["version"]
-    Version(2, 0, 1)
+    >>> parse_scene_filename("ADP_char_spaceMarine_modeling_main_v02.001.hip")["version"]
+    Version(2, 1)
     """
     m = _SCENE_VERSION_RE.search(filename)
     if not m:
-        raise NamingError(f"Cannot parse scene filename '{filename}': expected ..._v2.0.1.ext")
+        raise NamingError(f"Cannot parse scene filename '{filename}': expected ..._v01.001.ext")
     if len(m.group(2)) > 12:   # "_v1.this.is.not.an.extension"
         raise NamingError(f"Cannot parse scene filename '{filename}': odd extension")
     version = Version.parse(m.group(1))

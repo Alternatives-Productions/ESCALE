@@ -40,7 +40,7 @@ def test_examples_resolve_fully(project):
 
 def test_example_scene(project):
     assert templates.example_for(project, "scene") == \
-        "ADP_char_battleTank_modeling_main_v2.0.1.hip"
+        "ADP_char_battleTank_modeling_main_v02.001.hip"
 
 
 def test_example_asset_name_with_variant(project):
