@@ -150,7 +150,7 @@ QWidget {{
     color: {INK};
     font-family: "{SANS}";
     font-size: {fs}px;
-    font-weight: 500;
+    font-weight: 400;
 }}
 QMainWindow, QDialog {{ background: {BG}; }}
 
