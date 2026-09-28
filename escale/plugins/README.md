@@ -98,7 +98,13 @@ The optional extras:
     Production): `window.register_file_action("Create empty scene…",
     handler, group="Houdini")` — `handler(dept, task)` is called with the
     folder the user right-clicked in; entries sharing a `group` sit in a
-    submenu named after it.
+    submenu named after it;
+  - **add a submenu computed when the menu opens**:
+    `window.register_file_menu("Preset scenes", provider, group="Houdini")`
+    — `provider(dept, task)` returns the entries: `(label, handler)` with
+    `handler(dept, task)` (or `None` for a greyed-out line),
+    `(label, [entries])` for a nested submenu, `None` for a separator.
+    Houdini lists `00_pipeline/presetScenes/<category>/*.hip` this way.
 - **`status(window) -> str`** — one line shown under the plugin's name in
   the plug button's popover (Houdini shows which install is in use).
 - **Sibling modules** — a plugin folder is loaded as a package, so

@@ -6,8 +6,9 @@ into the shell:
 - an *opener* for ``.hip / .hipnc / .hiplc``, so double-clicking one
   anywhere in ESCALE launches Houdini instead of the system's program;
 - a **Houdini** submenu in the right-click menu of the files level
-  (Production → department → task): *Create empty scene…* and *Create empty
-  scene & open…*.
+  (Production → department → task): *Create empty scene…*, *Create empty
+  scene & open…*, and *Preset scenes ▸ <category> ▸ <scene>…* (+ the
+  *& open* twin) listing the project's ``00_pipeline/presetScenes/``.
 
 ``status(window)`` tells the plugin popover which Houdini is in use. All
 Houdini logic is in ``houdini_app.py`` (no Qt); scenes are made by the
@@ -20,8 +21,10 @@ from __future__ import annotations
 
 import logging
 import shutil
+from pathlib import Path
 
 from escale.core import versioning
+from escale.core.config import PRESET_SCENES_DIR
 from escale.core.exceptions import EscaleError
 from escale.gui.dialogs import SimplePrompt
 from escale.gui.widgets import vstr
@@ -43,47 +46,97 @@ def _current(window):
     return houdini_app.pick(_installs(window))
 
 
-def create_scene(window, dept: str, task: str, open_after: bool = False) -> None:
-    """Write an empty scene with hython and save it as the next version of
-    ``dept/task`` of the selected asset or shot."""
+def create_scene(window, dept: str, task: str, open_after: bool = False,
+                 preset: Path | None = None) -> None:
+    """Save a new scene as the next version of ``dept/task`` of the selected
+    asset or shot: an empty one written by hython, or a copy of *preset*
+    (a file from the project's ``presetScenes`` folder — no Houdini needed
+    to copy it, only to open it)."""
     vm = window.entity
     inst = _current(window)
     if vm is None:
         window.toast("Pick an asset or shot first")
         return
-    if inst is None or not inst.ok or not inst.hython:
+    if preset is None and (inst is None or not inst.ok or not inst.hython):
         window.toast(_NO_HOUDINI)
+        return
+    if preset is not None and not preset.is_file():
+        window.toast(f"Preset scene not found: {preset.name}")
         return
     nxt = {b: versioning.get_next_version(vm.entity, dept, task, b)
            for b in ("patch", "minor", "major")}
-    dlg = SimplePrompt(window, "New Houdini scene",
-                       f"{vm.full_name} · {dept}/{task} · {inst.label}",
+    where = inst.label if inst is not None else "Houdini"
+    title = f"New scene from {preset.stem}" if preset is not None else "New Houdini scene"
+    dlg = SimplePrompt(window, title,
+                       f"{vm.full_name} · {dept}/{task} · {where}",
                        "What is this scene for?",
                        "Create & open" if open_after else "Create scene",
                        options=["patch", "minor", "major"], options_label="Step",
                        option_text={"patch": "Iteration", "minor": "Minor",
                                     "major": "Major"},
                        option_hints={b: vstr(v) for b, v in nxt.items()})
+    if preset is not None:
+        dlg.comment.setText(f"from preset {preset.stem}")
     if not dlg.exec() or dlg.result_data is None:
         log.debug("new houdini scene cancelled")
         return
+    tmp = None
     try:
-        tmp = houdini_app.new_scene_in_temp(inst)
+        if preset is None:
+            tmp = houdini_app.new_scene_in_temp(inst)
+        source = preset if preset is not None else tmp
         path = versioning.save_version(
-            vm.entity, dept, task, tmp.suffix, source_path=tmp,
+            vm.entity, dept, task, source.suffix, source_path=source,
             comment=dlg.result_data["comment"],
             user=window.user_settings.get("login", ""),
             bump=dlg.result_data["value"] or "patch")
-        shutil.rmtree(tmp.parent, ignore_errors=True)
     except (RuntimeError, EscaleError, OSError) as exc:
         log.warning("houdini scene not created: %s", exc)
         window.toast(f"Houdini: {exc}")
         return
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp.parent, ignore_errors=True)
     vm.invalidate()
     window.toast(f"Created {path.name}")
     if open_after:
         open_in_houdini(window, path)
     window.render()
+
+
+def presets_root(window) -> Path:
+    """``<project>/<pipeline folder>/presetScenes`` — the folder the
+    right-click submenu lists (see ``houdini_app.list_presets``)."""
+    return window.pvm.project.pipeline_dir / PRESET_SCENES_DIR
+
+
+def preset_items(window, dept: str, task: str, open_after: bool = False) -> list:
+    """The entries of the *Preset scenes* submenu (``register_file_menu``):
+    one submenu per category folder, one entry per scene at its root;
+    scenes sitting directly in ``presetScenes/`` come first. Empty → one
+    greyed-out line saying where to put presets."""
+    root = presets_root(window)
+    found = houdini_app.list_presets(root)
+    if not found:
+        rel = root.relative_to(window.pvm.project.root)
+        return [(f"No preset scene in {rel}", None)]
+
+    def entry(scene: Path):
+        return (f"{scene.stem}…",
+                lambda d, t, s=scene: create_scene(window, d, t, open_after=open_after,
+                                                  preset=s))
+
+    items: list = []
+    for category, scenes in found:
+        entries = [entry(s) for s in scenes]
+        if category:
+            items.append((category, entries))
+        else:
+            items.extend(entries)
+            items.append(None)
+    if items and items[-1] is None:
+        items.pop()
+    return items
 
 
 def open_in_houdini(window, path) -> bool:
@@ -125,4 +178,12 @@ def activate(window) -> None:
     window.register_file_action(
         "Create empty scene & open…",
         lambda dept, task: create_scene(window, dept, task, open_after=True),
+        group="Houdini")
+    window.register_file_menu(
+        "Preset scenes",
+        lambda dept, task: preset_items(window, dept, task, open_after=False),
+        group="Houdini")
+    window.register_file_menu(
+        "Preset scenes & open",
+        lambda dept, task: preset_items(window, dept, task, open_after=True),
         group="Houdini")
