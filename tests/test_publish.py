@@ -9,7 +9,11 @@ from escale.core.publish import (
     ASSET_PRODUCTS,
     SHOT_PRODUCTS,
     PublishInfo,
+    add_product_type,
+    create_product,
+    list_products,
     list_publishes,
+    product_names,
     products_for,
     publish,
 )
@@ -54,15 +58,68 @@ def test_shot_products_contents():
         "suffix": "{charaName}",
     }
     assert SHOT_PRODUCTS["bgeoFX"]["ext"] == ".bgeo.sc"
-    assert len(SHOT_PRODUCTS) == 15
+    assert SHOT_PRODUCTS["usdCamera"] == {"ext": ".usd", "dept": "layout"}
+    assert len(SHOT_PRODUCTS) == 16
 
 
 def test_products_for_asset(asset):
-    assert products_for(asset) is ASSET_PRODUCTS
+    assert products_for(asset) == ASSET_PRODUCTS      # no custom type: the table as is
 
 
 def test_products_for_shot(shot):
-    assert products_for(shot) is SHOT_PRODUCTS
+    assert products_for(shot) == SHOT_PRODUCTS
+
+
+# --- custom product types + product folders ---
+
+def test_add_product_type_is_saved_and_merged(project, asset, shot):
+    spec = add_product_type(project, "asset", "usdGroom", "usd", "Fur")
+    assert spec == {"ext": ".usd", "dept": "fur"}          # dot added, dept lowercased
+    assert products_for(asset)["usdGroom"] == spec
+    assert "usdGroom" not in products_for(shot)             # per kind
+    assert "usdGroom" not in ASSET_PRODUCTS                 # the built-in table is untouched
+    reloaded = Project.load(project.root)
+    assert reloaded.config["product_types"]["asset"]["usdGroom"] == spec
+
+
+def test_add_product_type_refuses_bad_or_known_names(project):
+    for bad in ("Usd Groom", "3d", "", "usd_groom"):
+        with pytest.raises(PublishError, match="camelCase"):
+            add_product_type(project, "asset", bad, ".usd", "fur")
+    with pytest.raises(PublishError, match="already exists"):
+        add_product_type(project, "asset", "usdModeling", ".usd", "modeling")
+    add_product_type(project, "shot", "usdCrowd", ".usd", "animation")
+    with pytest.raises(PublishError, match="already exists"):
+        add_product_type(project, "shot", "usdCrowd", ".usd", "animation")
+    with pytest.raises(PublishError, match="kind"):
+        add_product_type(project, "sequence", "usdCrowd", ".usd", "animation")
+
+
+def test_create_product_makes_the_empty_folder(asset):
+    folder = create_product(asset, "usdLookdev")
+    assert folder == asset.export_path() / "usdLookdev" and folder.is_dir()
+    assert list_products(asset) == ["usdLookdev"]
+    assert list_publishes(asset) == []                      # empty: no version yet
+    with pytest.raises(PublishError, match="already exists"):
+        create_product(asset, "usdLookdev")
+    with pytest.raises(PublishError, match="camelCase"):
+        create_product(asset, "Usd Lookdev")
+
+
+def test_publish_accepts_a_product_folder_on_disk(asset, source_file):
+    create_product(asset, "usdWhatever")                    # custom, not in any table
+    info = publish(asset, "usdWhatever", [source_file])
+    assert info.path == asset.export_path() / "usdWhatever" / "v0001"
+    assert [p.product_type for p in list_publishes(asset)] == ["usdWhatever"]
+
+
+def test_product_names_merges_catalog_and_disk(asset, project):
+    create_product(asset, "usdHandMade")
+    add_product_type(project, "asset", "usdGroom", ".usd", "fur")
+    names = product_names(asset)
+    assert set(ASSET_PRODUCTS) <= set(names)
+    assert "usdHandMade" in names and "usdGroom" in names
+    assert names == sorted(names)
 
 
 # --- publish ---

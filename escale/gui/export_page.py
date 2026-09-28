@@ -1,4 +1,7 @@
-"""Export page — published products grouped per format, with a versions inspector."""
+"""Export page — one collapsible group per PRODUCT (the folders of the
+entity's export folder: ``usdModeling``, ``abcAnimation``…), its publishes
+as rows, and a versions inspector. Right-click adds a product from THE
+PROTOCOL's catalog or a custom one (see core/publish.py)."""
 
 from __future__ import annotations
 
@@ -7,13 +10,15 @@ from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from escale.gui import icons, theme
-from escale.gui.browser import cap
+from escale.core.publish import products_for
+from escale.gui.browser import DATE_FMT, _global_pos, cap
 from escale.gui.widgets import (
     Avatar,
     btn,
@@ -37,52 +42,62 @@ _FMT_NAMES = {"usd": "USD", "abc": "ABC", "exr": "EXR", "tex": "TEX",
               "mov": "MOV", "ma": "MA", "fbx": "FBX", "bgeo": "BGEO"}
 
 
-class ProductRow(QFrame):
+class VersionRow(QFrame):
+    """One publish of a product: version, LATEST tag, files, who, when, size."""
+
     clicked = Signal()
     opened = Signal()
+    menu_requested = Signal(object)   # global QPoint
 
-    def __init__(self, product, hue: str, selected: bool, parent=None):
+    def __init__(self, info, fmt: str, latest: bool, selected: bool, parent=None):
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(48)
         self.setStyleSheet(
-            f"ProductRow {{ background: {theme.RED_SOFT if selected else 'transparent'};"
+            f"VersionRow {{ background: {theme.RED_SOFT if selected else 'transparent'};"
             f"border-bottom: 1px solid {theme.LINE}; }}"
             + ("" if selected else
-               f"ProductRow:hover {{ background: {theme.HOVER}; }}"))
+               f"VersionRow:hover {{ background: {theme.HOVER}; }}"))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(38, 0, 16, 0)
         lay.setSpacing(12)
         ico = QLabel()
         ico.setPixmap(icons.icon_pixmap(
-            "box", theme.FMT_COLORS.get(product.fmt, theme.FAINT), 16))
+            "box", theme.RED if selected else theme.FMT_COLORS.get(fmt, theme.FAINT), 16))
         lay.addWidget(ico)
-        name = ElidedLabel(product.name)
+        name_wrap = QHBoxLayout()
+        name_wrap.setSpacing(8)
+        name = ElidedLabel(vstr(info.version))
         name.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
-        lay.addWidget(name, 20)
+        name_wrap.addWidget(name)
+        if latest:
+            name_wrap.addWidget(LatestTag())
+        name_wrap.addStretch(1)
+        name_host = QWidget()
+        name_host.setLayout(name_wrap)
+        lay.addWidget(name_host, 20)
         fmt_host = QWidget()
         fl = QHBoxLayout(fmt_host)
         fl.setContentsMargins(0, 0, 0, 0)
-        fl.addWidget(FmtTag(product.fmt), 0, Qt.AlignmentFlag.AlignVCenter)
+        fl.addWidget(FmtTag(fmt), 0, Qt.AlignmentFlag.AlignVCenter)
         fl.addStretch(1)
         fmt_host.setFixedWidth(64)
         lay.addWidget(fmt_host)
-        dept = label(cap(product.dept), "dim")
-        dept.setFixedWidth(92)
-        lay.addWidget(dept)
-        latest = label(
-            f"{vstr(product.latest.version)}  of {len(product.versions)}", "mono")
-        latest.setFixedWidth(124)
-        lay.addWidget(latest)
+        files = label(f"{len(info.files)} file{'s' if len(info.files) != 1 else ''}", "dim")
+        files.setFixedWidth(92)
+        lay.addWidget(files)
+        note = ElidedLabel(info.comment or "—", "dim")
+        note.setFixedWidth(124)
+        lay.addWidget(note)
         userw = QWidget()
         ul = QHBoxLayout(userw)
         ul.setContentsMargins(0, 0, 0, 0)
         ul.setSpacing(8)
-        ul.addWidget(Avatar(product.latest.user or "?", 18))
-        ul.addWidget(ElidedLabel(rel_time(product.latest.date), "dim"), 1)
+        ul.addWidget(Avatar(info.user or "?", 18))
+        ul.addWidget(ElidedLabel(info.date.strftime(DATE_FMT), "dim"), 1)
         lay.addWidget(userw, 10)
-        total = label(fmt_bytes(sum(f.stat().st_size for f in product.latest.files
+        total = label(fmt_bytes(sum(f.stat().st_size for f in info.files
                                     if f.exists())), "dim")
         total.setFixedWidth(70)
         total.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -91,7 +106,10 @@ class ProductRow(QFrame):
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
         # emit last: the handler may rebuild the view and delete us
-        self.clicked.emit()
+        if event.button() == Qt.MouseButton.RightButton:
+            self.menu_requested.emit(_global_pos(event))
+        else:
+            self.clicked.emit()
 
     def mouseDoubleClickEvent(self, event) -> None:
         # no super(): QWidget's default re-sends the event as a press, which
@@ -104,13 +122,17 @@ class ProductRow(QFrame):
 class ExportPage(QWidget):
     open_requested = Signal(str)
     import_requested = Signal(object, object)   # product, publish info
+    product_create_requested = Signal(str)      # a catalog product type -> its folder
+    product_custom_requested = Signal()         # the New product type dialog
+    publish_requested = Signal(str)             # Publish… preset to this product
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
         self.win = window
         self.filter = "all"
         self.query = ""
-        self.sel_name = None
+        self.sel_name = None                 # selected product
+        self.sel_version = None              # selected publish version (int) or None
         self._open_groups: dict[str, bool] = {}
 
         lay = QHBoxLayout(self)
@@ -156,6 +178,7 @@ class ExportPage(QWidget):
         self.filter = "all"
         self.query = ""
         self.sel_name = None
+        self.sel_version = None
         self._open_groups = {}
 
     def _search(self, text: str) -> None:
@@ -199,15 +222,19 @@ class ExportPage(QWidget):
         cur = next((p for p in shown if p.name == self.sel_name), None)
         if cur is None and shown:
             cur = shown[0]
+            self.sel_version = None
 
         if not shown:
-            swap_widget(self.scroll, EmptyState(
-                "box", f"Nothing published for this {vm.kind} yet. Use Publish "
-                       f"to export USD / ABC / EXR products."))
+            empty = EmptyState(
+                "box", f"Nothing published for this {vm.kind} yet. Right-click to "
+                       f"create a product, then Publish into it.")
+            self._background_menu(empty, vm)
+            swap_widget(self.scroll, empty)
             self._render_insp(vm, None)
             return
 
         host = QWidget()
+        self._background_menu(host, vm)
         lay = QVBoxLayout(host)
         lay.setContentsMargins(20, 20, 20, 20)
         table = QFrame()
@@ -228,8 +255,8 @@ class ExportPage(QWidget):
         hl = QHBoxLayout(head)
         hl.setContentsMargins(16, 0, 16, 0)
         hl.setSpacing(12)
-        hl.addWidget(label("PRODUCT", "sec-title"), 20)
-        for text, width in (("FORMAT", 64), ("FROM", 92), ("LATEST", 124)):
+        hl.addWidget(label("VERSION", "sec-title"), 20)
+        for text, width in (("FORMAT", 64), ("FILES", 92), ("NOTE", 124)):
             col = label(text, "sec-title")
             col.setFixedWidth(width)
             hl.addWidget(col)
@@ -240,39 +267,104 @@ class ExportPage(QWidget):
         hl.addWidget(size_h)
         tl.addWidget(head)
 
-        for fmt in fmts:
-            group = [p for p in shown if p.fmt == fmt]
-            if not group:
-                continue
-            open_ = self._open_groups.get(fmt, True)
-            gh = GroupHeader(_FMT_NAMES.get(fmt, fmt.upper()),
-                             f"{len(group)} product{'s' if len(group) > 1 else ''}",
-                             theme.FMT_COLORS.get(fmt, theme.FAINT), open_)
-            gh.toggled.connect(lambda o, f=fmt: self._toggle(f, o))
+        # one group per product folder — the export/<product>/ on disk
+        for p in shown:
+            open_ = self._open_groups.get(p.name, True)
+            n = len(p.versions)
+            count = (f"{n} version{'s' if n != 1 else ''}" if n else "empty") + (
+                f" · {cap(p.dept)}" if p.dept else "") + ("" if p.known else " · custom")
+            gh = GroupHeader(p.name, count, theme.FMT_COLORS.get(p.fmt, theme.FAINT), open_)
+            gh.toggled.connect(lambda o, name=p.name: self._toggle(name, o))
+            gh.menu_requested.connect(lambda pos, pr=p: self._product_menu(pos, vm, pr))
             tl.addWidget(gh)
-            if open_:
-                for p in group:
-                    row = ProductRow(p, vm.hue, selected=cur is p)
-                    row.clicked.connect(lambda pr=p: self._select(pr))
-                    row.opened.connect(
-                        lambda pr=p: self.open_requested.emit(str(pr.latest.path)))
-                    tl.addWidget(row)
+            if not open_:
+                continue
+            for info in reversed(p.versions):          # newest first
+                selected = (cur is p and (self.sel_version == info.version or
+                                          (self.sel_version is None and info is p.latest)))
+                row = VersionRow(info, p.fmt, latest=info is p.latest, selected=selected)
+                row.clicked.connect(lambda pr=p, inf=info: self._select(pr, inf))
+                row.opened.connect(
+                    lambda inf=info: self.open_requested.emit(str(inf.path)))
+                row.menu_requested.connect(
+                    lambda pos, pr=p, inf=info: self._version_menu(pos, vm, pr, inf))
+                tl.addWidget(row)
         lay.addWidget(table)
         lay.addStretch(1)
         swap_widget(self.scroll, host)
         self._render_insp(vm, cur)
 
-    def _toggle(self, fmt: str, open_: bool) -> None:
-        self._open_groups[fmt] = open_
+    def _toggle(self, name: str, open_: bool) -> None:
+        self._open_groups[name] = open_
         self.render_content()
 
     def _filter(self, value: str) -> None:
         self.filter = value
         self.render_content()
 
-    def _select(self, product) -> None:
+    def _select(self, product, info=None) -> None:
         self.sel_name = product.name
+        self.sel_version = info.version if info is not None else None
         self.render_content()
+
+    # -- menus ------------------------------------------------------------
+
+    def _menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        return menu
+
+    def _new_product_menu(self, menu: QMenu, vm) -> None:
+        """*New product ▸* the catalog types this entity does not have yet,
+        then *Custom…*."""
+        have = {p.name for p in vm.products}
+        sub = menu.addMenu("New product")
+        sub.setCursor(Qt.CursorShape.PointingHandCursor)
+        missing = [t for t in products_for(vm.entity) if t not in have]
+        for ptype in missing:
+            sub.addAction(ptype).triggered.connect(
+                lambda *_, t=ptype: self.product_create_requested.emit(t))
+        if missing:
+            sub.addSeparator()
+        sub.addAction("Custom…").triggered.connect(
+            lambda *_: self.product_custom_requested.emit())
+
+    def _background_menu(self, host: QWidget, vm) -> None:
+        host.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+        def show(local):
+            menu = self._menu()
+            self._new_product_menu(menu, vm)
+            menu.addSeparator()
+            folder = vm.entity.export_path()
+            act = menu.addAction("Open export folder")
+            act.setEnabled(folder.exists())
+            act.triggered.connect(lambda *_: self.open_requested.emit(str(folder)))
+            menu.exec(host.mapToGlobal(local))
+
+        host.customContextMenuRequested.connect(show)
+
+    def _product_menu(self, pos, vm, product) -> None:
+        menu = self._menu()
+        menu.addAction(f"Publish to {product.name}…").triggered.connect(
+            lambda *_: self.publish_requested.emit(product.name))
+        folder = vm.entity.export_path() / product.name
+        menu.addAction("Open folder").triggered.connect(
+            lambda *_: self.open_requested.emit(str(folder)))
+        menu.addSeparator()
+        self._new_product_menu(menu, vm)
+        menu.exec(pos)
+
+    def _version_menu(self, pos, vm, product, info) -> None:
+        menu = self._menu()
+        menu.addAction("Open folder").triggered.connect(
+            lambda *_: self.open_requested.emit(str(info.path)))
+        menu.addAction("Import").triggered.connect(
+            lambda *_: self.import_requested.emit(product, info))
+        menu.addSeparator()
+        menu.addAction(f"Publish to {product.name}…").triggered.connect(
+            lambda *_: self.publish_requested.emit(product.name))
+        menu.exec(pos)
 
     # ------------------------------------------------------------------
 
@@ -302,10 +394,25 @@ class ExportPage(QWidget):
         tags = QHBoxLayout()
         tags.setSpacing(8)
         tags.addWidget(FmtTag(product.fmt, lg=True))
-        tags.addWidget(Tag(product.dept, vm.hue))
+        if product.dept:
+            tags.addWidget(Tag(product.dept, vm.hue))
+        if not product.known:
+            tags.addWidget(Tag("custom", theme.FAINT))
         tags.addStretch(1)
         head.addLayout(tags)
         lay.addLayout(head)
+        if not product.versions:
+            sec = QVBoxLayout()
+            sec.setContentsMargins(18, 14, 18, 20)
+            note = label(f"No publish yet. Right-click the {product.name} line and "
+                         f"choose Publish to {product.name}…", "dim small")
+            note.setWordWrap(True)
+            sec.addWidget(note)
+            lay.addLayout(sec)
+            lay.addStretch(1)
+            scroll.setWidget(host)
+            self._insp_lay.addWidget(scroll, 1)
+            return
 
         sec = QVBoxLayout()
         sec.setContentsMargins(18, 14, 18, 20)
@@ -316,13 +423,14 @@ class ExportPage(QWidget):
         count_head.addStretch(1)
         sec.addLayout(count_head)
 
+        picked = self.sel_version if self.sel_version is not None else product.latest.version
         for i, info in enumerate(reversed(product.versions)):
             card = QFrame()
             latest = i == 0
             card.setObjectName("pv2")
             card.setStyleSheet(
                 f"#pv2 {{ background: {theme.PANEL2};"
-                f"border: 1px solid "
+                f"border: {2 if info.version == picked else 1}px solid "
                 f"{'rgba(224,37,44,0.4)' if latest else theme.LINE};"
                 f"border-radius: 10px; }}")
             cl = QVBoxLayout(card)
@@ -353,7 +461,7 @@ class ExportPage(QWidget):
             foot.addWidget(Avatar(info.user or "?", 18))
             foot.addWidget(label(info.user or "—", "small"))
             foot.addStretch(1)
-            foot.addWidget(label(info.date.strftime("%Y-%m-%d"), "dim small"))
+            foot.addWidget(label(info.date.strftime(DATE_FMT), "dim small"))
             cl.addLayout(foot)
             act = QHBoxLayout()
             act.setSpacing(6)

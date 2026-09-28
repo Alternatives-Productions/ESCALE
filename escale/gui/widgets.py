@@ -801,7 +801,12 @@ class PathBar(QWidget):
 # ---------------------------------------------------------------------------
 
 class GroupHeader(QWidget):
+    """A collapsible group line (chevron, folder icon, title, count). Left
+    click toggles, right click asks the page for a menu (``menu_requested``
+    with the global point)."""
+
     toggled = Signal(bool)
+    menu_requested = Signal(object)
 
     def __init__(self, title: str, count_text: str, hue: str,
                  open_: bool = True, flat: bool = False, parent=None):
@@ -841,6 +846,13 @@ class GroupHeader(QWidget):
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
         # emit last: the handler may rebuild the view and delete us
+        if event.button() == Qt.MouseButton.RightButton:
+            try:
+                pos = event.globalPosition().toPoint()
+            except AttributeError:  # pragma: no cover - Qt5 bindings
+                pos = event.globalPos()
+            self.menu_requested.emit(pos)
+            return
         self._open = not self._open
         self._sync()
         self.toggled.emit(self._open)

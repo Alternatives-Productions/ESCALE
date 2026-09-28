@@ -1,5 +1,5 @@
 """Modal dialogs — New Asset / New Shot / New Project / Save version /
-Publish / New variable. Modal over a dimmed scrim, live validation,
+Publish / New variable / New product type. Modal over a dimmed scrim, live validation,
 primary disabled until valid."""
 
 from __future__ import annotations
@@ -347,6 +347,59 @@ class NewTaskDialog(Modal):
 
     def _create(self) -> None:
         self.result_data = {"task": self.name.text().strip()}
+        self.accept()
+
+
+class NewProductDialog(Modal):
+    """A custom product type for the project (Export page → right-click →
+    New product → Custom…): camelCase name, file format, owning department.
+    Names already in the catalog or on disk are refused live."""
+
+    def __init__(self, parent, entity_name: str, kind: str, existing: list[str],
+                 departments: list[str]):
+        super().__init__(parent, "New product type", f"{entity_name} · {kind}")
+        self.result_data = None
+        self._existing = set(existing)
+        self.name = line_edit("usdModeling", mono=True)
+        self.name.textChanged.connect(lambda _: self._sync())
+        self.body.addWidget(field("Product", self.name,
+                                  "camelCase · format first, then what: usdGroom, abcCrowd"))
+        self.hint = label("", "faint small")
+        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.body.addWidget(self.hint)
+        self.ext = line_edit(".usd", mono=True)
+        self.body.addWidget(field("Format", self.ext, "file extension · .usd, .abc, .bgeo.sc"))
+        self.dept = None
+        if departments:
+            self.dept = PillRow([(dp, dp, None) for dp in departments], departments[0],
+                                mono=True)
+            self.body.addWidget(field("Department", self.dept,
+                                      "the one a publish turns Done"))
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create product", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.name.setFocus()
+        self._sync()
+
+    def _sync(self) -> None:
+        name = self.name.text().strip()
+        ok = bool(_CAMEL_RE.match(name))
+        exists = name in self._existing
+        mark_state(self.name, "" if name == "" else
+                   ("valid" if ok and not exists else "invalid"))
+        self.hint.setText("already exists" if exists else
+                          ("" if ok or name == "" else "camelCase: start lowercase, no spaces"))
+        self.create.setEnabled(ok and not exists)
+
+    def _create(self) -> None:
+        self.result_data = {
+            "name": self.name.text().strip(),
+            "ext": self.ext.text().strip(),
+            "dept": self.dept.value() if self.dept is not None else "",
+        }
         self.accept()
 
 

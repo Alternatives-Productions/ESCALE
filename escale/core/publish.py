@@ -1,4 +1,12 @@
-"""Export/publish — copy product files into versioned Export subfolders."""
+"""Export/publish — copy product files into versioned Export subfolders.
+
+A *product type* is a folder under the entity's export folder
+(``export/usdModeling/``); each publish is a ``v####`` folder inside it. The
+catalog is THE PROTOCOL's two tables below (vault note *Publishes*), extended
+per project by ``project_config.yaml`` → ``product_types`` (custom types
+Thomas adds from the Export page), and any folder already on disk counts too
+— the folders are the database.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +20,9 @@ from pathlib import Path
 from escale.core import entity as _entity
 from escale.core.config import Config
 from escale.core.exceptions import PublishError
+
+PRODUCT_TYPES_KEY = "product_types"      # project config: {"asset": {...}, "shot": {...}}
+_PRODUCT_RE = re.compile(r"^[a-z][a-zA-Z0-9]*$")   # camelCase, like usdModeling
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +50,7 @@ SHOT_PRODUCTS = {
     "usdLayerMasterLayout":      {"ext": ".usd",     "dept": "layout"},
     "fbxCamera":                 {"ext": ".fbx",     "dept": "layout"},
     "abcCamera":                 {"ext": ".abc",     "dept": "layout"},
+    "usdCamera":                 {"ext": ".usd",     "dept": "layout"},
     "abcAnimation":              {"ext": ".abc",     "dept": "animation",      "suffix": "{charaName}"},
     "usdAnimation":              {"ext": ".usd",     "dept": "animation",      "suffix": "{charaName}"},
     "abcMattePainting":          {"ext": ".abc",     "dept": "mattepainting"},
@@ -66,11 +78,88 @@ class PublishInfo:
     user: str = ""
 
 
+def _kind(entity) -> str:
+    return "asset" if _entity.is_asset(entity) else "shot"
+
+
+def custom_products(project, kind: str) -> dict:
+    """The project's own product types for *kind* (``asset`` / ``shot``),
+    from ``project_config.yaml`` → ``product_types``."""
+    table = (project.config.get(PRODUCT_TYPES_KEY) or {}).get(kind) or {}
+    return {str(k): dict(v) for k, v in table.items() if isinstance(v, dict)}
+
+
 def products_for(entity) -> dict:
-    """Return the product-type table appropriate for *entity*."""
-    if _entity.is_asset(entity):
-        return ASSET_PRODUCTS
-    return SHOT_PRODUCTS
+    """The product-type table for *entity*: THE PROTOCOL's table for its
+    kind, plus the project's custom types (which may override a built-in)."""
+    base = ASSET_PRODUCTS if _entity.is_asset(entity) else SHOT_PRODUCTS
+    return {**base, **custom_products(entity.project, _kind(entity))}
+
+
+def is_valid_product_name(name: str) -> bool:
+    """camelCase, starting lowercase — ``usdModeling``, ``abcAnimation``."""
+    return bool(_PRODUCT_RE.match(name or ""))
+
+
+def add_product_type(project, kind: str, name: str, ext: str, dept: str) -> dict:
+    """Register a custom product type for the project (saved to
+    ``project_config.yaml``) and return its spec. *kind* is ``asset`` or
+    ``shot``; *ext* like ``.usd`` (the dot is added if missing); *dept* the
+    owning department (lowercase, as in the config). Raises
+    :class:`PublishError` on a bad name or a name the catalog already has."""
+    name = (name or "").strip()
+    if kind not in ("asset", "shot"):
+        raise PublishError(f"Unknown entity kind '{kind}' (asset or shot)")
+    if not is_valid_product_name(name):
+        raise PublishError(
+            f"Invalid product type '{name}': camelCase, start lowercase (usdModeling)")
+    base = ASSET_PRODUCTS if kind == "asset" else SHOT_PRODUCTS
+    if name in base or name in custom_products(project, kind):
+        raise PublishError(f"Product type '{name}' already exists")
+    ext = (ext or "").strip().lower()
+    if ext and not ext.startswith("."):
+        ext = "." + ext
+    spec = {"ext": ext, "dept": (dept or "").strip().lower()}
+    table = project.config.setdefault(PRODUCT_TYPES_KEY, {})
+    if not isinstance(table, dict):
+        table = {}
+        project.config[PRODUCT_TYPES_KEY] = table
+    table.setdefault(kind, {})[name] = spec
+    project.save_config()
+    log.info("product type added to %s (%s): %s %s", project.name, kind, name, spec)
+    return spec
+
+
+def list_products(entity) -> list[str]:
+    """The product folders present on disk under the entity's export
+    folder, empty ones included, sorted."""
+    export_root = entity.export_path()
+    if not export_root.is_dir():
+        return []
+    return sorted(d.name for d in export_root.iterdir()
+                  if d.is_dir() and not d.name.startswith("."))
+
+
+def product_names(entity) -> list[str]:
+    """Everything *entity* can publish to: the catalog + the folders on disk."""
+    return sorted(set(products_for(entity)) | set(list_products(entity)))
+
+
+def create_product(entity, product_type: str) -> Path:
+    """Create the empty product folder ``export/<product_type>/`` so it
+    shows on the Export page before the first publish. Any camelCase name is
+    accepted (the catalog is a guide, not a fence). Raises
+    :class:`PublishError` on a bad name or an existing folder."""
+    name = (product_type or "").strip()
+    if not is_valid_product_name(name):
+        raise PublishError(
+            f"Invalid product type '{name}': camelCase, start lowercase (usdModeling)")
+    folder = _product_dir(entity, name)
+    if folder.exists():
+        raise PublishError(f"Product '{name}' already exists on {entity.full_name}")
+    folder.mkdir(parents=True)
+    log.info("product folder created: %s", folder)
+    return folder
 
 
 def _product_dir(entity, product_type: str) -> Path:
@@ -102,10 +191,10 @@ def publish(entity, product_type: str, source_files, comment: str = "",
     or if no source files are provided.
     """
     products = products_for(entity)
-    if product_type not in products:
+    if product_type not in products and not _product_dir(entity, product_type).is_dir():
         raise PublishError(
             f"Unknown product type '{product_type}' for this entity. "
-            f"Valid types: {sorted(products)}"
+            f"Valid types: {sorted(products)} — or create the product first"
         )
 
     sources = [Path(s) for s in source_files]
