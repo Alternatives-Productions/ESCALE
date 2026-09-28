@@ -91,13 +91,13 @@ class FileRow(QFrame):
 
     def __init__(self, filename: str, version_text: str, user: str, date_text: str,
                  size_text: str, latest: bool, kind_label: str = "",
-                 conforms: bool = True, parent=None):
+                 conforms: bool = True, depth: int = 0, parent=None):
         super().__init__(parent)
         self._selected = False
         self.setFixedHeight(48)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 0, 16, 0)
+        lay.setContentsMargins(16 + depth * 26, 0, 16, 0)
         lay.setSpacing(12)
 
         name_wrap = QHBoxLayout()
@@ -186,6 +186,106 @@ class FileRow(QFrame):
         event.accept()
         if event.button() == Qt.MouseButton.LeftButton:
             self.opened.emit()
+
+
+class GroupRow(QFrame):
+    """A software group at the files level — Houdini, Maya… — shown as a
+    foldable folder. Display only: nothing of the kind exists on disk. Its
+    columns carry the group's newest version, who, when and the total size;
+    click anywhere to fold or unfold, right-click for the files menu."""
+
+    toggled = Signal()
+    menu_requested = Signal(object)   # global QPoint
+
+    def __init__(self, title: str, count: int, version_text: str, user: str,
+                 date_text: str, size_text: str, open_: bool, hue: str, parent=None):
+        super().__init__(parent)
+        self._open = open_
+        self._hue = hue
+        self.setFixedHeight(44)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 0, 16, 0)
+        lay.setSpacing(12)
+
+        name_wrap = QHBoxLayout()
+        name_wrap.setSpacing(8)
+        self._chev = QLabel()
+        self._chev.setFixedSize(16, 16)
+        self._chev.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        name_wrap.addWidget(self._chev)
+        self._ico = QLabel()
+        self._ico.setFixedSize(18, 18)
+        self._ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        name_wrap.addWidget(self._ico)
+        name = ElidedLabel(title)
+        name.setStyleSheet("font-weight: 600;")
+        name_wrap.addWidget(name, 1)
+        name_wrap.addWidget(label(f"{count} file{'s' if count != 1 else ''}", "dim small"))
+        host = QWidget()
+        host.setLayout(name_wrap)
+        host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._name_host = host
+        lay.addWidget(host, 22)
+
+        self._cols: list[QWidget] = []
+        ver = label(version_text, "mono")
+        ver.setFixedWidth(72)
+        lay.addWidget(ver)
+        self._cols.append(ver)
+
+        userw = QWidget()
+        ulay = QHBoxLayout(userw)
+        ulay.setContentsMargins(0, 0, 0, 0)
+        ulay.setSpacing(8)
+        if user:
+            ulay.addWidget(Avatar(user, 18))
+        ulay.addWidget(ElidedLabel(user or "—"), 1)
+        userw.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        lay.addWidget(userw, 11)
+        self._cols.append(userw)
+
+        date = label(date_text, "dim")
+        date.setFixedWidth(DATE_W)
+        lay.addWidget(date)
+        self._cols.append(date)
+
+        size = label(size_text, "dim")
+        size.setFixedWidth(70)
+        size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(size)
+        self._cols.append(size)
+        self._sync()
+
+    def set_columns_visible(self, flags: list[bool]) -> None:
+        for widget, on in zip(self._cols, flags):
+            widget.setVisible(on)
+
+    def set_name_width(self, px: int) -> None:
+        self._name_host.setMinimumWidth(px)
+
+    def _sync(self) -> None:
+        chev = icons.icon_pixmap("chev", theme.FAINT, 12)
+        if self._open:
+            chev = chev.transformed(QTransform().rotate(90))
+        self._chev.setPixmap(chev)
+        self._ico.setPixmap(icons.icon_pixmap(
+            "folderOpen" if self._open else "folder", self._hue, 16))
+        self.setStyleSheet(
+            f"GroupRow {{ background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE}; }}"
+            f"GroupRow:hover {{ background: {theme.HOVER}; }}")
+
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+        # emit last: the handler rebuilds the view and deletes us
+        if event.button() == Qt.MouseButton.RightButton:
+            self.menu_requested.emit(_global_pos(event))
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self.toggled.emit()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        # no super(): it would re-send a press and fold the group right back
+        event.accept()
 
 
 class FileTable(QFrame):
@@ -443,6 +543,7 @@ class BrowserPage(QWidget):
         super().__init__(parent)
         self.win = window
         self._open_depts: set[str] = set()   # "<entity id>/<dept>" expanded in place
+        self._closed_groups: set[str] = set()  # "<entity>/<dept>/<task>/<dcc>" folded
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -613,6 +714,31 @@ class BrowserPage(QWidget):
         else:
             self._open_depts.add(key)
         self.render()
+
+    def _toggle_group(self, key: str) -> None:
+        if key in self._closed_groups:
+            self._closed_groups.discard(key)
+        else:
+            self._closed_groups.add(key)
+        self.render()
+
+    @staticmethod
+    def _group_by_software(files) -> list[tuple[str, list]]:
+        """``[(dcc id, [files…])]`` in the studio's software order
+        (``filetypes.DCC_TYPES``), *other* last; each group keeps the incoming
+        order (newest first)."""
+        order = {k: i for i, k in enumerate(filetypes.DCC_TYPES)}
+        groups: dict[str, list] = {}
+        for f in files:
+            groups.setdefault(f.dcc, []).append(f)
+        return sorted(groups.items(), key=lambda kv: order.get(kv[0], len(order)))
+
+    def _files_menu_at(self, pos, vm, dept: str, task: str) -> None:
+        """The files-level menu (Save version, plugins, Open folder) at *pos*
+        — for a group row, which is no file."""
+        menu = self._menu()
+        self._fill_menu(menu, self._files_items(vm, dept, task))
+        menu.exec(pos)
 
     def _task_row(self, vm, dept: str, task: str, versions, pad: int,
                   depth: int = 0) -> FolderLine:
@@ -870,25 +996,45 @@ class BrowserPage(QWidget):
         pad = self.win.pvm.version_padding
         sel = self.win.sel
         latest = versions[0].filename if versions else None
-        for f in files:
-            row = FileRow(
-                filename=f.filename,
-                version_text=vstr(f.version, pad) if f.version is not None else "—",
-                user=f.user, date_text=f.date.strftime(DATE_FMT),
-                size_text=fmt_bytes(f.size), latest=f.filename == latest,
-                kind_label=f.dcc_label if f.dcc != "other" else "",
-                conforms=f.conforms,
-            )
-            row.set_selected(bool(sel and sel.get("type") == "file"
-                                  and sel.get("filename") == f.filename))
-            row.clicked.connect(
-                lambda name=f.filename, ver=f.version: self.selection_changed.emit(
-                    {"type": "file", "dept": dept, "task": task, "version": ver,
-                     "filename": name}))
-            row.opened.connect(lambda p=str(f.path): self.open_requested.emit(p))
-            row.menu_requested.connect(
-                lambda pos, fi=f: self._file_menu(pos, vm, dept, task, fi))
-            table.add_row(row)
+        # one foldable group per software (display only — no folder on disk)
+        for dcc, group in self._group_by_software(files):
+            key = f"{vm.id}/{dept}/{task}/{dcc}"
+            open_ = key not in self._closed_groups
+            newest = next((f for f in group if f.conforms), None)   # newest first
+            head = GroupRow(
+                title=group[0].dcc_label if dcc != "other" else "Other files",
+                count=len(group),
+                version_text=(vstr(newest.version, pad)
+                              if newest and newest.version is not None else "—"),
+                user=(newest or group[0]).user or "",
+                date_text=max(f.date for f in group).strftime(DATE_FMT),
+                size_text=fmt_bytes(sum(f.size for f in group)),
+                open_=open_, hue=theme.SHOT_HUE if dcc != "other" else theme.FAINT)
+            head.toggled.connect(lambda k=key: self._toggle_group(k))
+            head.menu_requested.connect(
+                lambda pos: self._files_menu_at(pos, vm, dept, task))
+            table.add_row(head)
+            if not open_:
+                continue
+            for f in group:
+                row = FileRow(
+                    filename=f.filename,
+                    version_text=vstr(f.version, pad) if f.version is not None else "—",
+                    user=f.user, date_text=f.date.strftime(DATE_FMT),
+                    size_text=fmt_bytes(f.size), latest=f.filename == latest,
+                    kind_label=f.dcc_label if f.dcc != "other" else "",
+                    conforms=f.conforms, depth=1,
+                )
+                row.set_selected(bool(sel and sel.get("type") == "file"
+                                      and sel.get("filename") == f.filename))
+                row.clicked.connect(
+                    lambda name=f.filename, ver=f.version: self.selection_changed.emit(
+                        {"type": "file", "dept": dept, "task": task, "version": ver,
+                         "filename": name}))
+                row.opened.connect(lambda p=str(f.path): self.open_requested.emit(p))
+                row.menu_requested.connect(
+                    lambda pos, fi=f: self._file_menu(pos, vm, dept, task, fi))
+                table.add_row(row)
         host.lay.addWidget(table)
         host.lay.addStretch(1)
         host.lay.addLayout(self._all_files_switch())
