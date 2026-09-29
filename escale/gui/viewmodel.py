@@ -11,8 +11,8 @@ import logging
 from pathlib import Path
 
 from escale.core import media as core_media
-from escale.core.publish import (list_products, list_publishes, products_for,
-                                 split_extension)
+from escale.core.publish import (list_products, list_publishes, product_ext,
+                                 products_for, split_extension)
 from escale.core import status as core_status
 from escale.core import versioning
 from escale.core.config import Config
