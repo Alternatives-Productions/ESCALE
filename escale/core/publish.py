@@ -31,6 +31,12 @@ from escale.core.naming import FIRST_VERSION, MAJOR_PAD, MINOR_PAD, Version
 
 PRODUCT_TYPES_KEY = "product_types"      # project config: {"asset": {...}, "shot": {...}}
 _PRODUCT_RE = re.compile(r"^[a-z][a-zA-Z0-9]*$")   # camelCase, like usdModeling
+_PREFIX_RE = re.compile(r"^[a-z]+")                # the format word: usd, abc, bgeo…
+# A product's format is implicit in its name — the lowercase word it starts
+# with (usdModeling → .usd, abcLayout → .abc). The exceptions are spelled here.
+FORMAT_EXTENSIONS: dict[str, str] = {
+    "bgeo": ".bgeo.sc",
+}
 
 log = logging.getLogger(__name__)
 
@@ -120,12 +126,31 @@ def is_valid_product_name(name: str) -> bool:
     return bool(_PRODUCT_RE.match(name or ""))
 
 
-def add_product_type(project, kind: str, name: str, ext: str, dept: str) -> dict:
+def product_ext(name: str, spec: dict | None = None) -> str:
+    """The file format of a product: the catalog's ``ext`` when the spec
+    has one, else the format word the name starts with — ``usdModeling`` →
+    ``.usd``, ``abcLayout`` → ``.abc``, ``bgeoFX`` → ``.bgeo.sc``
+    (`FORMAT_EXTENSIONS`). Empty for a name with no lowercase prefix."""
+    ext = str((spec or {}).get("ext", "") or "").strip().lower()
+    if ext:
+        return ext if ext.startswith(".") else "." + ext
+    m = _PREFIX_RE.match((name or "").strip())
+    if not m:
+        return ""
+    word = m.group(0)
+    return FORMAT_EXTENSIONS.get(word, "." + word)
+
+
+def add_product_type(project, kind: str, name: str, dept: str = "",
+                     ext: str | None = None) -> dict:
     """Register a custom product type for the project (saved to
     ``project_config.yaml``) and return its spec. *kind* is ``asset`` or
-    ``shot``; *ext* like ``.usd`` (the dot is added if missing); *dept* the
-    owning department (lowercase, as in the config). Raises
-    :class:`PublishError` on a bad name or a name the catalog already has."""
+    ``shot``; *dept* the owning department (lowercase, as in the config).
+    The format is implicit in the name (``usdGroom`` publishes ``.usd`` —
+    `product_ext`), so *ext* is only for a name whose prefix is not its
+    format (``.usdc`` for ``usdCache``); given, it is stored (dot added).
+    Raises :class:`PublishError` on a bad name or a name the catalog
+    already has."""
     name = (name or "").strip()
     if kind not in ("asset", "shot"):
         raise PublishError(f"Unknown entity kind '{kind}' (asset or shot)")
@@ -135,10 +160,10 @@ def add_product_type(project, kind: str, name: str, ext: str, dept: str) -> dict
     base = ASSET_PRODUCTS if kind == "asset" else SHOT_PRODUCTS
     if name in base or name in custom_products(project, kind):
         raise PublishError(f"Product type '{name}' already exists")
+    spec = {"dept": (dept or "").strip().lower()}
     ext = (ext or "").strip().lower()
-    if ext and not ext.startswith("."):
-        ext = "." + ext
-    spec = {"ext": ext, "dept": (dept or "").strip().lower()}
+    if ext:
+        spec["ext"] = ext if ext.startswith(".") else "." + ext
     table = project.config.setdefault(PRODUCT_TYPES_KEY, {})
     if not isinstance(table, dict):
         table = {}
@@ -166,15 +191,15 @@ def product_names(entity) -> list[str]:
 
 def suggest_products(entity, source_files) -> list[str]:
     """:func:`product_names` reordered for a set of files about to be
-    published (the Export page's drag-and-drop): the types whose catalog
-    extension matches one of the files (``.usd``, compound ``.bgeo.sc``
-    included) come first, then everything else — each part alphabetical.
-    Folders with no catalog entry never match, so they stay behind."""
+    published (the Export page's drag-and-drop): the types whose format
+    (`product_ext` — the catalog's, else the name's prefix) matches one of
+    the files (``.usd``, compound ``.bgeo.sc`` included) come first, then
+    everything else — each part alphabetical."""
     table = products_for(entity)
     filenames = [Path(f).name.lower() for f in source_files]
 
     def matches(name: str) -> bool:
-        ext = str(table.get(name, {}).get("ext", "")).lower()
+        ext = product_ext(name, table.get(name))
         return bool(ext) and any(fn.endswith(ext) for fn in filenames)
 
     names = product_names(entity)

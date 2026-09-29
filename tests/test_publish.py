@@ -19,6 +19,7 @@ from escale.core.publish import (
     list_products,
     list_publishes,
     next_version,
+    product_ext,
     product_names,
     products_for,
     publish,
@@ -81,9 +82,23 @@ def test_products_for_shot(shot):
 
 # --- custom product types + product folders ---
 
+def test_product_ext_is_implicit_in_the_name():
+    assert product_ext("usdModeling") == ".usd"
+    assert product_ext("abcLayout") == ".abc"
+    assert product_ext("fbxCamera") == ".fbx"
+    assert product_ext("maRigging") == ".ma"
+    assert product_ext("bgeoFX") == ".bgeo.sc"               # FORMAT_EXTENSIONS
+    assert product_ext("usdLayerMasterLayout") == ".usd"
+    assert product_ext("") == "" and product_ext("Usd") == ""
+    assert product_ext("usdCache", {"ext": "usdc"}) == ".usdc"   # the catalog wins, dot added
+    for name, spec in {**ASSET_PRODUCTS, **SHOT_PRODUCTS}.items():
+        assert product_ext(name) == spec["ext"], name        # the whole catalog agrees
+
+
 def test_add_product_type_is_saved_and_merged(project, asset, shot):
-    spec = add_product_type(project, "asset", "usdGroom", "usd", "Fur")
-    assert spec == {"ext": ".usd", "dept": "fur"}          # dot added, dept lowercased
+    spec = add_product_type(project, "asset", "usdGroom", "Fur")
+    assert spec == {"dept": "fur"}                          # no ext: implicit, dept lowercased
+    assert product_ext("usdGroom", spec) == ".usd"
     assert products_for(asset)["usdGroom"] == spec
     assert "usdGroom" not in products_for(shot)             # per kind
     assert "usdGroom" not in ASSET_PRODUCTS                 # the built-in table is untouched
@@ -94,14 +109,20 @@ def test_add_product_type_is_saved_and_merged(project, asset, shot):
 def test_add_product_type_refuses_bad_or_known_names(project):
     for bad in ("Usd Groom", "3d", "", "usd_groom"):
         with pytest.raises(PublishError, match="camelCase"):
-            add_product_type(project, "asset", bad, ".usd", "fur")
+            add_product_type(project, "asset", bad, "fur")
     with pytest.raises(PublishError, match="already exists"):
-        add_product_type(project, "asset", "usdModeling", ".usd", "modeling")
-    add_product_type(project, "shot", "usdCrowd", ".usd", "animation")
+        add_product_type(project, "asset", "usdModeling", "modeling")
+    add_product_type(project, "shot", "usdCrowd", "animation")
     with pytest.raises(PublishError, match="already exists"):
-        add_product_type(project, "shot", "usdCrowd", ".usd", "animation")
+        add_product_type(project, "shot", "usdCrowd", "animation")
     with pytest.raises(PublishError, match="kind"):
-        add_product_type(project, "sequence", "usdCrowd", ".usd", "animation")
+        add_product_type(project, "sequence", "usdCrowd", "animation")
+
+
+def test_add_product_type_explicit_ext_override(project):
+    spec = add_product_type(project, "asset", "usdCache", "fx", ext="usdc")
+    assert spec == {"dept": "fx", "ext": ".usdc"}
+    assert product_ext("usdCache", spec) == ".usdc"
 
 
 def test_create_product_makes_the_empty_folder(asset):
@@ -124,7 +145,7 @@ def test_publish_accepts_a_product_folder_on_disk(asset, source_file):
 
 def test_product_names_merges_catalog_and_disk(asset, project):
     create_product(asset, "usdHandMade")
-    add_product_type(project, "asset", "usdGroom", ".usd", "fur")
+    add_product_type(project, "asset", "usdGroom", "fur")
     names = product_names(asset)
     assert set(ASSET_PRODUCTS) <= set(names)
     assert "usdHandMade" in names and "usdGroom" in names
@@ -139,11 +160,18 @@ def test_suggest_products_puts_matching_extension_first(asset, tmp_path):
 
 
 def test_suggest_products_compound_extension_and_custom(shot, project, tmp_path):
-    add_product_type(project, "shot", "bgeoDebris", ".bgeo.sc", "fx")
-    create_product(shot, "usdHandMade")                     # on disk, no ext known
+    add_product_type(project, "shot", "bgeoDebris", "fx")   # .bgeo.sc from the name
+    create_product(shot, "usdHandMade")                     # on disk only
     names = suggest_products(shot, ["/anywhere/debris.bgeo.sc"])
     assert names[:2] == ["bgeoDebris", "bgeoFX"]
     assert "usdHandMade" in names[2:]
+
+
+def test_suggest_products_folder_on_disk_matches_by_its_name(asset):
+    create_product(asset, "usdHandMade")                    # no catalog entry at all
+    names = suggest_products(asset, ["hero.usd"])
+    usd = sorted(n for n in product_names(asset) if n.startswith("usd"))
+    assert names[:len(usd)] == usd and "usdHandMade" in names[:len(usd)]
 
 
 def test_suggest_products_no_match_keeps_the_plain_order(asset):

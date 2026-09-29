@@ -32,6 +32,7 @@ from escale.core import versioning
 from escale.core.publish import add_product_type as core_add_product_type
 from escale.core.publish import create_product as core_create_product
 from escale.core.publish import next_version as core_next_publish
+from escale.core.publish import product_ext as core_product_ext
 from escale.core.publish import product_names as core_product_names
 from escale.core.publish import products_for as core_products_for
 from escale.core.publish import publish as core_do_publish
@@ -634,8 +635,9 @@ class MainWindow(QMainWindow):
             products = core_suggest_products(vm.entity, files)
             if isinstance(product, str) and product in products:
                 products = [product] + [p for p in products if p != product]
-            hints = {p: (f"{table[p].get('ext', '?')} · {table[p].get('dept', '?')}"
-                         if p in table else "folder on disk") for p in products}
+            hints = {p: (core_product_ext(p, table.get(p)) or "?") + " · " +
+                     (str(table[p].get("dept") or "?") if p in table else "folder on disk")
+                     for p in products}
             nexts = {p: {b: core_next_publish(vm.entity, p, b)
                          for b in PublishFilesDialog.STEPS} for p in products}
             dlg = PublishFilesDialog(self, vm.full_name, [f.name for f in files],
@@ -702,7 +704,7 @@ class MainWindow(QMainWindow):
             return None
         d = dlg.result_data
         try:
-            core_add_product_type(self.pvm.project, vm.kind, d["name"], d["ext"], d["dept"])
+            core_add_product_type(self.pvm.project, vm.kind, d["name"], d["dept"])
             core_create_product(vm.entity, d["name"])
         except EscaleError as exc:
             log.warning("custom product failed: %s", exc)

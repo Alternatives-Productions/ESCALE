@@ -11,7 +11,8 @@ import logging
 from pathlib import Path
 
 from escale.core import media as core_media
-from escale.core.publish import list_products, list_publishes, products_for
+from escale.core.publish import (list_products, list_publishes, products_for,
+                                 split_extension)
 from escale.core import status as core_status
 from escale.core import versioning
 from escale.core.config import Config
@@ -38,13 +39,33 @@ _FMT_BUCKETS = {
 
 
 def product_format(product_type: str, products: dict, files: list) -> str:
-    """Format bucket (usd/abc/exr/tex/mov/…) for a product."""
-    spec = products.get(product_type, {})
-    ext = str(spec.get("ext", ""))
+    """Format bucket (usd/abc/exr/tex/mov/…) for a product: the catalog's
+    extension, else the one implicit in the name (``usdHandMade`` → usd),
+    else the first published file's."""
+    ext = product_ext(product_type, products.get(product_type))
     if not ext and files:
         ext = Path(files[0]).suffix
     ext = "." + ext.split(".")[-1].lower() if ext else ""
     return _FMT_BUCKETS.get(ext, ext.lstrip(".") or "file")
+
+
+def file_formats(files: list) -> list[tuple[str, str]]:
+    """The real types of a publish's files, from their names — not the
+    product's catalog extension: ``[("ABC", "abc")]``, ``[("BGEO.SC", "bgeo"),
+    ("USD", "usd")]`` — one ``(text, colour bucket)`` per distinct
+    extension, in the order the files come. Compound extensions hold
+    together (``.bgeo.sc``), frame numbers do not (``.1001.exr`` -> EXR)."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for f in files:
+        _stem, ext = split_extension(Path(f).name)
+        ext = ext.lower()
+        if not ext or ext in seen:
+            continue
+        seen.add(ext)
+        bucket = _FMT_BUCKETS.get("." + ext.split(".")[-1], ext.split(".")[-1])
+        out.append((ext.lstrip(".").upper(), bucket))
+    return out
 
 
 class ProductVM:
