@@ -440,19 +440,19 @@ class NewProductDialog(Modal):
         self._existing = set(existing)
         self.name = line_edit("usdModeling", mono=True)
         self.name.textChanged.connect(lambda _: self._sync())
-        self.body.addWidget(field("Product", self.name,
-                                  "camelCase · format first, then what: usdGroom, abcCrowd"))
         self.fmt = label("", "faint small")
         self.fmt.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
-        self.body.addWidget(self.fmt)
         self.hint = label("", "faint small")
         self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
-        self.body.addWidget(self.hint)
+        self.body.addWidget(field("Product", _stack(self.name, self.fmt, self.hint),
+                                  "camelCase · format first, then what: usdGroom, abcCrowd"))
         self.dept = None
         if departments:
+            # a wrapping grid: a project may have many departments, and a
+            # single row would squeeze the names until they are unreadable
             self.dept = PillRow([(dp, dp, None) for dp in departments], departments[0],
-                                mono=True)
+                                mono=True, wrap=True)
             self.body.addWidget(field("Department", self.dept,
                                       "the one a publish turns Done"))
         cancel = btn("Cancel", ghost=True)
