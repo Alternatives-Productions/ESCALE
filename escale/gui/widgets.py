@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from qtpy.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
-from qtpy.QtGui import QColor, QFontMetrics, QPainter, QTransform
+from qtpy.QtCore import QMimeData, QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
+from qtpy.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPixmap, QTransform
 from qtpy.QtWidgets import (
+    QApplication,
     QMenu,
     QFrame,
     QHBoxLayout,
@@ -114,6 +115,106 @@ def rel_time(date: datetime | None) -> str:
     if days < 365:
         return f"{round(days / 30)}mo ago"
     return f"{round(days / 365)}y ago"
+
+
+# ---------------------------------------------------------------------------
+# Dragging files OUT of ESCALE (to a file manager, to Houdini's network
+# editor, to any DCC that accepts files from a file browser)
+# ---------------------------------------------------------------------------
+
+def local_pos(event) -> QPoint:
+    """Widget-local position of a mouse event (Qt6 API, Qt5 fallback)."""
+    try:
+        return event.position().toPoint()
+    except AttributeError:  # pragma: no cover - Qt5 bindings
+        return event.pos()
+
+
+def drag_pixmap(text: str) -> QPixmap:
+    """The little mono pill that follows the cursor during a file drag."""
+    font = QFont(theme.MONO)
+    font.setPixelSize(12)
+    font.setWeight(QFont.Weight.DemiBold)
+    fm = QFontMetrics(font)
+    w, h = fm.horizontalAdvance(text) + 24, fm.height() + 12
+    dpr = 2.0
+    pix = QPixmap(int(w * dpr), int(h * dpr))
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QColor(theme.RED))
+    painter.setBrush(QColor(theme.PANEL2))
+    painter.drawRoundedRect(QRect(1, 1, w - 2, h - 2), 8, 8)
+    painter.setFont(font)
+    painter.setPen(QColor(theme.INK))
+    painter.drawText(QRect(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, text)
+    painter.end()
+    return pix
+
+
+def start_file_drag(source: QWidget, paths, text: str = "") -> bool:
+    """Drag *paths* out of the app as local-file URLs (``text/uri-list``,
+    exactly what a file manager hands over), copy only — the files never
+    move. Houdini turns such a drop in its network editor into the matching
+    node (File / Alembic SOP, Reference LOP…) or fills a path parameter; a
+    file manager copies. Blocks until the drop; True when something took it."""
+    paths = [str(p) for p in paths]
+    if not paths:
+        return False
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
+    drag = QDrag(source)
+    drag.setMimeData(mime)
+    if not text:
+        text = (paths[0].rsplit("/", 1)[-1] if len(paths) == 1
+                else f"{len(paths)} files")
+    pix = drag_pixmap(text)
+    drag.setPixmap(pix)
+    drag.setHotSpot(QPoint(int(pix.width() / pix.devicePixelRatio()) // 2, -6))
+    return drag.exec(Qt.DropAction.CopyAction) != Qt.DropAction.IgnoreAction
+
+
+class DragOut:
+    """Mixin for rows and cards that can be dragged out as files.
+
+    The page sets ``drag_paths`` (the files the row stands for). When set,
+    the row confirms a left click on RELEASE instead of press: a click
+    selects, selecting rebuilds the view and deletes the row — which must
+    not happen under a press that is about to become a drag. Hosts call the
+    three hooks from their mouse handlers; each returns whether it consumed
+    the event. A double-click clears the pending click (``_drag_cancel``),
+    so the release that follows it selects nothing again."""
+
+    drag_paths: list = []
+    _drag_press_pos = None
+
+    def _drag_press(self, event) -> bool:
+        if event.button() == Qt.MouseButton.LeftButton and self.drag_paths:
+            self._drag_press_pos = local_pos(event)
+            return True
+        return False
+
+    def _drag_move(self, event) -> bool:
+        if self._drag_press_pos is None or not (event.buttons() & Qt.MouseButton.LeftButton):
+            return False
+        if ((local_pos(event) - self._drag_press_pos).manhattanLength()
+                < QApplication.startDragDistance()):
+            return False
+        self._drag_press_pos = None
+        start_file_drag(self, self.drag_paths)
+        return True
+
+    def _drag_release(self, event) -> bool:
+        """True when the deferred click should fire now."""
+        if self._drag_press_pos is None:
+            return False
+        self._drag_press_pos = None
+        return (event.button() == Qt.MouseButton.LeftButton
+                and self.rect().contains(local_pos(event)))
+
+    def _drag_cancel(self) -> None:
+        self._drag_press_pos = None
 
 
 def set_cls(widget: QWidget, cls: str) -> None:
