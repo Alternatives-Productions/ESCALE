@@ -58,18 +58,18 @@ from escale.gui.plugin_menu import PluginPopover
 from escale.gui.protocol_page import ProtocolPage
 from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import Sidebar
-from escale.gui.viewmodel import ProjectVM
+from escale.gui.viewmodel import ProjectVM, product_format
 from escale.gui.widgets import Toast, btn, hline, label, vstr
 
 log = logging.getLogger(__name__)
 
 _TITLES = {
-    "production": "Production", "media": "Media", "export": "Export",
+    "production": "Production", "export": "Export", "media": "Media",
     "protocol": "Protocol", "settings": "Settings",
 }
 
 # pages that keep showing when the selected entity changes
-_ENTITY_PAGES = ("production", "media", "export")
+_ENTITY_PAGES = ("production", "export", "media")
 
 
 class MainWindow(QMainWindow):
@@ -158,11 +158,6 @@ class MainWindow(QMainWindow):
         pl.addWidget(self.inspector)
         self._add_page("production", prod)
 
-        self.media_page = MediaPage(self)
-        self.media_page.open_requested.connect(self.open_path)
-        self.media_page.play_requested.connect(self.play_media)
-        self._add_page("media", self.media_page)
-
         self.export_page = ExportPage(self)
         self.export_page.open_requested.connect(self.open_path)
         self.export_page.import_requested.connect(self.import_product)
@@ -172,6 +167,11 @@ class MainWindow(QMainWindow):
         self.export_page.published_requested.connect(self.set_published)
         self.export_page.files_dropped.connect(self.publish_files)
         self._add_page("export", self.export_page)
+
+        self.media_page = MediaPage(self)
+        self.media_page.open_requested.connect(self.open_path)
+        self.media_page.play_requested.connect(self.play_media)
+        self._add_page("media", self.media_page)
 
         self.protocol_page = ProtocolPage(self)
         self._add_page("protocol", self.protocol_page)
@@ -663,8 +663,9 @@ class MainWindow(QMainWindow):
                      for p in products}
             nexts = {p: {b: core_next_publish(vm.entity, p, b)
                          for b in PublishFilesDialog.STEPS} for p in products}
+            formats = {p: product_format(p, table, []) for p in products}
             dlg = PublishFilesDialog(self, vm.full_name, [f.name for f in files],
-                                     products, hints, nexts)
+                                     products, hints, nexts, formats)
             if not dlg.exec() or dlg.result_data is None:
                 return
             if dlg.result_data.get("new_product"):
