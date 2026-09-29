@@ -1,9 +1,14 @@
 """Export page — one collapsible group per PRODUCT (the folders of the
 entity's export folder: ``usdModeling``, ``abcAnimation``…), its publishes
 as rows, and a versions inspector. Right-click adds a product from THE
-PROTOCOL's catalog or a custom one (see core/publish.py)."""
+PROTOCOL's catalog or a custom one (see core/publish.py). Files dropped from
+the desktop are published: the page collects the paths (and the product
+line they landed on, if any) and emits ``files_dropped`` — the shell asks
+which product and does the copy."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
@@ -125,10 +130,12 @@ class ExportPage(QWidget):
     product_create_requested = Signal(str)      # a catalog product type -> its folder
     product_custom_requested = Signal()         # the New product type dialog
     publish_requested = Signal(str)             # Publish… preset to this product
+    files_dropped = Signal(list, object)        # local file paths, product name | None
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
         self.win = window
+        self.setAcceptDrops(True)
         self.filter = "all"
         self.query = ""
         self.sel_name = None                 # selected product
@@ -174,6 +181,15 @@ class ExportPage(QWidget):
         wl.addWidget(self.insp)
         lay.addWidget(insp_wrap)
 
+        # shown over the table while files are dragged across the page
+        self._drop_hint = QLabel("Drop files to publish", self.scroll)
+        self._drop_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._drop_hint.setStyleSheet(
+            f"background: {theme.RED_SOFT}; color: {theme.INK};"
+            f"border: 2px dashed {theme.RED}; border-radius: 12px;"
+            f"font-size: 15px; font-weight: 700;")
+        self._drop_hint.hide()
+
     def reset(self) -> None:
         self.filter = "all"
         self.query = ""
@@ -184,6 +200,55 @@ class ExportPage(QWidget):
     def _search(self, text: str) -> None:
         self.query = text
         self.render_content()
+
+    # -- drag and drop --------------------------------------------------
+
+    @staticmethod
+    def _dropped_paths(event) -> list[str]:
+        mime = event.mimeData()
+        if not mime.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+
+    def _set_drop_hint(self, on: bool) -> None:
+        if on:
+            self._drop_hint.setGeometry(self.scroll.rect().adjusted(20, 20, -20, -20))
+            self._drop_hint.raise_()
+        self._drop_hint.setVisible(on)
+
+    def _product_at(self, event):
+        """The product whose group line or version row is under the drop,
+        or None (the background)."""
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        w = self.childAt(pos)
+        while w is not None and w is not self:
+            name = w.property("product")
+            if name:
+                return str(name)
+            w = w.parentWidget()
+        return None
+
+    def dragEnterEvent(self, event) -> None:
+        if self.win.entity is not None and self._dropped_paths(event):
+            event.acceptProposedAction()
+            self._set_drop_hint(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._set_drop_hint(False)
+
+    def dropEvent(self, event) -> None:
+        self._set_drop_hint(False)          # first: the hint sits under the cursor
+        paths = [p for p in self._dropped_paths(event) if Path(p).is_file()]
+        product = self._product_at(event)
+        event.acceptProposedAction()
+        if paths:
+            # emit last: the handler rebuilds the page
+            self.files_dropped.emit(paths, product)
 
     # ------------------------------------------------------------------
 
@@ -227,7 +292,8 @@ class ExportPage(QWidget):
         if not shown:
             empty = EmptyState(
                 "box", f"Nothing published for this {vm.kind} yet. Right-click to "
-                       f"create a product, then Publish into it.")
+                       f"create a product, then Publish into it — or drop files "
+                       f"here to publish them.")
             self._background_menu(empty, vm)
             swap_widget(self.scroll, empty)
             self._render_insp(vm, None)
@@ -274,6 +340,7 @@ class ExportPage(QWidget):
             count = (f"{n} version{'s' if n != 1 else ''}" if n else "empty") + (
                 f" · {cap(p.dept)}" if p.dept else "") + ("" if p.known else " · custom")
             gh = GroupHeader(p.name, count, theme.FMT_COLORS.get(p.fmt, theme.FAINT), open_)
+            gh.setProperty("product", p.name)       # a drop on the line targets it
             gh.toggled.connect(lambda o, name=p.name: self._toggle(name, o))
             gh.menu_requested.connect(lambda pos, pr=p: self._product_menu(pos, vm, pr))
             tl.addWidget(gh)
@@ -283,6 +350,7 @@ class ExportPage(QWidget):
                 selected = (cur is p and (self.sel_version == info.version or
                                           (self.sel_version is None and info is p.latest)))
                 row = VersionRow(info, p.fmt, latest=info is p.latest, selected=selected)
+                row.setProperty("product", p.name)
                 row.clicked.connect(lambda pr=p, inf=info: self._select(pr, inf))
                 row.opened.connect(
                     lambda inf=info: self.open_requested.emit(str(inf.path)))

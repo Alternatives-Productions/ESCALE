@@ -16,6 +16,7 @@ from escale.core.publish import (
     product_names,
     products_for,
     publish,
+    suggest_products,
 )
 from escale.core.exceptions import PublishError
 
@@ -120,6 +121,25 @@ def test_product_names_merges_catalog_and_disk(asset, project):
     assert set(ASSET_PRODUCTS) <= set(names)
     assert "usdHandMade" in names and "usdGroom" in names
     assert names == sorted(names)
+
+
+def test_suggest_products_puts_matching_extension_first(asset, tmp_path):
+    names = suggest_products(asset, [tmp_path / "hero_geo.abc"])
+    abc = [n for n in ASSET_PRODUCTS if ASSET_PRODUCTS[n]["ext"] == ".abc"]
+    assert names[:len(abc)] == sorted(abc)
+    assert set(names) == set(product_names(asset))
+
+
+def test_suggest_products_compound_extension_and_custom(shot, project, tmp_path):
+    add_product_type(project, "shot", "bgeoDebris", ".bgeo.sc", "fx")
+    create_product(shot, "usdHandMade")                     # on disk, no ext known
+    names = suggest_products(shot, ["/anywhere/debris.bgeo.sc"])
+    assert names[:2] == ["bgeoDebris", "bgeoFX"]
+    assert "usdHandMade" in names[2:]
+
+
+def test_suggest_products_no_match_keeps_the_plain_order(asset):
+    assert suggest_products(asset, ["notes.txt"]) == product_names(asset)
 
 
 # --- publish ---

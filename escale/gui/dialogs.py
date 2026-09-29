@@ -1,5 +1,5 @@
 """Modal dialogs — New Asset / New Shot / New Project / Save version /
-Publish / New variable / New product type. Modal over a dimmed scrim, live validation,
+Publish / Publish files (drag-and-drop) / New variable / New product type. Modal over a dimmed scrim, live validation,
 primary disabled until valid."""
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from qtpy.QtWidgets import (
 from escale.core import layout as core_layout
 from escale.core import user_settings as core_user
 from escale.gui import icons, theme
-from escale.gui.widgets import btn, label, set_cls
+from escale.gui.widgets import btn, FlowGridLayout, label, set_cls
 
 _CAMEL_RE = re.compile(r"^[a-z][a-zA-Z0-9]*$")
 _VARIANT_RE = re.compile(r"^[0-9]+[A-Z]?$")
@@ -134,14 +134,19 @@ class PillRow(QWidget):
     changed = Signal(str)
 
     def __init__(self, options: list[tuple[str, str, str | None]],
-                 value: str, mono: bool = False, parent=None):
+                 value: str, mono: bool = False, wrap: bool = False, parent=None):
         super().__init__(parent)
         self._value = value
         self._mono = mono
         self._options = options
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        if wrap:
+            # many options (the product catalog): a uniform grid that folds
+            # into as many rows as the dialog width needs
+            lay = FlowGridLayout(150, 6, self)
+        else:
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(6)
         self._buttons = {}
         for oid, text, hue in options:
             b = QPushButton(text)
@@ -149,7 +154,8 @@ class PillRow(QWidget):
             b.clicked.connect(lambda _=False, i=oid: self.set_value(i, emit=True))
             self._buttons[oid] = (b, hue)
             lay.addWidget(b)
-        lay.addStretch(1)
+        if not wrap:
+            lay.addStretch(1)
         self._sync()
 
     def value(self) -> str:
@@ -615,6 +621,65 @@ class SimplePrompt(Modal):
     def _submit(self) -> None:
         self.result_data = {
             "value": self.options.value() if self.options else "",
+            "comment": self.comment.text(),
+        }
+        self.accept()
+
+
+class PublishFilesDialog(Modal):
+    """Files dropped on the Export page: *which product is this?* The dropped
+    file names, the product types as a wrapping pill grid (the ones whose
+    catalog extension matches the files come first — `suggest_products` —
+    with a live ``.usd · modeling`` hint), a comment. *New product type…*
+    hands back ``{"new_product": True}`` so the shell can create one and
+    come back here."""
+
+    _SHOWN = 6          # file names listed before "+ N more"
+
+    def __init__(self, parent, entity_name: str, filenames: list[str],
+                 products: list[str], hints: dict | None = None):
+        super().__init__(parent, "Publish files", f"{entity_name} · publish", wide=True)
+        self.result_data = None
+        self._hints = hints or {}
+        n = len(filenames)
+        shown = filenames[:self._SHOWN]
+        if n > self._SHOWN:
+            shown.append(f"+ {n - self._SHOWN} more")
+        files = QLabel("\n".join(shown))
+        files.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};'
+            f"background: {theme.BG}; border-radius: 8px; padding: 8px 10px;")
+        self.body.addWidget(field(f"{n} file{'s' if n != 1 else ''}", files,
+                                  "copied into export/<product>/v####/"))
+        self.options = PillRow([(p, p, None) for p in products], products[0],
+                               mono=True, wrap=True)
+        self.body.addWidget(field("Product", self.options,
+                                  "matching formats first"))
+        self.hint = label(self._hints.get(products[0], ""), "faint small")
+        self.hint.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        self.body.addWidget(self.hint)
+        self.options.changed.connect(lambda v: self.hint.setText(self._hints.get(v, "")))
+        self.comment = line_edit("Publish note (optional)")
+        self.body.addWidget(field("Comment", self.comment, "optional"))
+        new = btn("New product type…", ghost=True)
+        new.clicked.connect(self._new_product)
+        self.foot.insertWidget(0, new)
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        submit = btn("Publish", accent=True)
+        submit.clicked.connect(self._submit)
+        self.foot.addWidget(submit)
+        self.comment.setFocus()
+
+    def _new_product(self) -> None:
+        self.result_data = {"new_product": True}
+        self.accept()
+
+    def _submit(self) -> None:
+        self.result_data = {
+            "value": self.options.value(),
             "comment": self.comment.text(),
         }
         self.accept()

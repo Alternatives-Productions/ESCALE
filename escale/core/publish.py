@@ -145,6 +145,23 @@ def product_names(entity) -> list[str]:
     return sorted(set(products_for(entity)) | set(list_products(entity)))
 
 
+def suggest_products(entity, source_files) -> list[str]:
+    """:func:`product_names` reordered for a set of files about to be
+    published (the Export page's drag-and-drop): the types whose catalog
+    extension matches one of the files (``.usd``, compound ``.bgeo.sc``
+    included) come first, then everything else — each part alphabetical.
+    Folders with no catalog entry never match, so they stay behind."""
+    table = products_for(entity)
+    filenames = [Path(f).name.lower() for f in source_files]
+
+    def matches(name: str) -> bool:
+        ext = str(table.get(name, {}).get("ext", "")).lower()
+        return bool(ext) and any(fn.endswith(ext) for fn in filenames)
+
+    names = product_names(entity)
+    return [n for n in names if matches(n)] + [n for n in names if not matches(n)]
+
+
 def create_product(entity, product_type: str) -> Path:
     """Create the empty product folder ``export/<product_type>/`` so it
     shows on the Export page before the first publish. Any camelCase name is
