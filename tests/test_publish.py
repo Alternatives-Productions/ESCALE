@@ -15,6 +15,7 @@ from escale.core.publish import (
     add_product_type,
     create_product,
     file_minor,
+    find_publish,
     latest_version,
     list_products,
     list_publishes,
@@ -24,6 +25,7 @@ from escale.core.publish import (
     products_for,
     publish,
     publish_filename,
+    set_published,
     split_extension,
     suggest_products,
 )
@@ -335,6 +337,51 @@ def test_publish_multiple_files_share_the_minor(asset, tmp_path):
     names = sorted(f.name for f in info.files)
     assert names == ["a_v001.usd", "b_v001.bgeo.sc"]
     assert len(list_publishes(asset, "usdModeling")) == 1
+
+
+# --- the PUBLISHED tag ---
+
+def test_set_published_flags_one_version(asset, source_file):
+    publish(asset, "usdModeling", [source_file])
+    publish(asset, "usdModeling", [source_file])
+    assert not any(p.published for p in list_publishes(asset))
+    info = set_published(asset, "usdModeling", Version(1, 1), user="a.rourke")
+    assert info.published is True
+    listed = list_publishes(asset, "usdModeling")
+    assert [(p.version.text, p.published) for p in listed] == [("v01.001", True), ("v01.002", False)]
+    meta = Config.get_entity_metadata(info.path)["publishes"]["v001"]
+    assert meta["published"] is True and meta["published_by"] == "a.rourke"
+    assert meta["comment"] == "" and meta["files"] == ["geo_v001.usd"]   # the note kept
+    assert find_publish(asset, "usdModeling", "v01.001").published
+
+
+def test_set_published_is_not_exclusive_and_can_be_unset(asset, source_file):
+    publish(asset, "usdModeling", [source_file])
+    publish(asset, "usdModeling", [source_file])
+    set_published(asset, "usdModeling", (1, 1))
+    set_published(asset, "usdModeling", (1, 2))
+    assert [p.published for p in list_publishes(asset)] == [True, True]
+    set_published(asset, "usdModeling", (1, 1), published=False)
+    assert [p.published for p in list_publishes(asset)] == [False, True]
+    meta = Config.get_entity_metadata(asset.export_path() / "usdModeling" / "v01")
+    assert "published_by" not in meta["publishes"]["v001"]
+
+
+def test_set_published_unknown_version_raises(asset, source_file):
+    publish(asset, "usdModeling", [source_file])
+    with pytest.raises(PublishError, match="No publish v03.001"):
+        set_published(asset, "usdModeling", "v03.001")
+    with pytest.raises(PublishError):
+        set_published(asset, "abcModeling", (1, 1))
+
+
+def test_set_published_on_a_legacy_folder_keeps_its_note(asset):
+    d = _legacy_publish(asset, "usdModeling", "v0003", ["old.usd"],
+                        version=3, comment="old style", user="a.rourke")
+    info = set_published(asset, "usdModeling", (3, 0))
+    assert info.published and info.path == d
+    listed = list_publishes(asset, "usdModeling")[0]
+    assert listed.published and listed.comment == "old style" and listed.user == "a.rourke"
 
 
 # --- older layouts on disk ---

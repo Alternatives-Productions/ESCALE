@@ -92,6 +92,9 @@ _META_FILENAME = ".escale.yaml"
 PUBLISHES_KEY = "publishes"        # sidecar of a major folder: {"v003": {...}}
 
 
+PUBLISHED_KEY = "published"        # per-minor flag: the version in use downstream
+
+
 @dataclass
 class PublishInfo:
     product_type: str
@@ -101,6 +104,7 @@ class PublishInfo:
     date: datetime
     comment: str = ""
     user: str = ""
+    published: bool = False    # the PUBLISH tag: in a shot package / the final USD package
 
 
 def _kind(entity) -> str:
@@ -433,11 +437,62 @@ def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]
                         date=_resolve_date(entry, version_dir, files),
                         comment=str(entry.get("comment", "") or ""),
                         user=str(entry.get("user", "") or ""),
+                        published=bool(entry.get(PUBLISHED_KEY, False)),
                     )
                 )
 
     results.sort(key=lambda p: (p.product_type, p.version))
     return results
+
+
+def find_publish(entity, product_type: str, version) -> PublishInfo | None:
+    """The publish *version* (a Version, ``"v02.003"`` or a tuple) of a
+    product, or ``None``."""
+    version = _as_version(version)
+    return next((p for p in list_publishes(entity, product_type)
+                 if p.version == version), None)
+
+
+def _as_version(version) -> Version:
+    return Version(version) if isinstance(version, (tuple, list)) else Version.parse(version)
+
+
+def set_published(entity, product_type: str, version, published: bool = True,
+                  user: str = "") -> PublishInfo:
+    """Set (or remove) the **PUBLISH** tag on one version — the one that sits
+    in a shot package or in the final USD package, as opposed to the other
+    versions of the product that were exported but are not in use. The tag
+    lives in the major folder's sidecar under the minor (``published:
+    true``, plus who set it and when); several versions of a product may
+    carry it, and LATEST is unrelated. Raises :class:`PublishError` when
+    the version does not exist."""
+    info = find_publish(entity, product_type, version)
+    if info is None:
+        raise PublishError(
+            f"No publish {_as_version(version).text} of {product_type} on {entity.full_name}")
+    meta = Config.get_entity_metadata(info.path)
+    publishes = meta.get(PUBLISHES_KEY)
+    if not isinstance(publishes, dict):
+        publishes = {}
+    key = _minor_key(info.version.minor)
+    entry = publishes.get(key)
+    if not isinstance(entry, dict):
+        # a folder published before minors existed: keep its note with the flag
+        entry = {k: meta[k] for k in ("comment", "user", "date", "files")
+                 if k in meta} if not publishes else {}
+    entry[PUBLISHED_KEY] = bool(published)
+    if published:
+        entry["published_by"] = user
+        entry["published_date"] = datetime.now().isoformat()
+    else:
+        entry.pop("published_by", None)
+        entry.pop("published_date", None)
+    publishes[key] = entry
+    Config.set_entity_metadata(info.path, {PUBLISHES_KEY: publishes})
+    log.info("%s %s %s: published=%s", entity.full_name, product_type,
+             info.version.text, bool(published))
+    info.published = bool(published)
+    return info
 
 
 def _resolve_date(meta: dict, version_dir: Path, files: list | None = None) -> datetime:

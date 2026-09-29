@@ -40,6 +40,7 @@ from escale.gui.widgets import (
     label,
     LatestTag,
     PathBar,
+    PublishedTag,
     swap_widget,
     Tag,
     vstr,
@@ -50,7 +51,7 @@ _FMT_NAMES = {"usd": "USD", "abc": "ABC", "exr": "EXR", "tex": "TEX",
 
 # Table columns after VERSION (a stretch): fixed widths shared by the header
 # and every VersionRow — keep the two in sync through this one table.
-_COLUMNS = (("TYPE", 96), ("NOTE", 0), ("PUBLISHED", 122), ("BY", 36))
+_COLUMNS = (("TYPE", 96), ("NOTE", 0), ("DATE", 122), ("BY", 36))
 _ROW_MARGINS = (38, 0, 16, 0)
 _ROW_SPACING = 12
 
@@ -96,6 +97,8 @@ class VersionRow(DragOut, QFrame):
         name_wrap.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
         if latest:
             name_wrap.addWidget(LatestTag(), 0, Qt.AlignmentFlag.AlignVCenter)
+        if info.published:
+            name_wrap.addWidget(PublishedTag(), 0, Qt.AlignmentFlag.AlignVCenter)
         name_wrap.addStretch(1)
         name_host = QWidget()
         name_host.setLayout(name_wrap)
@@ -127,11 +130,11 @@ class VersionRow(DragOut, QFrame):
             note.setToolTip(info.comment)
         lay.addWidget(note, 30)
 
-        # PUBLISHED — date and hour
+        # DATE — date and hour of the export
         when = label(info.date.strftime(DATE_FMT), "dim")
         when.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11.5px;'
                            f"color: {theme.MUTE};")
-        when.setFixedWidth(widths["PUBLISHED"])
+        when.setFixedWidth(widths["DATE"])
         lay.addWidget(when)
 
         # BY — the publisher's avatar
@@ -179,6 +182,7 @@ class ExportPage(QWidget):
     product_create_requested = Signal(str)      # a catalog product type -> its folder
     product_custom_requested = Signal()         # the New product type dialog
     publish_requested = Signal(str)             # Publish… preset to this product
+    published_requested = Signal(object, object, bool)   # product, info, on/off
     files_dropped = Signal(list, object)        # local file paths, product name | None
 
     def __init__(self, window, parent=None):
@@ -483,6 +487,10 @@ class ExportPage(QWidget):
         menu.addAction("Import").triggered.connect(
             lambda *_: self.import_requested.emit(product, info))
         menu.addSeparator()
+        menu.addAction("Unset publish" if info.published else "Set as publish"
+                       ).triggered.connect(
+            lambda *_: self.published_requested.emit(product, info, not info.published))
+        menu.addSeparator()
         menu.addAction(f"Publish to {product.name}…").triggered.connect(
             lambda *_: self.publish_requested.emit(product.name))
         menu.exec(pos)
@@ -562,6 +570,8 @@ class ExportPage(QWidget):
             top.addWidget(label(vstr(info.version), "mono strong"))
             if latest:
                 top.addWidget(LatestTag())
+            if info.published:
+                top.addWidget(PublishedTag())
             top.addStretch(1)
             size = sum(f.stat().st_size for f in info.files if f.exists())
             n = len(info.files)
@@ -604,3 +614,26 @@ class ExportPage(QWidget):
         lay.addStretch(1)
         scroll.setWidget(host)
         self._insp_lay.addWidget(scroll, 1)
+
+        # bottom right: the PUBLISH tag toggle for the selected version — the
+        # one in a shot package / the final USD package (vault note *Publishes*)
+        cur = next((v for v in product.versions if v.version == picked), product.latest)
+        foot = QWidget()
+        foot.setObjectName("insp-foot")
+        foot.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        foot.setStyleSheet(
+            f"#insp-foot {{ border-top: 1px solid {theme.LINE}; background: {theme.PANEL}; }}")
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(18, 10, 18, 12)
+        fl.setSpacing(10)
+        fl.addWidget(label(vstr(cur.version), "mono dim small"))
+        fl.addStretch(1)
+        pub = btn("Unset publish" if cur.published else "Set as publish",
+                  "check", sm=True, good=not cur.published)
+        pub.setToolTip("The version in use downstream — in a shot package "
+                       "or the final USD package")
+        pub.clicked.connect(
+            lambda _=False, pr=product, inf=cur:
+            self.published_requested.emit(pr, inf, not inf.published))
+        fl.addWidget(pub)
+        self._insp_lay.addWidget(foot)

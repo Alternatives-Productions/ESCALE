@@ -36,6 +36,7 @@ from escale.core.publish import product_ext as core_product_ext
 from escale.core.publish import product_names as core_product_names
 from escale.core.publish import products_for as core_products_for
 from escale.core.publish import publish as core_do_publish
+from escale.core.publish import set_published as core_set_published
 from escale.core.publish import suggest_products as core_suggest_products
 from escale.core.entity import DEFAULT_TASK, Asset, Shot
 from escale.core.exceptions import EscaleError, PluginError
@@ -168,6 +169,7 @@ class MainWindow(QMainWindow):
         self.export_page.product_create_requested.connect(self.create_product)
         self.export_page.product_custom_requested.connect(self.create_custom_product)
         self.export_page.publish_requested.connect(self.publish)
+        self.export_page.published_requested.connect(self.set_published)
         self.export_page.files_dropped.connect(self.publish_files)
         self._add_page("export", self.export_page)
 
@@ -459,6 +461,27 @@ class MainWindow(QMainWindow):
 
     def import_product(self, product, info) -> None:
         self.toast("Import lands with the DCC plugins — open the folder for now")
+
+    def set_published(self, product, info, published: bool) -> None:
+        """Export page (version right-click, or the inspector's bottom-right
+        button): tag *info* PUBLISH — the version in a shot package or the
+        final USD package — or take the tag off."""
+        vm = self.entity
+        if vm is None:
+            return
+        try:
+            core_set_published(vm.entity, product.name, info.version, published,
+                               user=self.user_settings.get("login", ""))
+        except EscaleError as exc:
+            log.warning("set published failed: %s", exc)
+            QMessageBox.warning(self, "Publish tag", str(exc))
+            return
+        vm.invalidate()
+        self.export_page.sel_name = product.name
+        self.export_page.sel_version = info.version
+        self.toast(f"{product.name} {vstr(info.version)} · "
+                   f"{'PUBLISH tag set' if published else 'PUBLISH tag removed'}")
+        self.render()
 
     def _ctx(self) -> tuple[str, str]:
         vm = self.entity
