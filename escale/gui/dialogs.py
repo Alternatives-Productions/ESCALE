@@ -114,6 +114,18 @@ def field(label_text: str, widget: QWidget, hint: str = "") -> QWidget:
     return box
 
 
+def _stack(*widgets: QWidget, spacing: int = 4) -> QWidget:
+    """Widgets stacked tightly (a control and the hint under it), so the
+    hint lives inside the field's block instead of taking a body slot."""
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(spacing)
+    for w in widgets:
+        lay.addWidget(w)
+    return box
+
+
 def line_edit(placeholder: str = "", mono: bool = False, text: str = "") -> QLineEdit:
     e = QLineEdit(text)
     e.setPlaceholderText(placeholder)
@@ -138,6 +150,7 @@ class PillRow(QWidget):
         super().__init__(parent)
         self._value = value
         self._mono = mono
+        self._wrap = wrap
         self._options = options
         if wrap:
             # many options (the product catalog): a uniform grid that folds
@@ -157,6 +170,18 @@ class PillRow(QWidget):
         if not wrap:
             lay.addStretch(1)
         self._sync()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._wrap:
+            # A flow grid's height depends on its width, and that dependency
+            # does not survive the nested box layouts of a dialog (group ->
+            # stack -> field -> body): the parents would give it one row's
+            # height and clip the rest. Claim the room from the real width.
+            h = self.layout().heightForWidth(self.width())
+            if h > 0 and h != self.minimumHeight():
+                self.setMinimumHeight(h)
+                self.updateGeometry()
 
     def value(self) -> str:
         return self._value
@@ -185,6 +210,51 @@ class PillRow(QWidget):
                     f"padding: 6px 12px; font-weight: 600; {font} }}"
                     f"QPushButton:hover {{ color: {theme.INK};"
                     f"border-color: {theme.LINE2}; }}")
+
+
+class GroupedPillRow(QWidget):
+    """Several `PillRow` grids under small headers, one selection across
+    them all — the product picker grouped by format (USD · ABC · BGEO…).
+    *groups* is ``[(label, hue, [(id, text), …]), …]`` in display order;
+    picking a pill in one group clears the others. Same API as `PillRow`:
+    ``value()``, ``set_value()``, ``changed``."""
+
+    changed = Signal(str)
+
+    def __init__(self, groups: list, value: str, mono: bool = True, parent=None):
+        super().__init__(parent)
+        self._value = value
+        self._rows: list[PillRow] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        for glabel, hue, options in groups:
+            if not options:
+                continue
+            head = label(glabel, "faint small")
+            head.setStyleSheet(
+                f'font-family: "{theme.MONO}"; font-size: 11px; font-weight: 700;'
+                f"letter-spacing: 0.5px; color: {hue or theme.MUTE};")
+            lay.addWidget(head)
+            row = PillRow([(oid, text, hue) for oid, text in options],
+                          value if any(oid == value for oid, _ in options) else "",
+                          mono=mono, wrap=True)
+            row.changed.connect(self._picked)
+            self._rows.append(row)
+            lay.addWidget(row)
+
+    def _picked(self, value: str) -> None:
+        self.set_value(value, emit=True)
+
+    def value(self) -> str:
+        return self._value
+
+    def set_value(self, value: str, emit: bool = False) -> None:
+        self._value = value
+        for row in self._rows:
+            row.set_value(value if value in row._buttons else "")
+        if emit:
+            self.changed.emit(value)
 
 
 class NamePreview(QFrame):
@@ -636,8 +706,9 @@ class PublishFilesDialog(Modal):
     """The Publish dialog — for the latest scene file (the Publish button)
     or for files dropped on the Export page: *which product is this, and is
     it a minor or a major?* The file names, the product types as a wrapping
-    pill grid (the ones whose catalog extension matches the files come
-    first — `suggest_products` — with a live ``.usd · modeling`` hint), the
+    pill grid **grouped by format** (USD · ABC · BGEO…, *formats* =
+    ``{product: bucket}``; the groups whose format matches the files come
+    first — `suggest_products` order — with a live ``.usd · modeling`` hint), the
     step — **Minor** (files added to the current major folder, ``v02.004``)
     or **Major** (a new folder, ``v03.001``) — previewing the version each
     would write for the chosen product (*nexts*: ``{product: {"minor":
@@ -653,7 +724,7 @@ class PublishFilesDialog(Modal):
 
     def __init__(self, parent, entity_name: str, filenames: list[str],
                  products: list[str], hints: dict | None = None,
-                 nexts: dict | None = None):
+                 nexts: dict | None = None, formats: dict | None = None):
         super().__init__(parent, "Publish", f"{entity_name} · publish", wide=True)
         self.result_data = None
         self._hints = hints or {}
@@ -668,21 +739,19 @@ class PublishFilesDialog(Modal):
             f"background: {theme.BG}; border-radius: 8px; padding: 8px 10px;")
         self.body.addWidget(field(f"{n} file{'s' if n != 1 else ''}", files,
                                   "copied into export/<product>/v02/ as name_v003.ext"))
-        self.options = PillRow([(p, p, None) for p in products], products[0],
-                               mono=True, wrap=True)
-        self.body.addWidget(field("Product", self.options,
-                                  "matching formats first"))
+        self.options = GroupedPillRow(
+            self._grouped(products, formats or {}), products[0], mono=True)
         self.hint = label(self._hints.get(products[0], ""), "faint small")
         self.hint.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
-        self.body.addWidget(self.hint)
+        self.body.addWidget(field("Product", _stack(self.options, self.hint),
+                                  "by format · matching formats first"))
         self.step = PillRow([(b, self._STEP_TEXT[b], None) for b in self.STEPS],
                             self.STEPS[0])
-        self.body.addWidget(field("Step", self.step))
         self.step_hint = label("", "faint small")
         self.step_hint.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
-        self.body.addWidget(self.step_hint)
+        self.body.addWidget(field("Step", _stack(self.step, self.step_hint)))
         self.options.changed.connect(self._sync_hints)
         self.step.changed.connect(self._sync_hints)
         self.comment = line_edit("Publish note (optional)")
@@ -698,6 +767,17 @@ class PublishFilesDialog(Modal):
         self.foot.addWidget(submit)
         self.comment.setFocus()
         self._sync_hints()
+
+    @staticmethod
+    def _grouped(products: list[str], formats: dict) -> list:
+        """``[(label, hue, [(product, product), …]), …]`` — one group per
+        format bucket, in order of first appearance (so the matching
+        formats stay first), the pills in the given order inside."""
+        groups: dict[str, list] = {}
+        for p in products:
+            groups.setdefault(str(formats.get(p) or "other"), []).append((p, p))
+        return [(bucket.upper(), theme.FMT_COLORS.get(bucket), opts)
+                for bucket, opts in groups.items()]
 
     def _sync_hints(self, *_) -> None:
         product = self.options.value()
