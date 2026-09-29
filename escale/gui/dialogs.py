@@ -358,8 +358,10 @@ class NewTaskDialog(Modal):
 
 class NewProductDialog(Modal):
     """A custom product type for the project (Export page → right-click →
-    New product → Custom…): camelCase name, file format, owning department.
-    Names already in the catalog or on disk are refused live."""
+    New product → Custom…): camelCase name and owning department. The file
+    format is implicit in the name (``usdGroom`` publishes ``.usd`` —
+    `publish.product_ext`) and previewed live under the field. Names
+    already in the catalog or on disk are refused live."""
 
     def __init__(self, parent, entity_name: str, kind: str, existing: list[str],
                  departments: list[str]):
@@ -370,11 +372,13 @@ class NewProductDialog(Modal):
         self.name.textChanged.connect(lambda _: self._sync())
         self.body.addWidget(field("Product", self.name,
                                   "camelCase · format first, then what: usdGroom, abcCrowd"))
+        self.fmt = label("", "faint small")
+        self.fmt.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        self.body.addWidget(self.fmt)
         self.hint = label("", "faint small")
         self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
         self.body.addWidget(self.hint)
-        self.ext = line_edit(".usd", mono=True)
-        self.body.addWidget(field("Format", self.ext, "file extension · .usd, .abc, .bgeo.sc"))
         self.dept = None
         if departments:
             self.dept = PillRow([(dp, dp, None) for dp in departments], departments[0],
@@ -391,11 +395,14 @@ class NewProductDialog(Modal):
         self._sync()
 
     def _sync(self) -> None:
+        from escale.core.publish import product_ext
         name = self.name.text().strip()
         ok = bool(_CAMEL_RE.match(name))
         exists = name in self._existing
         mark_state(self.name, "" if name == "" else
                    ("valid" if ok and not exists else "invalid"))
+        ext = product_ext(name) if ok else ""
+        self.fmt.setText(f"publishes {ext} files" if ext else "")
         self.hint.setText("already exists" if exists else
                           ("" if ok or name == "" else "camelCase: start lowercase, no spaces"))
         self.create.setEnabled(ok and not exists)
@@ -403,7 +410,6 @@ class NewProductDialog(Modal):
     def _create(self) -> None:
         self.result_data = {
             "name": self.name.text().strip(),
-            "ext": self.ext.text().strip(),
             "dept": self.dept.value() if self.dept is not None else "",
         }
         self.accept()

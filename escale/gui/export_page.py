@@ -25,6 +25,7 @@ from qtpy.QtWidgets import (
 from escale.gui import icons, theme
 from escale.core.publish import products_for
 from escale.gui.browser import DATE_FMT, _global_pos, cap
+from escale.gui.viewmodel import file_formats
 from escale.gui.widgets import (
     Avatar,
     btn,
@@ -39,7 +40,6 @@ from escale.gui.widgets import (
     label,
     LatestTag,
     PathBar,
-    rel_time,
     swap_widget,
     Tag,
     vstr,
@@ -48,11 +48,18 @@ from escale.gui.widgets import (
 _FMT_NAMES = {"usd": "USD", "abc": "ABC", "exr": "EXR", "tex": "TEX",
               "mov": "MOV", "ma": "MA", "fbx": "FBX", "bgeo": "BGEO"}
 
+# Table columns after VERSION (a stretch): fixed widths shared by the header
+# and every VersionRow — keep the two in sync through this one table.
+_COLUMNS = (("TYPE", 96), ("NOTE", 0), ("PUBLISHED", 122), ("BY", 36))
+_ROW_MARGINS = (38, 0, 16, 0)
+_ROW_SPACING = 12
+
 
 class VersionRow(DragOut, QFrame):
-    """One publish of a product: version, LATEST tag, files, who, when, size.
-    Draggable out: the publish's files as URLs (file manager copies them,
-    Houdini's network editor makes the node)."""
+    """One publish of a product: version (major.minor), the real type of its
+    files, the note, date and hour, and who published it. Draggable out:
+    the publish's files as URLs (file manager copies them, Houdini's network
+    editor makes the node)."""
 
     clicked = Signal()
     opened = Signal()
@@ -69,49 +76,74 @@ class VersionRow(DragOut, QFrame):
             + ("" if selected else
                f"VersionRow:hover {{ background: {theme.HOVER}; }}"))
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(38, 0, 16, 0)
-        lay.setSpacing(12)
+        lay.setContentsMargins(*_ROW_MARGINS)
+        lay.setSpacing(_ROW_SPACING)
+        widths = dict(_COLUMNS)
+
+        # VERSION — major.minor, as the scene files
         ico = QLabel()
         ico.setPixmap(icons.icon_pixmap(
             "box", theme.RED if selected else theme.FMT_COLORS.get(fmt, theme.FAINT), 16))
         lay.addWidget(ico)
         name_wrap = QHBoxLayout()
-        name_wrap.setSpacing(8)
-        name = ElidedLabel(vstr(info.version))
+        name_wrap.setContentsMargins(0, 0, 0, 0)
+        name_wrap.setSpacing(14)
+        # a plain label, not ElidedLabel: its Ignored size policy collapses
+        # to zero width beside a stretch and the version never showed
+        name = label(vstr(info.version) or "\u2014")
         name.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
-        name_wrap.addWidget(name)
+        name_wrap.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
         if latest:
-            name_wrap.addWidget(LatestTag())
+            name_wrap.addWidget(LatestTag(), 0, Qt.AlignmentFlag.AlignVCenter)
         name_wrap.addStretch(1)
         name_host = QWidget()
         name_host.setLayout(name_wrap)
-        lay.addWidget(name_host, 20)
+        n = len(info.files)
+        name_host.setToolTip(f"{n} file{'s' if n != 1 else ''} in {info.path}")
+        lay.addWidget(name_host, 14)
+
+        # TYPE — read from the published files themselves, not the product
         fmt_host = QWidget()
         fl = QHBoxLayout(fmt_host)
         fl.setContentsMargins(0, 0, 0, 0)
-        fl.addWidget(FmtTag(fmt), 0, Qt.AlignmentFlag.AlignVCenter)
+        fl.setSpacing(4)
+        kinds = file_formats(info.files)
+        for text, bucket in kinds[:2]:
+            fl.addWidget(Tag(text, theme.FMT_COLORS.get(bucket, theme.MUTE), mono=True),
+                         0, Qt.AlignmentFlag.AlignVCenter)
+        if len(kinds) > 2:
+            fl.addWidget(label(f"+{len(kinds) - 2}", "dim small"))
+        if not kinds:
+            fl.addWidget(label("\u2014", "dim"))
         fl.addStretch(1)
-        fmt_host.setFixedWidth(64)
+        fmt_host.setFixedWidth(widths["TYPE"])
+        fmt_host.setToolTip(" \u00b7 ".join(t for t, _b in kinds))
         lay.addWidget(fmt_host)
-        files = label(f"{len(info.files)} file{'s' if len(info.files) != 1 else ''}", "dim")
-        files.setFixedWidth(92)
-        lay.addWidget(files)
-        note = ElidedLabel(info.comment or "—", "dim")
-        note.setFixedWidth(124)
-        lay.addWidget(note)
-        userw = QWidget()
-        ul = QHBoxLayout(userw)
-        ul.setContentsMargins(0, 0, 0, 0)
-        ul.setSpacing(8)
-        ul.addWidget(Avatar(info.user or "?", 18))
-        ul.addWidget(ElidedLabel(info.date.strftime(DATE_FMT), "dim"), 1)
-        lay.addWidget(userw, 10)
-        total = label(fmt_bytes(sum(f.stat().st_size for f in info.files
-                                    if f.exists())), "dim")
-        total.setFixedWidth(70)
-        total.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        lay.addWidget(total)
+
+        # NOTE — elided here, whole in the inspector card
+        note = ElidedLabel(info.comment or "\u2014", "dim")
+        if info.comment:
+            note.setToolTip(info.comment)
+        lay.addWidget(note, 30)
+
+        # PUBLISHED — date and hour
+        when = label(info.date.strftime(DATE_FMT), "dim")
+        when.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11.5px;'
+                           f"color: {theme.MUTE};")
+        when.setFixedWidth(widths["PUBLISHED"])
+        lay.addWidget(when)
+
+        # BY — the publisher's avatar
+        who = QWidget()
+        wl = QHBoxLayout(who)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.addStretch(1)
+        av = Avatar(info.user or "?", 22)
+        av.setToolTip(info.user or "Unknown user")
+        wl.addWidget(av, 0, Qt.AlignmentFlag.AlignVCenter)
+        who.setFixedWidth(widths["BY"])
+        lay.addWidget(who)
 
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
@@ -339,18 +371,19 @@ class ExportPage(QWidget):
             f"background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE};"
             f"border-top-left-radius: 12px; border-top-right-radius: 12px;")
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(16, 0, 16, 0)
-        hl.setSpacing(12)
-        hl.addWidget(label("VERSION", "sec-title"), 20)
-        for text, width in (("FORMAT", 64), ("FILES", 92), ("NOTE", 124)):
+        # same margins as the rows, plus the 16px icon + spacing before VERSION
+        hl.setContentsMargins(_ROW_MARGINS[0] + 16 + _ROW_SPACING, 0, _ROW_MARGINS[2], 0)
+        hl.setSpacing(_ROW_SPACING)
+        hl.addWidget(label("VERSION", "sec-title"), 14)
+        for text, width in _COLUMNS:
             col = label(text, "sec-title")
-            col.setFixedWidth(width)
-            hl.addWidget(col)
-        hl.addWidget(label("PUBLISHED", "sec-title"), 10)
-        size_h = label("SIZE", "sec-title")
-        size_h.setFixedWidth(70)
-        size_h.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        hl.addWidget(size_h)
+            if text == "BY":
+                col.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if width:
+                col.setFixedWidth(width)
+                hl.addWidget(col)
+            else:
+                hl.addWidget(col, 30)
         tl.addWidget(head)
 
         # one group per product folder — the export/<product>/ on disk
@@ -531,7 +564,9 @@ class ExportPage(QWidget):
                 top.addWidget(LatestTag())
             top.addStretch(1)
             size = sum(f.stat().st_size for f in info.files if f.exists())
-            top.addWidget(label(fmt_bytes(size), "dim small"))
+            n = len(info.files)
+            top.addWidget(label(f"{n} file{'s' if n != 1 else ''} \u00b7 {fmt_bytes(size)}",
+                                "dim small"))
             cl.addLayout(top)
             if info.comment:
                 msg = label(info.comment, "dim small")
