@@ -391,6 +391,18 @@ class LatestTag(QLabel):
         )
 
 
+class PublishedTag(QLabel):
+    """PUBLISH — the export version in use downstream (a shot package, the
+    final USD package). Green: the Done colour, a state not a signal."""
+
+    def __init__(self, parent=None):
+        super().__init__("PUBLISH", parent)
+        self.setStyleSheet(
+            f"color: white; background: {theme.OK}; border-radius: 5px;"
+            f"padding: 1px 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
+        )
+
+
 class Avatar(QLabel):
     """Round initials with a stable pastel per user name."""
 
@@ -419,7 +431,10 @@ class Avatar(QLabel):
 # ---------------------------------------------------------------------------
 
 def btn(text: str = "", icon_name: str = "", primary: bool = False,
-        sm: bool = False, ghost: bool = False, accent: bool = False) -> QPushButton:
+        sm: bool = False, ghost: bool = False, accent: bool = False,
+        good: bool = False) -> QPushButton:
+    """A button: plain, ``primary`` / ``accent`` (red), ``ghost`` (outline),
+    ``good`` (green — a positive state such as the PUBLISH tag), ``sm``."""
     b = QPushButton(text)
     cls = ["btn2"]
     if primary:
@@ -430,9 +445,11 @@ def btn(text: str = "", icon_name: str = "", primary: bool = False,
         cls = ["ghost"]
     if accent:
         cls = ["accent"]
+    if good:
+        cls = ["good"] + (["sm"] if sm else [])
     set_cls(b, " ".join(cls))
     if icon_name:
-        color = "white" if (primary or accent) else theme.MUTE
+        color = "white" if (primary or accent or good) else theme.MUTE
         b.setIcon(icons.icon(icon_name, color, 15))
         b.setIconSize(QSize(15, 15))
     b.setCursor(Qt.CursorShape.PointingHandCursor)
