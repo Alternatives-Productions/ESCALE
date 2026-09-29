@@ -31,6 +31,7 @@ from escale.core import user_settings as core_user
 from escale.core import versioning
 from escale.core.publish import add_product_type as core_add_product_type
 from escale.core.publish import create_product as core_create_product
+from escale.core.publish import next_version as core_next_publish
 from escale.core.publish import product_names as core_product_names
 from escale.core.publish import products_for as core_products_for
 from escale.core.publish import publish as core_do_publish
@@ -592,50 +593,34 @@ class MainWindow(QMainWindow):
         self.render()
 
     def publish(self, product=None) -> None:
-        """Publish the current latest scene file into ``export/<product>/``.
-        *product* (a str) preselects the product type — the Export page's
-        *Publish to X…*; a button's ``clicked(bool)`` lands here too, hence
-        the type check."""
+        """Publish the current latest scene file into ``export/<product>/``
+        — the same dialog as dropped files (`publish_files`). *product* (a
+        str) preselects the product type — the Export page's *Publish to
+        X…*; a button's ``clicked(bool)`` lands here too, hence the type
+        check."""
         vm = self.entity
         if vm is None:
             self.toast("Pick an asset or shot first")
             return
         dept, task = self._ctx()
-        # the catalog + the product folders already on disk, chosen one first
-        products = core_product_names(vm.entity)
-        if isinstance(product, str) and product in products:
-            products = [product] + [p for p in products if p != product]
-        dlg = SimplePrompt(self, "Publish", vm.full_name,
-                           "Publish note (optional)", "Publish",
-                           options=products, options_label="Product type")
-        if not dlg.exec() or dlg.result_data is None:
-            return
-        ptype = dlg.result_data["value"]
         versions = vm.versions_for(dept, task)
         if not versions:
             QMessageBox.warning(
                 self, "Publish",
                 f"Nothing to publish: no versions in {dept}/{task} yet.")
             return
-        try:
-            info = core_do_publish(
-                vm.entity, ptype, [versions[-1].path],
-                comment=dlg.result_data["comment"],
-                user=self.user_settings.get("login", ""))
-        except EscaleError as exc:
-            log.warning("publish failed: %s", exc)
-            QMessageBox.warning(self, "Publish", str(exc))
-            return
-        vm.invalidate()
-        self.toast(f"Published {ptype} {vstr(info.version)} → Export/{ptype}")
-        self.render()
+        self.publish_files([versions[-1].path],
+                           product if isinstance(product, str) else None)
 
     def publish_files(self, paths, product=None) -> None:
-        """Files dropped on the Export page: ask which product they are
-        (matching formats first; *product* — the line they landed on —
-        wins), then copy them into ``export/<product>/v####/``. *New product
-        type…* in the dialog runs `create_custom_product` and comes back
-        with the new type selected."""
+        """The Publish dialog for *paths* (the latest scene file, or files
+        dropped on the Export page): ask which product they are (matching
+        formats first; *product* — the line they landed on — wins) and
+        whether this is a **minor** publish (files added to the current
+        major folder, ``v02.004``) or a **major** one (a new ``v03/`` folder,
+        back to ``.001``), then copy them in as ``name_v004.ext``. *New
+        product type…* in the dialog runs `create_custom_product` and comes
+        back with the new type selected."""
         vm = self.entity
         if vm is None:
             self.toast("Pick an asset or shot first")
@@ -651,8 +636,10 @@ class MainWindow(QMainWindow):
                 products = [product] + [p for p in products if p != product]
             hints = {p: (f"{table[p].get('ext', '?')} · {table[p].get('dept', '?')}"
                          if p in table else "folder on disk") for p in products}
+            nexts = {p: {b: core_next_publish(vm.entity, p, b)
+                         for b in PublishFilesDialog.STEPS} for p in products}
             dlg = PublishFilesDialog(self, vm.full_name, [f.name for f in files],
-                                     products, hints)
+                                     products, hints, nexts)
             if not dlg.exec() or dlg.result_data is None:
                 return
             if dlg.result_data.get("new_product"):
@@ -666,9 +653,10 @@ class MainWindow(QMainWindow):
             info = core_do_publish(
                 vm.entity, ptype, files,
                 comment=dlg.result_data["comment"],
-                user=self.user_settings.get("login", ""))
+                user=self.user_settings.get("login", ""),
+                bump=dlg.result_data.get("bump") or "minor")
         except EscaleError as exc:
-            log.warning("publish (dropped files) failed: %s", exc)
+            log.warning("publish failed: %s", exc)
             QMessageBox.warning(self, "Publish", str(exc))
             return
         vm.invalidate()

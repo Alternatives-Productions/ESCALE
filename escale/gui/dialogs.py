@@ -24,7 +24,7 @@ from qtpy.QtWidgets import (
 from escale.core import layout as core_layout
 from escale.core import user_settings as core_user
 from escale.gui import icons, theme
-from escale.gui.widgets import btn, FlowGridLayout, label, set_cls
+from escale.gui.widgets import btn, FlowGridLayout, label, set_cls, vstr
 
 _CAMEL_RE = re.compile(r"^[a-z][a-zA-Z0-9]*$")
 _VARIANT_RE = re.compile(r"^[0-9]+[A-Z]?$")
@@ -627,20 +627,31 @@ class SimplePrompt(Modal):
 
 
 class PublishFilesDialog(Modal):
-    """Files dropped on the Export page: *which product is this?* The dropped
-    file names, the product types as a wrapping pill grid (the ones whose
-    catalog extension matches the files come first — `suggest_products` —
-    with a live ``.usd · modeling`` hint), a comment. *New product type…*
-    hands back ``{"new_product": True}`` so the shell can create one and
-    come back here."""
+    """The Publish dialog — for the latest scene file (the Publish button)
+    or for files dropped on the Export page: *which product is this, and is
+    it a minor or a major?* The file names, the product types as a wrapping
+    pill grid (the ones whose catalog extension matches the files come
+    first — `suggest_products` — with a live ``.usd · modeling`` hint), the
+    step — **Minor** (files added to the current major folder, ``v02.004``)
+    or **Major** (a new folder, ``v03.001``) — previewing the version each
+    would write for the chosen product (*nexts*: ``{product: {"minor":
+    Version, "major": Version}}``), a comment. *New product type…* hands
+    back ``{"new_product": True}`` so the shell can create one and come
+    back here."""
 
     _SHOWN = 6          # file names listed before "+ N more"
+    STEPS = ("minor", "major")
+    _STEP_TEXT = {"minor": "Minor", "major": "Major"}
+    _STEP_HINT = {"minor": "into the current major folder",
+                  "major": "a new take, a new folder"}
 
     def __init__(self, parent, entity_name: str, filenames: list[str],
-                 products: list[str], hints: dict | None = None):
-        super().__init__(parent, "Publish files", f"{entity_name} · publish", wide=True)
+                 products: list[str], hints: dict | None = None,
+                 nexts: dict | None = None):
+        super().__init__(parent, "Publish", f"{entity_name} · publish", wide=True)
         self.result_data = None
         self._hints = hints or {}
+        self._nexts = nexts or {}
         n = len(filenames)
         shown = filenames[:self._SHOWN]
         if n > self._SHOWN:
@@ -650,7 +661,7 @@ class PublishFilesDialog(Modal):
             f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};'
             f"background: {theme.BG}; border-radius: 8px; padding: 8px 10px;")
         self.body.addWidget(field(f"{n} file{'s' if n != 1 else ''}", files,
-                                  "copied into export/<product>/v####/"))
+                                  "copied into export/<product>/v02/ as name_v003.ext"))
         self.options = PillRow([(p, p, None) for p in products], products[0],
                                mono=True, wrap=True)
         self.body.addWidget(field("Product", self.options,
@@ -659,7 +670,15 @@ class PublishFilesDialog(Modal):
         self.hint.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
         self.body.addWidget(self.hint)
-        self.options.changed.connect(lambda v: self.hint.setText(self._hints.get(v, "")))
+        self.step = PillRow([(b, self._STEP_TEXT[b], None) for b in self.STEPS],
+                            self.STEPS[0])
+        self.body.addWidget(field("Step", self.step))
+        self.step_hint = label("", "faint small")
+        self.step_hint.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        self.body.addWidget(self.step_hint)
+        self.options.changed.connect(self._sync_hints)
+        self.step.changed.connect(self._sync_hints)
         self.comment = line_edit("Publish note (optional)")
         self.body.addWidget(field("Comment", self.comment, "optional"))
         new = btn("New product type…", ghost=True)
@@ -672,6 +691,15 @@ class PublishFilesDialog(Modal):
         submit.clicked.connect(self._submit)
         self.foot.addWidget(submit)
         self.comment.setFocus()
+        self._sync_hints()
+
+    def _sync_hints(self, *_) -> None:
+        product = self.options.value()
+        step = self.step.value()
+        self.hint.setText(self._hints.get(product, ""))
+        nxt = (self._nexts.get(product) or {}).get(step)
+        self.step_hint.setText(
+            (f"{vstr(nxt)}  ·  " if nxt else "") + self._STEP_HINT.get(step, ""))
 
     def _new_product(self) -> None:
         self.result_data = {"new_product": True}
@@ -680,6 +708,7 @@ class PublishFilesDialog(Modal):
     def _submit(self) -> None:
         self.result_data = {
             "value": self.options.value(),
+            "bump": self.step.value() or "minor",
             "comment": self.comment.text(),
         }
         self.accept()

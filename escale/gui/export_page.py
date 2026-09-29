@@ -1,6 +1,7 @@
 """Export page — one collapsible group per PRODUCT (the folders of the
 entity's export folder: ``usdModeling``, ``abcAnimation``…), its publishes
-as rows, and a versions inspector. Right-click adds a product from THE
+as rows (``v02.003`` — the major folder and the file's minor, see
+core/publish.py), and a versions inspector. Right-click adds a product from THE
 PROTOCOL's catalog or a custom one (see core/publish.py). Files dropped from
 the desktop are published: the page collects the paths (and the product
 line they landed on, if any) and emits ``files_dropped`` — the shell asks
@@ -155,7 +156,7 @@ class ExportPage(QWidget):
         self.filter = "all"
         self.query = ""
         self.sel_name = None                 # selected product
-        self.sel_version = None              # selected publish version (int) or None
+        self.sel_version = None              # selected publish Version or None
         self._open_groups: dict[str, bool] = {}
 
         lay = QHBoxLayout(self)

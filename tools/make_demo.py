@@ -73,10 +73,11 @@ def _publish_some(entity, dept_status: dict, rng, users):
         versions = list_versions(entity, dept, "main")
         if not versions:
             continue
-        for i in range(rng.randint(1, 2)):
+        for i in range(rng.randint(1, 3)):
             publish(entity, ptypes[0], [versions[-1].path],
                     comment=f"published from {dept}/main {versions[-1].version.text}",
-                    user=users[rng.randint(0, len(users) - 1)])
+                    user=users[rng.randint(0, len(users) - 1)],
+                    bump="major" if i and rng.random() < 0.4 else "minor")
 
 
 def _media_for_asset(asset, rng):
