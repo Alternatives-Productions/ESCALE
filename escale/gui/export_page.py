@@ -29,6 +29,7 @@ from escale.gui.widgets import (
     btn,
     ChipRow,
     clear_layout,
+    DragOut,
     ElidedLabel,
     EmptyState,
     fmt_bytes,
@@ -47,8 +48,10 @@ _FMT_NAMES = {"usd": "USD", "abc": "ABC", "exr": "EXR", "tex": "TEX",
               "mov": "MOV", "ma": "MA", "fbx": "FBX", "bgeo": "BGEO"}
 
 
-class VersionRow(QFrame):
-    """One publish of a product: version, LATEST tag, files, who, when, size."""
+class VersionRow(DragOut, QFrame):
+    """One publish of a product: version, LATEST tag, files, who, when, size.
+    Draggable out: the publish's files as URLs (file manager copies them,
+    Houdini's network editor makes the node)."""
 
     clicked = Signal()
     opened = Signal()
@@ -56,6 +59,7 @@ class VersionRow(QFrame):
 
     def __init__(self, info, fmt: str, latest: bool, selected: bool, parent=None):
         super().__init__(parent)
+        self.drag_paths = [str(f) for f in info.files]
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(48)
         self.setStyleSheet(
@@ -110,16 +114,28 @@ class VersionRow(QFrame):
 
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
+        if self._drag_press(event):          # left press: decided on release
+            return
         # emit last: the handler may rebuild the view and delete us
         if event.button() == Qt.MouseButton.RightButton:
             self.menu_requested.emit(_global_pos(event))
         else:
             self.clicked.emit()
 
+    def mouseMoveEvent(self, event) -> None:
+        super().mouseMoveEvent(event)
+        self._drag_move(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if self._drag_release(event):
+            self.clicked.emit()
+
     def mouseDoubleClickEvent(self, event) -> None:
         # no super(): QWidget's default re-sends the event as a press, which
         # would fire clicked (and a rebuild) a second time. Emit last.
         event.accept()
+        self._drag_cancel()
         if event.button() == Qt.MouseButton.LeftButton:
             self.opened.emit()
 
@@ -229,7 +245,10 @@ class ExportPage(QWidget):
         return None
 
     def dragEnterEvent(self, event) -> None:
-        if self.win.entity is not None and self._dropped_paths(event):
+        # event.source() is set for drags born in this app — our own rows
+        # being dragged out to a DCC; those must not come back as a publish
+        if (self.win.entity is not None and event.source() is None
+                and self._dropped_paths(event)):
             event.acceptProposedAction()
             self._set_drop_hint(True)
         else:

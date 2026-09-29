@@ -31,6 +31,7 @@ from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
     Avatar,
     ColumnGrip,
+    DragOut,
     ElidedLabel,
     EmptyState,
     FlowGridLayout,
@@ -84,7 +85,10 @@ _FOLDER_COLS = [("Status", 122, 520), ("Versions", 80, 0), ("Modified by", -1, 5
                 ("Date", DATE_W, 760)]
 
 
-class FileRow(QFrame):
+class FileRow(DragOut, QFrame):
+    """One file of the task folder. Draggable out (``drag_paths`` set by the
+    page): drop it on a file manager to copy, on Houdini to open/merge."""
+
     clicked = Signal()
     opened = Signal()
     menu_requested = Signal(object)   # global QPoint
@@ -174,16 +178,58 @@ class FileRow(QFrame):
 
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
+        if self._drag_press(event):          # left press: decided on release
+            return
         # emit last: the handler may rebuild the view and delete us
         if event.button() == Qt.MouseButton.RightButton:
             self.menu_requested.emit(_global_pos(event))
         elif event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
 
+    def mouseMoveEvent(self, event) -> None:
+        super().mouseMoveEvent(event)
+        self._drag_move(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if self._drag_release(event):
+            self.clicked.emit()
+
     def mouseDoubleClickEvent(self, event) -> None:
         # no super(): QWidget's default re-sends the event as a press, which
         # would fire clicked (and a rebuild) a second time. Emit last.
         event.accept()
+        self._drag_cancel()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.opened.emit()
+
+
+class FileCard(DragOut, QFrame):
+    """A file of the grid view; same click / double-click / drag-out
+    protocol as `FileRow`."""
+
+    clicked = Signal()
+    opened = Signal()
+
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+        if self._drag_press(event):
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+    def mouseMoveEvent(self, event) -> None:
+        super().mouseMoveEvent(event)
+        self._drag_move(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if self._drag_release(event):
+            self.clicked.emit()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        event.accept()
+        self._drag_cancel()
         if event.button() == Qt.MouseButton.LeftButton:
             self.opened.emit()
 
@@ -1027,6 +1073,7 @@ class BrowserPage(QWidget):
                 )
                 row.set_selected(bool(sel and sel.get("type") == "file"
                                       and sel.get("filename") == f.filename))
+                row.drag_paths = [str(f.path)]
                 row.clicked.connect(
                     lambda name=f.filename, ver=f.version: self.selection_changed.emit(
                         {"type": "file", "dept": dept, "task": task, "version": ver,
@@ -1052,7 +1099,8 @@ class BrowserPage(QWidget):
         sel = self.win.sel
         latest = next((f.filename for f in files if getattr(f, "conforms", True)), None)
         for v in files:
-            card = QFrame()
+            card = FileCard()
+            card.drag_paths = [str(v.path)]
             card.setObjectName("fcard")
             card.setCursor(Qt.CursorShape.PointingHandCursor)
             selected = bool(sel and sel.get("type") == "file"
@@ -1092,13 +1140,12 @@ class BrowserPage(QWidget):
             meta.addWidget(label(rel_time(v.date), "dim small"))
             body.addLayout(meta)
             cl.addLayout(body)
-            card.mousePressEvent = (
-                lambda e, ver=v.version, name=v.filename:
+            card.clicked.connect(
+                lambda ver=v.version, name=v.filename:
                 self.selection_changed.emit(
                     {"type": "file", "dept": dept, "task": task, "version": ver,
                      "filename": name}))
-            card.mouseDoubleClickEvent = (
-                lambda e, p=str(v.path): self.open_requested.emit(p))
+            card.opened.connect(lambda p=str(v.path): self.open_requested.emit(p))
             grid.addWidget(card)
         host.lay.addWidget(grid_host)
         host.lay.addStretch(1)
