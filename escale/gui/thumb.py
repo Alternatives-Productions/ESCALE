@@ -43,6 +43,18 @@ class ThumbWidget(QWidget):
     def set_radius(self, radius: int) -> None:
         self._radius = radius
 
+    def set_image(self, image) -> bool:
+        """Swap the placeholder for a real image (a preview that arrived
+        later, from a background job). False if it could not be read."""
+        if image is None or not Path(image).exists():
+            return False
+        pm = QPixmap(str(image))
+        if pm.isNull():
+            return False
+        self._pixmap = pm
+        self.update()
+        return True
+
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         return True
 

@@ -800,6 +800,117 @@ class PublishFilesDialog(Modal):
         self.accept()
 
 
+class NewIdentifierDialog(Modal):
+    """A custom media identifier for the project (Media page → right-click
+    → New identifier → Custom…): letters and digits, starting with a letter
+    (``QC``, ``turntable``, ``char04``). Names already in the catalog or on
+    disk are refused live, case-insensitively."""
+
+    _RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
+
+    def __init__(self, parent, entity_name: str, existing: list[str]):
+        super().__init__(parent, "New identifier", f"{entity_name} · media")
+        self.result_data = None
+        self._existing = {e.lower() for e in existing}
+        self.name = line_edit("QC", mono=True)
+        self.name.textChanged.connect(lambda _: self._sync())
+        self.hint = label("", "faint small")
+        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.body.addWidget(field(
+            "Identifier", _stack(self.name, self.hint),
+            "letters and digits · saved for every asset and shot"))
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create identifier", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.name.setFocus()
+        self._sync()
+
+    def _sync(self) -> None:
+        name = self.name.text().strip()
+        ok = bool(self._RE.match(name))
+        exists = name.lower() in self._existing
+        mark_state(self.name, "" if name == "" else
+                   ("valid" if ok and not exists else "invalid"))
+        self.hint.setText("already exists" if exists and name else
+                          ("" if ok or name == "" else
+                           "letters and digits only, starting with a letter"))
+        self.create.setEnabled(ok and not exists)
+
+    def _create(self) -> None:
+        self.result_data = {"name": self.name.text().strip()}
+        self.accept()
+
+
+class PublishMediaDialog(Modal):
+    """Media dropped on the Media page (or picked for *Publish to X…*):
+    *which identifier?* The dropped names (folders end in ``/`` and are
+    copied whole), the identifiers as pill grids grouped by family (3D ·
+    2D · Review · Custom · on disk — *groups* is ``[(family, [names])]``),
+    a line previewing the version it opens (*nexts* ``{identifier:
+    "v0004"}``), a comment. *New identifier…* hands back
+    ``{"new_identifier": True}`` so the shell can create one and come back."""
+
+    _SHOWN = 6
+
+    def __init__(self, parent, entity_name: str, names: list[str],
+                 groups: list, selected: str, nexts: dict | None = None):
+        super().__init__(parent, "Publish media", f"{entity_name} · media", wide=True)
+        self.result_data = None
+        self._nexts = nexts or {}
+        n = len(names)
+        shown = names[:self._SHOWN] + ([f"+ {n - self._SHOWN} more"] if n > self._SHOWN else [])
+        box = QLabel("\n".join(shown))
+        box.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};'
+            f"background: {theme.BG}; border-radius: 8px; padding: 8px 10px;")
+        self.body.addWidget(field(f"{n} item{'s' if n != 1 else ''}", box,
+                                  "copied into renders/<identifier>/v0004/"))
+        hues = {"3D": theme.TYPE_COLORS["render"], "2D": theme.TYPE_COLORS["mov"],
+                "Review": theme.TYPE_COLORS["playblast"],
+                "Custom": theme.TYPE_COLORS["still"]}
+        self.options = GroupedPillRow(
+            [(fam.upper(), hues.get(fam), [(i, i) for i in idents])
+             for fam, idents in groups], selected, mono=True)
+        self.hint = label("", "faint small")
+        self.hint.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        self.body.addWidget(field("Identifier", _stack(self.options, self.hint),
+                                  "media under one identifier version up"))
+        self.options.changed.connect(self._sync)
+        self.comment = line_edit("What is this version? (optional)")
+        self.body.addWidget(field("Comment", self.comment, "optional"))
+        new = btn("New identifier…", ghost=True)
+        new.clicked.connect(self._new_identifier)
+        self.foot.insertWidget(0, new)
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        submit = btn("Publish", accent=True)
+        submit.clicked.connect(self._submit)
+        self.foot.addWidget(submit)
+        self.comment.setFocus()
+        self._sync()
+
+    def _sync(self, *_) -> None:
+        ident = self.options.value()
+        nxt = self._nexts.get(ident)
+        self.hint.setText(f"{nxt}  ·  next version of {ident}" if nxt and ident else "")
+
+    def _new_identifier(self) -> None:
+        self.result_data = {"new_identifier": True}
+        self.accept()
+
+    def _submit(self) -> None:
+        if not self.options.value():
+            return
+        self.result_data = {"value": self.options.value(),
+                            "comment": self.comment.text()}
+        self.accept()
+
+
 class NewVariableDialog(Modal):
     def __init__(self, parent, existing_keys: set):
         super().__init__(parent, "New Variable", "Variables")

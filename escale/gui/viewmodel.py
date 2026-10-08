@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 # attributes EntityVM computes from disk on first access (see __getattr__)
 _LAZY = ("dept_order", "depts", "files", "dept_status", "dept_overrides",
          "task_status", "task_overrides", "completion", "total_versions",
-         "products", "media", "frames")
+         "products", "media", "identifiers", "loose_media", "frames")
 
 _FMT_BUCKETS = {
     ".usd": "usd", ".usda": "usd", ".usdc": "usd",
@@ -79,6 +79,18 @@ class ProductVM:
         self.dept = dept
         self.known = known                # in the catalog (built-in or project)
         self.versions = versions          # list[PublishInfo], ascending
+        self.latest = versions[-1] if versions else None
+
+
+class IdentifierVM:
+    """One media identifier folder (``renders/QC/``) and its versions; a
+    folder with no version yet has ``latest`` None."""
+
+    def __init__(self, name: str, family: str, versions: list, known: bool = True):
+        self.name = name
+        self.family = family              # 3D / 2D / Review / Custom / folder
+        self.known = known                # in the catalog (PROTOCOL or project)
+        self.versions = versions          # list[MediaVersion], ascending
         self.latest = versions[-1] if versions else None
 
 
@@ -171,6 +183,15 @@ class EntityVM:
                                            known=ptype in products_table))
 
         self.media = core_media.list_media(entity)
+        catalog = core_media.identifier_catalog(entity.project)
+        by_ident: dict[str, list] = {}
+        for v in core_media.list_media_versions(entity):
+            by_ident.setdefault(v.identifier, []).append(v)
+        self.identifiers = [
+            IdentifierVM(n, catalog.get(n, "folder"), by_ident.get(n, []),
+                         known=n in catalog)
+            for n in core_media.list_identifiers(entity)]
+        self.loose_media = core_media.loose_media(entity)
         meta = Config.get_entity_metadata(entity.path)
         self.frames = meta.get("frames") if isinstance(meta, dict) else None
         self._loaded = True
