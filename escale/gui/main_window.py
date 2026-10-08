@@ -15,6 +15,7 @@ from pathlib import Path
 from qtpy.QtCore import QUrl, Signal
 from qtpy.QtGui import QDesktopServices, QKeySequence, QShortcut
 from qtpy.QtWidgets import (
+    QFileDialog,
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
@@ -24,6 +25,7 @@ from qtpy.QtWidgets import (
 )
 
 from escale.core import layout as core_layout
+from escale.core import media as core_media
 from escale.core import plugins as core_plugins
 from escale.core import status as core_status
 from escale.core import templates as core_templates
@@ -46,9 +48,11 @@ from escale.gui.dialogs import (
     CreateAssetDialog,
     CreateShotDialog,
     NewDepartmentDialog,
+    NewIdentifierDialog,
     NewProductDialog,
     NewTaskDialog,
     PublishFilesDialog,
+    PublishMediaDialog,
     SimplePrompt,
 )
 from escale.gui.export_page import ExportPage
@@ -171,6 +175,10 @@ class MainWindow(QMainWindow):
         self.media_page = MediaPage(self)
         self.media_page.open_requested.connect(self.open_path)
         self.media_page.play_requested.connect(self.play_media)
+        self.media_page.identifier_create_requested.connect(self.create_identifier)
+        self.media_page.identifier_custom_requested.connect(self.create_custom_identifier)
+        self.media_page.publish_requested.connect(self.publish_media)
+        self.media_page.files_dropped.connect(self.publish_media_files)
         self._add_page("media", self.media_page)
 
         self.protocol_page = ProtocolPage(self)
@@ -455,9 +463,125 @@ class MainWindow(QMainWindow):
         log.debug("open in system: %s", path)
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
-    def play_media(self, item) -> None:
-        if item.path:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(item.path)))
+    def play_media(self, target) -> None:
+        """Open a media file in the system player — a Path, or a MediaItem
+        (its first real file: a sequence's first frame)."""
+        path = target if isinstance(target, (str, Path)) else (
+            getattr(target, "first", None) or getattr(target, "path", None))
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    # -- media: identifiers + versions (renders/<identifier>/v0003/) --------
+
+    def create_identifier(self, name: str) -> None:
+        """Media page → New identifier → a catalog one: make its (empty)
+        folder so it shows as a group before the first version."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        try:
+            core_media.create_identifier(vm.entity, name)
+        except EscaleError as exc:
+            log.warning("create identifier failed: %s", exc)
+            self.toast(str(exc))
+            return
+        vm.invalidate()
+        self.media_page.sel_name = name
+        self.media_page.sel_version = None
+        self.toast(f"Created identifier · {name}")
+        self.render()
+
+    def create_custom_identifier(self):
+        """Media page → New identifier → Custom… (or the Publish media
+        dialog's *New identifier…*): an identifier of Thomas's own, saved in
+        the project for every asset and shot, then its folder here. Returns
+        the name, or None."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return None
+        dlg = NewIdentifierDialog(self, vm.full_name, core_media.identifier_names(vm.entity))
+        if not dlg.exec() or dlg.result_data is None:
+            return None
+        name = dlg.result_data["name"]
+        try:
+            core_media.add_identifier(self.pvm.project, name)
+            if not (vm.entity.renders_path() / name).exists():
+                core_media.create_identifier(vm.entity, name)
+        except EscaleError as exc:
+            log.warning("custom identifier failed: %s", exc)
+            QMessageBox.warning(self, "New identifier", str(exc))
+            return None
+        vm.invalidate()
+        self.media_page.sel_name = name
+        self.media_page.sel_version = None
+        self.toast(f"Created identifier · {name} (whole project)")
+        self.render()
+        return name
+
+    def publish_media(self, identifier=None) -> None:
+        """Media page → *Publish to X…*: pick the files, then the usual
+        Publish media dialog with X chosen."""
+        if self.entity is None:
+            self.toast("Pick an asset or shot first")
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, f"Publish media to {identifier or 'an identifier'}", str(Path.home()))
+        if paths:
+            self.publish_media_files(paths, identifier if isinstance(identifier, str) else None)
+
+    def publish_media_files(self, paths, identifier=None) -> None:
+        """Files or folders dropped on the Media page: ask which identifier
+        (the line they landed on is preselected) and copy them into its next
+        ``v####`` folder. *New identifier…* chains into
+        `create_custom_identifier` and comes back with it chosen."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        items = [Path(p) for p in paths if Path(p).exists()]
+        if not items:
+            return
+        while True:
+            catalog = core_media.identifier_catalog(vm.entity.project)
+            names = core_media.identifier_names(vm.entity)
+            groups: dict[str, list] = {}
+            for n in names:
+                groups.setdefault(catalog.get(n, "On disk"), []).append(n)
+            ordered = [(f, groups[f]) for f in ("Review", "2D", "3D", "Custom", "On disk")
+                       if f in groups]
+            have = {i.name for i in vm.identifiers}
+            selected = identifier if identifier in names else (
+                next((n for n in names if n in have), None) or ordered[0][1][0])
+            nexts = {n: f"v{core_media.next_media_version(vm.entity, n):0{core_media.MEDIA_VERSION_PAD}d}"
+                     for n in names}
+            dlg = PublishMediaDialog(
+                self, vm.full_name, [p.name + ("/" if p.is_dir() else "") for p in items],
+                ordered, selected, nexts)
+            if not dlg.exec() or dlg.result_data is None:
+                return
+            if dlg.result_data.get("new_identifier"):
+                identifier = self.create_custom_identifier()
+                if identifier is None:
+                    return
+                continue
+            break
+        ident = dlg.result_data["value"]
+        try:
+            version = core_media.publish_media(
+                vm.entity, ident, items, comment=dlg.result_data["comment"],
+                user=self.user_settings.get("login", ""))
+        except EscaleError as exc:
+            log.warning("media publish failed: %s", exc)
+            QMessageBox.warning(self, "Publish media", str(exc))
+            return
+        vm.invalidate()
+        self.media_page.sel_name = ident
+        self.media_page.sel_version = version.version
+        self.toast(f"Published {ident} {version.text} · {len(items)} "
+                   f"item{'s' if len(items) != 1 else ''} → renders/{ident}")
+        self.render()
 
     def import_product(self, product, info) -> None:
         self.toast("Import lands with the DCC plugins — open the folder for now")

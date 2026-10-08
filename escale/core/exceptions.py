@@ -39,3 +39,8 @@ class ConfigError(EscaleError):
 class PluginError(EscaleError):
     """Raised when a plugin folder cannot be read or loaded."""
     pass
+
+
+class MediaError(EscaleError):
+    """Raised when a media identifier or a media publish cannot be made."""
+    pass
