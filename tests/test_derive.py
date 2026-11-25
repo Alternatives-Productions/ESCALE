@@ -206,6 +206,8 @@ def test_write_publishes_a_relative_package(hero):
     assert UsdGeom.GetStageUpAxis(stage) == "Y"
     info = list_publishes(hero, "usdAssetPackage")[0]
     assert info.comment == "first package" and info.user == "ann"
+    # the package is the publish's main file: the one dragged into Houdini
+    assert info.main == main and info.main_files == [main]
     # a second run is the next minor
     assert execute(Cooker(_asset_graph(hero), project=hero.project))[0].version.text == "v01.002"
 
@@ -409,3 +411,20 @@ def test_shot_template(project):
     assert set(report.errors) == {"lighting", "layout", "camera"}
     assert "has no publish of usdLayerLighting" in report.errors["lighting"]
     assert report.status("out") == "blocked"
+
+
+def test_tab_search_matches_like_houdini():
+    from escale.plugins.derive import session
+
+    def labels(q):
+        return [t.label for t in session.search_types(q)]
+
+    assert len(labels("")) == len(labels("  ")) >= 13           # empty: every node
+    assert labels("ip")[0] == "Import publish"                  # initials
+    assert labels("imp pub") == ["Import publish"]              # word starts, in order
+    assert labels("import") == ["Import file", "Import publish", "Import textures"]
+    assert labels("pub") == ["Import publish"]
+    assert labels("w")[0] == "Write"
+    assert labels("ep")[0] == "Edit prim"
+    assert labels("prim")[:3] == ["Create prim", "Edit prim", "Move prim"]
+    assert labels("xyz") == []

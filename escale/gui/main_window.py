@@ -321,7 +321,17 @@ class MainWindow(QMainWindow):
         self.toast(f"{name}: {'on' if on else 'off'}")
 
     def show_plugin_menu(self) -> None:
-        log.debug("plugin popover")
+        """The plug button: open the plugin panel, or close it when open."""
+        panel = self._plugin_popover
+        if panel is not None:
+            try:
+                if panel.isVisible():
+                    panel.close()
+                    self._plugin_popover = None
+                    return
+            except RuntimeError:           # closed earlier: deleted by Qt
+                pass
+        log.debug("plugin panel")
         self._plugin_popover = PluginPopover(self)
         self._plugin_popover.pop_above(self.sidebar.plug)
 

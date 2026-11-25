@@ -106,3 +106,20 @@ def test_add_param_and_write(app, page, monkeypatch):
     infos = list_publishes(page.win.entity.entity, "usdAssetPackage")
     assert [i.version.text for i in infos] == ["v01.001"]
     assert page.report.plans["out"].version.text == "v01.002"
+
+
+def test_tab_types_and_enter_adds(app, page):
+    view = page.view
+    view.setFocus()
+    view.node_scene.clearSelection()
+    page._selected(None)
+    before = set(page.graph.nodes)
+    QTest.keyClick(view, Qt.Key.Key_Tab)
+    _pump(app)
+    search = view._search
+    assert search.isVisible() and search.list.count() >= 13
+    QTest.keyClicks(search.field, "ip")
+    assert search.current_type() == "import_publish"
+    QTest.keyClick(search.field, Qt.Key.Key_Return)
+    _pump(app)
+    assert set(page.graph.nodes) - before == {"import_publish1"}

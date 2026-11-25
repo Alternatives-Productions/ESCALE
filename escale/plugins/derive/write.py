@@ -175,7 +175,7 @@ def execute(cooker: Cooker, names=None, user: str = "", dry_run: bool = False) -
                     _export(layer, path, tmp / path.name, targets, plan.file_format)
                     staged.append(tmp / path.name)
                 info = core_publish(plan.entity, plan.product, staged, comment=plan.comment,
-                                    user=user, bump=plan.bump)
+                                    user=user, bump=plan.bump, main=staged[0])
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             if info.version != plan.version:

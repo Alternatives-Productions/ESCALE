@@ -29,7 +29,8 @@ from ..errors import DeriveError
 from ..graph import Graph
 from ..scene import prim_rows
 from ..write import execute
-from .canvas import NodeView, node_menu
+from .canvas import NodeView
+from .node_search import NodeSearch
 from .panels import BottomPane, notice
 from .params import ParamPanel
 
@@ -581,8 +582,9 @@ class DerivePage(PluginPage):
 
     def _add_menu(self) -> None:
         center = self.view.mapToScene(self.view.viewport().rect().center())
-        menu = node_menu(self, lambda tid: self.add_node(tid, center.x() - 110, center.y() - 40))
-        menu.exec(self.add_btn.mapToGlobal(self.add_btn.rect().bottomLeft()))
+        self._search = NodeSearch(self, lambda tid: QTimer.singleShot(
+            0, lambda: self.add_node(tid, center.x() - 110, center.y() - 40)))
+        self._search.popup(self.add_btn.mapToGlobal(self.add_btn.rect().bottomLeft()))
 
     # -- writing ------------------------------------------------------------------
 

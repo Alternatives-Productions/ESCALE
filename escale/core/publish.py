@@ -110,6 +110,35 @@ class PublishInfo:
     comment: str = ""
     user: str = ""
     published: bool = False    # the PUBLISH tag: in a shot package / the final USD package
+    main: Path | None = None   # the file to open when the publish is several files
+
+    @property
+    def main_files(self) -> list:
+        """What stands for this publish when it is opened or dragged into a
+        DCC: its main file when it has one (a DERIVE package and the small
+        files it points at), else every file."""
+        if self.main is not None:
+            return [self.main]
+        return main_files(self.files)
+
+
+def main_files(files) -> list:
+    """The file(s) a multi-file publish opens with, when the sidecar did not
+    record one: a file whose name (version token aside) every other file's
+    name starts with — ``hero_usdAssetPackage_v003.usd`` over
+    ``hero_usdAssetPackage_textures_v003.usd``. Otherwise all of them."""
+    files = list(files)
+    if len(files) < 2:
+        return files
+
+    def base(f) -> str:
+        return _FILE_MINOR_RE.sub("", Path(f).stem)
+
+    for f in files:
+        b = base(f) + "_"
+        if all(base(o).startswith(b) for o in files if o is not f):
+            return [f]
+    return files
 
 
 def _kind(entity) -> str:
@@ -306,7 +335,7 @@ def next_version(entity, product_type: str, bump: str = "minor") -> Version:
 
 
 def publish(entity, product_type: str, source_files, comment: str = "",
-            user: str = "", bump: str = "minor") -> PublishInfo:
+            user: str = "", bump: str = "minor", main=None) -> PublishInfo:
     """Publish *source_files* as the next version of ``export/<product_type>/``.
 
     *bump* picks the step, like a scene save: ``minor`` (the default) puts the
@@ -317,9 +346,13 @@ def publish(entity, product_type: str, source_files, comment: str = "",
     is independent of scene versions. A sidecar in the major folder records
     comment, author, date and file list per minor.
 
+    *main* (one of *source_files*) marks the file the publish opens with —
+    the one dragged into a DCC — when the others only support it (a USD
+    package and the layers it points at). It is recorded in the sidecar.
+
     Raises :class:`PublishError` if *product_type* is unknown for the entity,
-    if no source files are provided, or if two sources would share one
-    published name.
+    if no source files are provided, if *main* is not one of them, or if two
+    sources would share one published name.
     """
     products = products_for(entity)
     if product_type not in products and not _product_dir(entity, product_type).is_dir():
@@ -335,6 +368,8 @@ def publish(entity, product_type: str, source_files, comment: str = "",
     if missing:
         raise PublishError(f"Source file(s) not found: {missing}")
 
+    if main is not None and Path(main) not in sources:
+        raise PublishError(f"The main file {Path(main).name} is not one of the files to publish")
     product_dir = _product_dir(entity, product_type)
     version = next_version(entity, product_type, bump)
     names = [publish_filename(s.name, version.minor) for s in sources]
@@ -365,6 +400,10 @@ def publish(entity, product_type: str, source_files, comment: str = "",
         "files": [f.name for f in copied],
         "sources": [s.name for s in sources],
     }
+    main_path = None
+    if main is not None:
+        main_path = copied[sources.index(Path(main))]
+        publishes[_minor_key(version.minor)]["main"] = main_path.name
     Config.set_entity_metadata(
         version_dir,
         {
@@ -382,6 +421,7 @@ def publish(entity, product_type: str, source_files, comment: str = "",
         date=date,
         comment=comment,
         user=user,
+        main=main_path,
     )
 
 
@@ -440,6 +480,7 @@ def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]
                 grouped.setdefault(file_minor(f.name) or 0, []).append(f)
             for minor, files in sorted(grouped.items()):
                 entry = _minor_entry(meta, minor)
+                main = next((f for f in files if f.name == entry.get("main")), None)
                 results.append(
                     PublishInfo(
                         product_type=ptype,
@@ -450,6 +491,7 @@ def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]
                         comment=str(entry.get("comment", "") or ""),
                         user=str(entry.get("user", "") or ""),
                         published=bool(entry.get(PUBLISHED_KEY, False)),
+                        main=main,
                     )
                 )
 

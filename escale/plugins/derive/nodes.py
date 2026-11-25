@@ -120,6 +120,8 @@ def pick_file(ctx, info, wanted: str = "") -> Path:
     if not usable:
         ctx.fail(f"{info.product_type} {info.version.text} has no USD or Alembic file"
                  + (f" matching {wanted!r}" if wanted else ""))
+    if len(usable) > 1 and not wanted and getattr(info, "main", None) in usable:
+        return info.main                  # recorded at publish time
     if len(usable) > 1 and not wanted:
         top = _top_files(usable)
         if len(top) == 1:

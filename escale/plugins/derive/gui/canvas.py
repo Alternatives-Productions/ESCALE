@@ -13,7 +13,8 @@ Mouse and keys (shown in the empty canvas too):
 - drag from a node's **output** (right dot) to an **input** (left dots) to
   link them; drag a linked input away to move or drop its wire;
 - wheel to zoom, middle button (or Alt + drag) to pan, F to frame;
-- Tab or right-click on empty space to add a node, Delete to remove.
+- Tab or right-click on empty space to add a node (type to search: ``ip``
+  = Import publish, Enter adds it), Delete to remove.
 """
 
 from __future__ import annotations
@@ -58,26 +59,6 @@ def _font(px: float, weight: int = 400, mono: bool = False) -> QFont:
     f.setPixelSize(int(round(px)))
     f.setWeight(QFont.Weight(weight))
     return f
-
-
-def node_menu(parent, pick) -> QMenu:
-    """The add-node menu: one submenu per category; ``pick(type_id)``."""
-    menu = QMenu(parent)
-    by_cat: dict[str, list] = {}
-    for t in registry.all_types():
-        by_cat.setdefault(t.category, []).append(t)
-    for cat in registry.CATEGORIES:
-        types = by_cat.get(cat)
-        if not types:
-            continue
-        sub = menu.addMenu(cat)
-        for t in types:
-            act = sub.addAction(t.label)
-            first = t.doc.split("\n\n")[0].replace("\n", " ") if t.doc else ""
-            act.setToolTip(first)
-            act.triggered.connect(lambda _=False, tid=t.id: pick(tid))
-        sub.setToolTipsVisible(True)
-    return menu
 
 
 # -- items -----------------------------------------------------------------------
@@ -554,9 +535,12 @@ class NodeView(QGraphicsView):
         self.open_add_menu(pos, gpos)
 
     def open_add_menu(self, scene_pos: QPointF, global_pos) -> None:
+        """The Tab search, adding the chosen node at *scene_pos*."""
+        from .node_search import NodeSearch
         x, y = scene_pos.x(), scene_pos.y()
-        menu = node_menu(self, lambda tid: self.add_requested.emit(tid, x, y))
-        menu.exec(global_pos)
+        self._search = NodeSearch(self, lambda tid: QTimer.singleShot(
+            0, lambda: self.add_requested.emit(tid, x, y)))
+        self._search.popup(global_pos)
 
     # wires
 
