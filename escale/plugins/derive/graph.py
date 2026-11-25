@@ -134,6 +134,21 @@ class Graph:
         self.links = [ln for ln in self.links
                       if (ln.src, ln.dst, ln.port) != (src, dst, port)]
 
+    def move_link(self, src: str, dst: str, port: str, step: int) -> None:
+        """Move one link of a multi input up (*step* < 0: stronger) or down
+        among the links into the same input — their order is their
+        strength."""
+        same = [i for i, ln in enumerate(self.links) if (ln.dst, ln.port) == (dst, port)]
+        here = next((i for i in same if self.links[i].src == src), None)
+        if here is None:
+            raise GraphError(f"No link {src} -> {dst}.{port}")
+        pos = same.index(here)
+        new = max(0, min(len(same) - 1, pos + step))
+        if new == pos:
+            return
+        other = same[new]
+        self.links[here], self.links[other] = self.links[other], self.links[here]
+
     # -- reading -------------------------------------------------------------
 
     def inputs_of(self, name: str) -> dict[str, list[str]]:

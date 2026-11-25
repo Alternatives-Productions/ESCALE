@@ -1,6 +1,6 @@
 """Paths in DERIVE: ``$ESCALE_PROJECT`` in the graph, relative paths in USD.
 
-Two rules keep a package working on every machine (``/mnt/flamel/...`` on
+Two rules keep a package working on every machine (``/mnt/projects/...`` on
 one, ``D:\\...`` on another):
 
 - **In the graph** (Import and Write parameters, the graph's context) a path

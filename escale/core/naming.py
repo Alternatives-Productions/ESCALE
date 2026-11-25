@@ -387,9 +387,26 @@ def parse_scene_filename(filename: str) -> dict:
 # Texture names  XXX_cat_name_res_TYPE_colorSpace.UDIM.tif
 # ---------------------------------------------------------------------------
 
+# XXX_cat_name[_variant]_res_TYPE_colorSpace[.UDIM].ext — read left to right
+# on fixed shapes, so a variant (``_1A``) or a mask (``ISO_eyes``) can never
+# be mistaken for the resolution or the type.
 _TEXTURE_RE = re.compile(
-    r"^([A-Z]{3,})_([a-z]+)_([a-zA-Z0-9]+)_(\w+)_(\w+)_([\w]+)\.(\d{4})\.tif$"
+    r"^(?P<abbr>[A-Z]{3,})_(?P<cat>[a-z]+)_(?P<name>[a-z][a-zA-Z0-9]*)"
+    r"(?:_(?P<variant>[0-4][A-Z]))?"
+    r"_(?P<res>\d+K)"
+    r"_(?P<type>ISO_[A-Za-z0-9]+|[A-Z]+)"
+    r"_(?P<cs>[A-Za-z0-9][A-Za-z0-9_-]*?)"
+    r"(?:\.(?P<udim>\d{4}))?"
+    r"\.(?P<ext>tiff?|exr|tx|rat)$"
 )
+TEXTURE_EXTENSIONS = (".tif", ".tiff", ".exr", ".tx", ".rat")
+MAX_TEXTURE_RESOLUTION = 4            # in K: the convention's ceiling
+HIGH_BIT_TEXTURE_TYPES = ("NRM", "BMP", "DISP")   # 32-bit; everything else 8-bit
+
+
+def is_texture_type(token: str) -> bool:
+    """A map token of the convention: ``DIFF`` … ``TCK``, or ``ISO_<name>``."""
+    return token in TEXTURE_TYPES or bool(re.fullmatch(r"ISO_[A-Za-z0-9]+", token or ""))
 
 
 def build_texture_name(
@@ -408,7 +425,7 @@ def build_texture_name(
     """
     abbr = _validate_abbreviation(abbreviation)
     cat = _validate_category(category)
-    if tex_type not in TEXTURE_TYPES and not tex_type.startswith("ISO_"):
+    if not is_texture_type(tex_type):
         raise NamingError(f"Invalid texture type '{tex_type}'")
     return f"{abbr}_{cat}_{asset_name}_{resolution}_{tex_type}_{color_space}.{udim}.tif"
 
@@ -416,20 +433,30 @@ def build_texture_name(
 def parse_texture_name(filename: str) -> dict:
     """Parse a texture filename into its components.
 
-    Returns dict with keys: abbreviation, category, asset_name, resolution,
-    texture_type, color_space, udim.
+    Returns a dict with keys: abbreviation, category, asset_name, variant
+    (``"1A"`` or ``""``), resolution (``"4K"``), texture_type (``"DIFF"``,
+    ``"ISO_eyes"``), color_space, udim (``1001``, or ``None`` for a map
+    without UDIMs) and extension (``".tif"``).
+
+    >>> parse_texture_name("ADP_char_spaceMarine_4K_DIFF_ACEScg.1001.tif")["texture_type"]
+    'DIFF'
     """
     m = _TEXTURE_RE.match(filename)
     if not m:
         raise NamingError(f"Cannot parse texture name '{filename}'")
+    if not is_texture_type(m.group("type")):
+        raise NamingError(f"Unknown texture type '{m.group('type')}' in '{filename}'")
+    udim = m.group("udim")
     return {
-        "abbreviation": m.group(1),
-        "category": m.group(2),
-        "asset_name": m.group(3),
-        "resolution": m.group(4),
-        "texture_type": m.group(5),
-        "color_space": m.group(6),
-        "udim": int(m.group(7)),
+        "abbreviation": m.group("abbr"),
+        "category": m.group("cat"),
+        "asset_name": m.group("name"),
+        "variant": m.group("variant") or "",
+        "resolution": m.group("res"),
+        "texture_type": m.group("type"),
+        "color_space": m.group("cs"),
+        "udim": int(udim) if udim else None,
+        "extension": "." + m.group("ext"),
     }
 
 

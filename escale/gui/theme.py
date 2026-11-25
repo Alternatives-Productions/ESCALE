@@ -184,6 +184,7 @@ QPushButton[cls~="btn2"]:hover {{ background: #31323A; border-color: {LINE2}; }}
 QPushButton[cls~="btn2"]:disabled {{ color: {FAINT}; }}
 QPushButton[cls~="primary"] {{ background: {RED}; border-color: {RED}; color: white; }}
 QPushButton[cls~="primary"]:hover {{ background: {RED_HOVER}; border-color: {RED_HOVER}; }}
+QPushButton[cls~="primary"]:disabled {{ background: {hexa(RED, 0.35)}; border-color: transparent; color: rgba(255,255,255,0.45); }}
 QPushButton[cls~="sm"] {{ min-height: 26px; max-height: 26px; padding: 0 10px; font-size: {fs_small}px; }}
 QPushButton[cls~="ghost"] {{
     background: transparent; border: 1px solid {LINE2}; border-radius: 8px;

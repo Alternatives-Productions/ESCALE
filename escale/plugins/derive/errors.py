@@ -6,10 +6,12 @@ from escale.core.exceptions import EscaleError
 
 
 class DeriveError(EscaleError):
-    """Base error. *node* is the name of the node at fault (or empty)."""
+    """Base error. *node* is the name of the node at fault (or empty);
+    *text* is the message without the node's name in front."""
 
     def __init__(self, message: str, node: str = ""):
         self.node = node
+        self.text = message
         super().__init__(f"{node}: {message}" if node else message)
 
 

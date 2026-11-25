@@ -136,9 +136,38 @@ def main() -> None:
     win.settings_page.render()
     shot("settings_profile")
 
-    # 11 — a plugin page (USD Layering placeholder)
-    win.set_page("usd_layering")
-    shot("usd_placeholder")
+    # 11 — DERIVE (needs USD): the demo graph on spaceMarine, the package
+    # selected, then the texture node with the layer stack, then a shot
+    # with no graph yet (the template buttons)
+    if "derive" in win.pages:
+        marine = next(a for a in win.pvm.assets if "spaceMarine" in a.full_name)
+        win.select_entity(marine)
+        win.set_page("derive")
+        pump(app)
+        page = win.pages["derive"]
+        shot("derive")
+        page.select("package")
+        pump(app)
+        shot("derive_package")
+        page.select("textures")
+        page.bottom.set_tab("layers")
+        pump(app)
+        shot("derive_layers")
+        page.select("out")
+        page.bottom.set_tab("msgs")
+        pump(app)
+        shot("derive_write")
+        # a broken input: the error on its node, everything downstream waits
+        page.select("lookdev")
+        page.set_param("lookdev", "version", "v09.001")
+        pump(app)
+        shot("derive_error")
+        page.undo()
+        pump(app)
+        page.bottom.set_tab("prims")
+        win.select_entity(sh10)
+        pump(app)
+        shot("derive_empty")
 
     # 12 — create-asset dialog
     win.set_page("production")

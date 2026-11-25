@@ -6,6 +6,10 @@ DERIVE knows about it:
 - a **file layer** is (or will be) a file on disk: the publish an Import
   node opened, or the layer a Write node will save. Sublayer, Reference,
   Payload and the package nodes point at file layers.
+- an **opaque** file layer is a file this USD cannot open — an Alembic,
+  since the ``usd-core`` package has no Alembic plugin (Houdini's and
+  Maya's USD do). DERIVE still points arcs at it; it just cannot show what
+  is inside, and says so.
 - an **edit layer** lives in memory only. Prim edits go into one. Editing
   never touches what came in: an edit node copies an edit layer before
   changing it, and starts a fresh edit layer *on top of* a file layer
@@ -43,6 +47,7 @@ class LayerValue:
     node: str                          # the node that made it
     file: Path | None = None           # the file it is / will be (None: edit layer)
     sources: tuple = ()                # the publishes it was built from (dicts)
+    opaque: bool = False               # a file this USD cannot open (Alembic in usd-core)
 
     @property
     def is_file(self) -> bool:
@@ -51,6 +56,24 @@ class LayerValue:
     @property
     def identifier(self) -> str:
         return self.layer.identifier
+
+    @property
+    def asset_path(self) -> str:
+        """What a sublayer / reference / payload pointing at this value
+        stores: the file for an opaque layer, else the layer's identifier —
+        a real path for a publish, an in-memory id for an edit layer or a
+        layer a Write node has not saved yet (the writer swaps those for the
+        files they become)."""
+        if self.opaque:
+            return str(self.file)
+        return self.layer.identifier
+
+    @property
+    def name(self) -> str:
+        """The name it goes by downstream: what a package recorded
+        (``escaleName`` in its layer data), else its default prim."""
+        data = self.layer.customLayerData or {}
+        return str(data.get("escaleName") or self.layer.defaultPrim or "")
 
 
 @dataclass
@@ -201,7 +224,7 @@ class NodeContext:
             return self.new_layer()
         if value.is_file:
             layer = self.new_layer()
-            layer.subLayerPaths.append(value.identifier)
+            layer.subLayerPaths.append(value.asset_path)
             return layer
         return copy_layer(value.layer, self.name)
 
