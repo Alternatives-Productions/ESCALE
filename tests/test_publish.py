@@ -1,6 +1,8 @@
 """Tests for publish: product tables, publish(), list_publishes() and the
 major-folder / minor-file versioning (``v02/hero_v003.abc`` = ``v02.003``)."""
 
+from pathlib import Path
+
 import pytest
 
 from escale.core.project import Project
@@ -484,3 +486,31 @@ def test_publish_info_has_date(asset, source_file):
     from datetime import datetime
     info = publish(asset, "usdModeling", [source_file])
     assert isinstance(info.date, datetime)
+
+
+# -- the main file of a multi-file publish --------------------------------------
+# (``from escale.core import publish`` is the function, not the module: import
+# the members directly)
+from escale.core.publish import list_publishes as _list, main_files as _main_files  # noqa: E402
+from escale.core.publish import publish as _publish  # noqa: E402
+
+def test_main_file_is_recorded_and_listed(asset, tmp_path):
+    pkg = tmp_path / "hero_usdAssetPackage.usd"
+    tex = tmp_path / "hero_usdAssetPackage_textures.usd"
+    for f in (pkg, tex):
+        f.write_text("#usda 1.0")
+    info = _publish(asset, "usdAssetPackage", [pkg, tex], main=pkg)
+    assert info.main.name == "hero_usdAssetPackage_v001.usd"
+    listed = _list(asset, "usdAssetPackage")[0]
+    assert listed.main == info.main and listed.main_files == [info.main]
+    with pytest.raises(PublishError):
+        _publish(asset, "usdAssetPackage", [tex], main=pkg)
+
+
+def test_main_files_without_a_record():
+    files = [Path("x/hero_usdAssetPackage_textures_v002.usd"),
+             Path("x/hero_usdAssetPackage_v002.usd")]
+    assert _main_files(files) == [files[1]]          # the others extend its name
+    loose = [Path("x/body_v001.abc"), Path("x/cape_v001.abc")]
+    assert _main_files(loose) == loose               # no main: every file
+    assert _main_files(loose[:1]) == loose[:1]

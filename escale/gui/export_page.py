@@ -59,8 +59,8 @@ _ROW_SPACING = 12
 class VersionRow(DragOut, QFrame):
     """One publish of a product: version (major.minor), the real type of its
     files, the note, date and hour, and who published it. Draggable out:
-    the publish's files as URLs (file manager copies them, Houdini's network
-    editor makes the node)."""
+    the publish's main file (else its files) as URLs (file manager copies
+    them, Houdini's network editor makes the node)."""
 
     clicked = Signal()
     opened = Signal()
@@ -68,7 +68,9 @@ class VersionRow(DragOut, QFrame):
 
     def __init__(self, info, fmt: str, latest: bool, selected: bool, parent=None):
         super().__init__(parent)
-        self.drag_paths = [str(f) for f in info.files]
+        # the main file only: a package's supporting files must not ride along
+        # (Houdini glues several dropped paths into one unreadable path)
+        self.drag_paths = [str(f) for f in info.main_files]
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(48)
         self.setStyleSheet(

@@ -162,7 +162,7 @@ class ParamPanel(QWidget):
         self._fill_status(self._status_box, graph, None, report, project)
 
         sec = _section("How to")
-        for line in ("Tab or right-click: add a node",
+        for line in ("Tab or right-click: search a node (ip = Import publish), Enter adds it",
                      "Drag from an output (right dot) to an input to link",
                      "Drag a linked input away to unlink it",
                      "Wheel: zoom · middle button or Alt-drag: pan · F: frame",

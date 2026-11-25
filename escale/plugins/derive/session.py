@@ -340,6 +340,60 @@ def summary(graph: Graph, name: str) -> str:
         return t
 
 
+# -- the Tab search -------------------------------------------------------------------
+
+def _subsequence(query: str, text: str) -> bool:
+    it = iter(text)
+    return all(ch in it for ch in query)
+
+
+def _score(query: str, node_type) -> int | None:
+    """How well *query* names *node_type* (lower is better), or None.
+
+    Like Houdini's Tab menu: the whole name first (``import p``), then the
+    initials (``ip`` = Import publish), then any word starting with it
+    (``pub``), several words each starting a word in order (``imp pub``),
+    a piece of the name or id, the category, and last the letters in order
+    (``imppb``)."""
+    label = node_type.label.lower()
+    words = label.split()
+    initials = "".join(w[0] for w in words)
+    if query == label:
+        return 0
+    if label.startswith(query):
+        return 1
+    if " " not in query and initials.startswith(query):
+        return 2
+    if any(w.startswith(query) for w in words):
+        return 3
+    parts = query.split()
+    if len(parts) > 1:
+        rest = iter(words)
+        if all(any(w.startswith(part) for w in rest) for part in parts):
+            return 4
+    if query in label or query.replace(" ", "_") in node_type.id:
+        return 5
+    if node_type.category.lower().startswith(query):
+        return 6
+    if _subsequence(query.replace(" ", ""), label.replace(" ", "")):
+        return 7
+    return None
+
+
+def search_types(query: str = "") -> list:
+    """The node types matching *query*, best first; every type (by category,
+    then name) when it is empty — what the Tab search lists."""
+    from . import nodes  # noqa: F401  (registers the built-in types)
+    types = registry.all_types()
+    query = " ".join((query or "").lower().split())
+    if not query:
+        return types
+    order = {c: i for i, c in enumerate(registry.CATEGORIES)}
+    scored = [(score, order.get(t.category, 99), t.label, t)
+              for t in types for score in [_score(query, t)] if score is not None]
+    return [t for *_rest, t in sorted(scored, key=lambda x: x[:3])]
+
+
 # -- products to suggest ----------------------------------------------------------------
 
 def product_suggestions(entity, for_write: bool = False) -> list[str]:
