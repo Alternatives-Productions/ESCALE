@@ -22,6 +22,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from escale.core.osutil import no_window, user_cache_dir
+
 log = logging.getLogger(__name__)
 
 QT_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}   # drawn as is
@@ -31,13 +33,13 @@ _TIMEOUT = 20          # seconds — a stuck decoder must not hold a worker fore
 
 
 def cache_dir() -> Path:
-    """``$ESCALE_THUMB_CACHE``, else ``$XDG_CACHE_HOME/escale/thumbs``
-    (``~/.cache/escale/thumbs``)."""
+    """``$ESCALE_THUMB_CACHE``, else ``thumbs/`` in the user cache folder
+    (``~/.cache/escale/thumbs``, ``%LOCALAPPDATA%\\ESCALE\\thumbs`` on
+    Windows — see :func:`escale.core.osutil.user_cache_dir`)."""
     override = os.environ.get("ESCALE_THUMB_CACHE")
     if override:
         return Path(override)
-    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    return base / "escale" / "thumbs"
+    return user_cache_dir() / "thumbs"
 
 
 def _key(path: Path) -> str | None:
@@ -115,7 +117,8 @@ def media_thumbnail(path) -> Path | None:
             continue
         try:
             subprocess.run(cmd, check=True, timeout=_TIMEOUT,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           **no_window())
         except (OSError, subprocess.SubprocessError) as exc:
             log.debug("%s could not preview %s: %s", tool, path, exc)
             tmp.unlink(missing_ok=True)
