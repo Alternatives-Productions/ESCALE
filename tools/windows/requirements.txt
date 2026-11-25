@@ -1,0 +1,9 @@
+# What the Windows bundle installs into ESCALE\libs (see build.ps1).
+# Wheels only: the build machine needs no compiler.
+PyYAML>=6.0
+qtpy>=2.0
+# The Qt modules ESCALE uses (Widgets, Gui, Svg). The landing video needs
+# QtMultimedia from PySide6-Addons: build.ps1 -IncludeLocalAssets adds it.
+PySide6-Essentials>=6.5
+# USD for the DERIVE plugin (imports pxr)
+usd-core>=24.0

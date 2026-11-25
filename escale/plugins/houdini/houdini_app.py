@@ -22,6 +22,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from escale.core.osutil import detached, no_window
+
 log = logging.getLogger(__name__)
 
 SCENE_EXTENSIONS = (".hip", ".hipnc", ".hiplc")
@@ -163,7 +165,7 @@ def create_empty_scene(install: Install, dest: Path, timeout: int = 120) -> Path
     log.info("creating scene with %s: %s", install.label, dest)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              env=_env(install))
+                              env=_env(install), **no_window())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"hython failed to start: {exc}") from exc
     written = _written(dest)
@@ -235,7 +237,7 @@ def open_scene(install: Install, path: Path | str, extra_args: list[str] | None 
     try:
         return subprocess.Popen(cmd, env=_env(install), cwd=str(Path(path).parent),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
+                                **detached())
     except OSError as exc:
         raise RuntimeError(f"cannot start {exe}: {exc}") from exc
 

@@ -72,6 +72,9 @@ def builtin_project_variables(project) -> list[Variable]:
         Variable("PROJECT_ABBR", project.abbreviation, "project",
                  "Prefix used in every asset name"),
         Variable("PROJECT_ROOT", str(project.root), "project", "Root folder on disk"),
+        Variable("ESCALE_PROJECT", str(project.root), "project",
+                 "Project root on THIS machine — paths stored as $ESCALE_PROJECT/... "
+                 "work on every computer (DERIVE graphs)", editable=False),
         Variable("FPS", str(cfg.get("fps", 24)), "project", "Frame rate"),
         Variable("RES_W", str(w), "project", "Output width"),
         Variable("RES_H", str(h), "project", "Output height"),

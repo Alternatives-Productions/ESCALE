@@ -20,6 +20,7 @@ from escale.core.publish import (
     list_products,
     list_publishes,
     next_version,
+    version_dir,
     product_ext,
     product_names,
     products_for,
@@ -59,7 +60,8 @@ def source_file(tmp_path):
 def test_asset_products_contents():
     assert ASSET_PRODUCTS["usdModeling"] == {"ext": ".usd", "dept": "modeling", "dcc": "houdini"}
     assert ASSET_PRODUCTS["maRigging"] == {"ext": ".ma", "dept": "rigging", "dcc": "maya"}
-    assert len(ASSET_PRODUCTS) == 8
+    assert ASSET_PRODUCTS["usdAssetPackage"]["ext"] == ".usd"     # DERIVE's package
+    assert len(ASSET_PRODUCTS) == 9
 
 
 def test_shot_products_contents():
@@ -71,7 +73,8 @@ def test_shot_products_contents():
     }
     assert SHOT_PRODUCTS["bgeoFX"]["ext"] == ".bgeo.sc"
     assert SHOT_PRODUCTS["usdCamera"] == {"ext": ".usd", "dept": "layout"}
-    assert len(SHOT_PRODUCTS) == 16
+    assert SHOT_PRODUCTS["usdShotPackage"]["ext"] == ".usd"
+    assert len(SHOT_PRODUCTS) == 17
 
 
 def test_products_for_asset(asset):
@@ -263,6 +266,16 @@ def test_next_and_latest_version(asset, source_file):
     assert latest_version(asset, "usdModeling") == Version(1, 1)
     assert next_version(asset, "usdModeling") == Version(1, 2)
     assert next_version(asset, "usdModeling", "major") == Version(2, 1)
+
+
+def test_version_dir_is_where_publish_puts_the_files(asset, source_file):
+    planned = version_dir(asset, "usdModeling", next_version(asset, "usdModeling"))
+    info = publish(asset, "usdModeling", [source_file])
+    assert info.path == planned
+    assert version_dir(asset, "usdModeling", "v03.001").name == "v03"
+    legacy = asset.export_path() / "abcModeling" / "v0004"
+    legacy.mkdir(parents=True)
+    assert version_dir(asset, "abcModeling", (4, 2)) == legacy   # the existing folder
 
 
 def test_publish_replaces_the_source_version_token(asset, tmp_path):
