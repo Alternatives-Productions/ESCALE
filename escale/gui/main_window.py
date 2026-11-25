@@ -15,6 +15,7 @@ from pathlib import Path
 from qtpy.QtCore import QUrl, Signal
 from qtpy.QtGui import QDesktopServices, QKeySequence, QShortcut
 from qtpy.QtWidgets import (
+    QFileDialog,
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
@@ -24,13 +25,21 @@ from qtpy.QtWidgets import (
 )
 
 from escale.core import layout as core_layout
+from escale.core import media as core_media
 from escale.core import plugins as core_plugins
 from escale.core import status as core_status
 from escale.core import templates as core_templates
 from escale.core import user_settings as core_user
 from escale.core import versioning
+from escale.core.publish import add_product_type as core_add_product_type
+from escale.core.publish import create_product as core_create_product
+from escale.core.publish import next_version as core_next_publish
+from escale.core.publish import product_ext as core_product_ext
+from escale.core.publish import product_names as core_product_names
 from escale.core.publish import products_for as core_products_for
 from escale.core.publish import publish as core_do_publish
+from escale.core.publish import set_published as core_set_published
+from escale.core.publish import suggest_products as core_suggest_products
 from escale.core.entity import DEFAULT_TASK, Asset, Shot
 from escale.core.exceptions import EscaleError, PluginError
 from escale.core.project import Project
@@ -39,7 +48,11 @@ from escale.gui.dialogs import (
     CreateAssetDialog,
     CreateShotDialog,
     NewDepartmentDialog,
+    NewIdentifierDialog,
+    NewProductDialog,
     NewTaskDialog,
+    PublishFilesDialog,
+    PublishMediaDialog,
     SimplePrompt,
 )
 from escale.gui.export_page import ExportPage
@@ -49,18 +62,18 @@ from escale.gui.plugin_menu import PluginPopover
 from escale.gui.protocol_page import ProtocolPage
 from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import Sidebar
-from escale.gui.viewmodel import ProjectVM
+from escale.gui.viewmodel import ProjectVM, product_format
 from escale.gui.widgets import Toast, btn, hline, label, vstr
 
 log = logging.getLogger(__name__)
 
 _TITLES = {
-    "production": "Production", "media": "Media", "export": "Export",
+    "production": "Production", "export": "Export", "media": "Media",
     "protocol": "Protocol", "settings": "Settings",
 }
 
 # pages that keep showing when the selected entity changes
-_ENTITY_PAGES = ("production", "media", "export")
+_ENTITY_PAGES = ("production", "export", "media")
 
 
 class MainWindow(QMainWindow):
@@ -149,15 +162,24 @@ class MainWindow(QMainWindow):
         pl.addWidget(self.inspector)
         self._add_page("production", prod)
 
-        self.media_page = MediaPage(self)
-        self.media_page.open_requested.connect(self.open_path)
-        self.media_page.play_requested.connect(self.play_media)
-        self._add_page("media", self.media_page)
-
         self.export_page = ExportPage(self)
         self.export_page.open_requested.connect(self.open_path)
         self.export_page.import_requested.connect(self.import_product)
+        self.export_page.product_create_requested.connect(self.create_product)
+        self.export_page.product_custom_requested.connect(self.create_custom_product)
+        self.export_page.publish_requested.connect(self.publish)
+        self.export_page.published_requested.connect(self.set_published)
+        self.export_page.files_dropped.connect(self.publish_files)
         self._add_page("export", self.export_page)
+
+        self.media_page = MediaPage(self)
+        self.media_page.open_requested.connect(self.open_path)
+        self.media_page.play_requested.connect(self.play_media)
+        self.media_page.identifier_create_requested.connect(self.create_identifier)
+        self.media_page.identifier_custom_requested.connect(self.create_custom_identifier)
+        self.media_page.publish_requested.connect(self.publish_media)
+        self.media_page.files_dropped.connect(self.publish_media_files)
+        self._add_page("media", self.media_page)
 
         self.protocol_page = ProtocolPage(self)
         self._add_page("protocol", self.protocol_page)
@@ -441,12 +463,149 @@ class MainWindow(QMainWindow):
         log.debug("open in system: %s", path)
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
-    def play_media(self, item) -> None:
-        if item.path:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(item.path)))
+    def play_media(self, target) -> None:
+        """Open a media file in the system player — a Path, or a MediaItem
+        (its first real file: a sequence's first frame)."""
+        path = target if isinstance(target, (str, Path)) else (
+            getattr(target, "first", None) or getattr(target, "path", None))
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    # -- media: identifiers + versions (renders/<identifier>/v0003/) --------
+
+    def create_identifier(self, name: str) -> None:
+        """Media page → New identifier → a catalog one: make its (empty)
+        folder so it shows as a group before the first version."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        try:
+            core_media.create_identifier(vm.entity, name)
+        except EscaleError as exc:
+            log.warning("create identifier failed: %s", exc)
+            self.toast(str(exc))
+            return
+        vm.invalidate()
+        self.media_page.sel_name = name
+        self.media_page.sel_version = None
+        self.toast(f"Created identifier · {name}")
+        self.render()
+
+    def create_custom_identifier(self):
+        """Media page → New identifier → Custom… (or the Publish media
+        dialog's *New identifier…*): an identifier of Thomas's own, saved in
+        the project for every asset and shot, then its folder here. Returns
+        the name, or None."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return None
+        dlg = NewIdentifierDialog(self, vm.full_name, core_media.identifier_names(vm.entity))
+        if not dlg.exec() or dlg.result_data is None:
+            return None
+        name = dlg.result_data["name"]
+        try:
+            core_media.add_identifier(self.pvm.project, name)
+            if not (vm.entity.renders_path() / name).exists():
+                core_media.create_identifier(vm.entity, name)
+        except EscaleError as exc:
+            log.warning("custom identifier failed: %s", exc)
+            QMessageBox.warning(self, "New identifier", str(exc))
+            return None
+        vm.invalidate()
+        self.media_page.sel_name = name
+        self.media_page.sel_version = None
+        self.toast(f"Created identifier · {name} (whole project)")
+        self.render()
+        return name
+
+    def publish_media(self, identifier=None) -> None:
+        """Media page → *Publish to X…*: pick the files, then the usual
+        Publish media dialog with X chosen."""
+        if self.entity is None:
+            self.toast("Pick an asset or shot first")
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, f"Publish media to {identifier or 'an identifier'}", str(Path.home()))
+        if paths:
+            self.publish_media_files(paths, identifier if isinstance(identifier, str) else None)
+
+    def publish_media_files(self, paths, identifier=None) -> None:
+        """Files or folders dropped on the Media page: ask which identifier
+        (the line they landed on is preselected) and copy them into its next
+        ``v####`` folder. *New identifier…* chains into
+        `create_custom_identifier` and comes back with it chosen."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        items = [Path(p) for p in paths if Path(p).exists()]
+        if not items:
+            return
+        while True:
+            catalog = core_media.identifier_catalog(vm.entity.project)
+            names = core_media.identifier_names(vm.entity)
+            groups: dict[str, list] = {}
+            for n in names:
+                groups.setdefault(catalog.get(n, "On disk"), []).append(n)
+            ordered = [(f, groups[f]) for f in ("Review", "2D", "3D", "Custom", "On disk")
+                       if f in groups]
+            have = {i.name for i in vm.identifiers}
+            selected = identifier if identifier in names else (
+                next((n for n in names if n in have), None) or ordered[0][1][0])
+            nexts = {n: f"v{core_media.next_media_version(vm.entity, n):0{core_media.MEDIA_VERSION_PAD}d}"
+                     for n in names}
+            dlg = PublishMediaDialog(
+                self, vm.full_name, [p.name + ("/" if p.is_dir() else "") for p in items],
+                ordered, selected, nexts)
+            if not dlg.exec() or dlg.result_data is None:
+                return
+            if dlg.result_data.get("new_identifier"):
+                identifier = self.create_custom_identifier()
+                if identifier is None:
+                    return
+                continue
+            break
+        ident = dlg.result_data["value"]
+        try:
+            version = core_media.publish_media(
+                vm.entity, ident, items, comment=dlg.result_data["comment"],
+                user=self.user_settings.get("login", ""))
+        except EscaleError as exc:
+            log.warning("media publish failed: %s", exc)
+            QMessageBox.warning(self, "Publish media", str(exc))
+            return
+        vm.invalidate()
+        self.media_page.sel_name = ident
+        self.media_page.sel_version = version.version
+        self.toast(f"Published {ident} {version.text} · {len(items)} "
+                   f"item{'s' if len(items) != 1 else ''} → renders/{ident}")
+        self.render()
 
     def import_product(self, product, info) -> None:
         self.toast("Import lands with the DCC plugins — open the folder for now")
+
+    def set_published(self, product, info, published: bool) -> None:
+        """Export page (version right-click, or the inspector's bottom-right
+        button): tag *info* PUBLISH — the version in a shot package or the
+        final USD package — or take the tag off."""
+        vm = self.entity
+        if vm is None:
+            return
+        try:
+            core_set_published(vm.entity, product.name, info.version, published,
+                               user=self.user_settings.get("login", ""))
+        except EscaleError as exc:
+            log.warning("set published failed: %s", exc)
+            QMessageBox.warning(self, "Publish tag", str(exc))
+            return
+        vm.invalidate()
+        self.export_page.sel_name = product.name
+        self.export_page.sel_version = info.version
+        self.toast(f"{product.name} {vstr(info.version)} · "
+                   f"{'PUBLISH tag set' if published else 'PUBLISH tag removed'}")
+        self.render()
 
     def _ctx(self) -> tuple[str, str]:
         vm = self.entity
@@ -581,37 +740,130 @@ class MainWindow(QMainWindow):
         self.toast(f"Saved {vstr(version)} in {dept}/{task}")
         self.render()
 
-    def publish(self) -> None:
+    def publish(self, product=None) -> None:
+        """Publish the current latest scene file into ``export/<product>/``
+        — the same dialog as dropped files (`publish_files`). *product* (a
+        str) preselects the product type — the Export page's *Publish to
+        X…*; a button's ``clicked(bool)`` lands here too, hence the type
+        check."""
         vm = self.entity
         if vm is None:
             self.toast("Pick an asset or shot first")
             return
         dept, task = self._ctx()
-        products = list(core_products_for(vm.entity))
-        dlg = SimplePrompt(self, "Publish", vm.full_name,
-                           "Publish note (optional)", "Publish",
-                           options=products, options_label="Product type")
-        if not dlg.exec() or dlg.result_data is None:
-            return
-        ptype = dlg.result_data["value"]
         versions = vm.versions_for(dept, task)
         if not versions:
             QMessageBox.warning(
                 self, "Publish",
                 f"Nothing to publish: no versions in {dept}/{task} yet.")
             return
+        self.publish_files([versions[-1].path],
+                           product if isinstance(product, str) else None)
+
+    def publish_files(self, paths, product=None) -> None:
+        """The Publish dialog for *paths* (the latest scene file, or files
+        dropped on the Export page): ask which product they are (matching
+        formats first; *product* — the line they landed on — wins) and
+        whether this is a **minor** publish (files added to the current
+        major folder, ``v02.004``) or a **major** one (a new ``v03/`` folder,
+        back to ``.001``), then copy them in as ``name_v004.ext``. *New
+        product type…* in the dialog runs `create_custom_product` and comes
+        back with the new type selected."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        files = [Path(p) for p in paths if Path(p).is_file()]
+        if not files:
+            self.toast("Drop files, not folders")
+            return
+        table = core_products_for(vm.entity)
+        while True:
+            products = core_suggest_products(vm.entity, files)
+            if isinstance(product, str) and product in products:
+                products = [product] + [p for p in products if p != product]
+            hints = {p: (core_product_ext(p, table.get(p)) or "?") + " · " +
+                     (str(table[p].get("dept") or "?") if p in table else "folder on disk")
+                     for p in products}
+            nexts = {p: {b: core_next_publish(vm.entity, p, b)
+                         for b in PublishFilesDialog.STEPS} for p in products}
+            formats = {p: product_format(p, table, []) for p in products}
+            dlg = PublishFilesDialog(self, vm.full_name, [f.name for f in files],
+                                     products, hints, nexts, formats)
+            if not dlg.exec() or dlg.result_data is None:
+                return
+            if dlg.result_data.get("new_product"):
+                product = self.create_custom_product()
+                if product is None:
+                    return
+                continue
+            break
+        ptype = dlg.result_data["value"]
         try:
             info = core_do_publish(
-                vm.entity, ptype, [versions[-1].path],
+                vm.entity, ptype, files,
                 comment=dlg.result_data["comment"],
-                user=self.user_settings.get("login", ""))
+                user=self.user_settings.get("login", ""),
+                bump=dlg.result_data.get("bump") or "minor")
         except EscaleError as exc:
             log.warning("publish failed: %s", exc)
             QMessageBox.warning(self, "Publish", str(exc))
             return
         vm.invalidate()
-        self.toast(f"Published {ptype} {vstr(info.version)} → Export/{ptype}")
+        self.export_page.sel_name = ptype
+        self.export_page.sel_version = info.version
+        n = len(info.files)
+        self.toast(f"Published {ptype} {vstr(info.version)} · "
+                   f"{n} file{'s' if n != 1 else ''} → export/{ptype}")
         self.render()
+
+    def create_product(self, product_type: str) -> None:
+        """Export page → New product → a catalog type: make its (empty)
+        folder so it shows as a group before the first publish."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return
+        try:
+            core_create_product(vm.entity, product_type)
+        except EscaleError as exc:
+            log.warning("create product failed: %s", exc)
+            self.toast(str(exc))
+            return
+        vm.invalidate()
+        self.export_page.sel_name = product_type
+        self.export_page.sel_version = None
+        self.toast(f"Created product · {product_type}")
+        self.render()
+
+    def create_custom_product(self):
+        """Export page → New product → Custom…: a product type of Thomas's
+        own, saved in the project config for every {asset|shot}, then its
+        folder on this entity. Returns the new name, or None."""
+        vm = self.entity
+        if vm is None:
+            self.toast("Pick an asset or shot first")
+            return None
+        existing = core_product_names(vm.entity)
+        depts = (self.pvm.project.asset_departments if vm.kind == "asset"
+                 else self.pvm.project.shot_departments)
+        dlg = NewProductDialog(self, vm.full_name, vm.kind, existing, list(depts))
+        if not dlg.exec() or dlg.result_data is None:
+            return None
+        d = dlg.result_data
+        try:
+            core_add_product_type(self.pvm.project, vm.kind, d["name"], d["dept"])
+            core_create_product(vm.entity, d["name"])
+        except EscaleError as exc:
+            log.warning("custom product failed: %s", exc)
+            QMessageBox.warning(self, "New product type", str(exc))
+            return None
+        vm.invalidate()
+        self.export_page.sel_name = d["name"]
+        self.export_page.sel_version = None
+        self.toast(f"Created product type · {d['name']} (every {vm.kind})")
+        self.render()
+        return d["name"]
 
     def new_asset(self) -> None:
         dlg = CreateAssetDialog(self, self.pvm)

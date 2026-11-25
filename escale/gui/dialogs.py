@@ -1,5 +1,5 @@
 """Modal dialogs — New Asset / New Shot / New Project / Save version /
-Publish / New variable. Modal over a dimmed scrim, live validation,
+Publish / Publish files (drag-and-drop) / New variable / New product type. Modal over a dimmed scrim, live validation,
 primary disabled until valid."""
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from qtpy.QtWidgets import (
 from escale.core import layout as core_layout
 from escale.core import user_settings as core_user
 from escale.gui import icons, theme
-from escale.gui.widgets import btn, label, set_cls
+from escale.gui.widgets import btn, FlowGridLayout, label, set_cls, vstr
 
 _CAMEL_RE = re.compile(r"^[a-z][a-zA-Z0-9]*$")
 _VARIANT_RE = re.compile(r"^[0-9]+[A-Z]?$")
@@ -114,6 +114,18 @@ def field(label_text: str, widget: QWidget, hint: str = "") -> QWidget:
     return box
 
 
+def _stack(*widgets: QWidget, spacing: int = 4) -> QWidget:
+    """Widgets stacked tightly (a control and the hint under it), so the
+    hint lives inside the field's block instead of taking a body slot."""
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(spacing)
+    for w in widgets:
+        lay.addWidget(w)
+    return box
+
+
 def line_edit(placeholder: str = "", mono: bool = False, text: str = "") -> QLineEdit:
     e = QLineEdit(text)
     e.setPlaceholderText(placeholder)
@@ -134,14 +146,20 @@ class PillRow(QWidget):
     changed = Signal(str)
 
     def __init__(self, options: list[tuple[str, str, str | None]],
-                 value: str, mono: bool = False, parent=None):
+                 value: str, mono: bool = False, wrap: bool = False, parent=None):
         super().__init__(parent)
         self._value = value
         self._mono = mono
+        self._wrap = wrap
         self._options = options
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        if wrap:
+            # many options (the product catalog): a uniform grid that folds
+            # into as many rows as the dialog width needs
+            lay = FlowGridLayout(150, 6, self)
+        else:
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(6)
         self._buttons = {}
         for oid, text, hue in options:
             b = QPushButton(text)
@@ -149,8 +167,21 @@ class PillRow(QWidget):
             b.clicked.connect(lambda _=False, i=oid: self.set_value(i, emit=True))
             self._buttons[oid] = (b, hue)
             lay.addWidget(b)
-        lay.addStretch(1)
+        if not wrap:
+            lay.addStretch(1)
         self._sync()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._wrap:
+            # A flow grid's height depends on its width, and that dependency
+            # does not survive the nested box layouts of a dialog (group ->
+            # stack -> field -> body): the parents would give it one row's
+            # height and clip the rest. Claim the room from the real width.
+            h = self.layout().heightForWidth(self.width())
+            if h > 0 and h != self.minimumHeight():
+                self.setMinimumHeight(h)
+                self.updateGeometry()
 
     def value(self) -> str:
         return self._value
@@ -179,6 +210,51 @@ class PillRow(QWidget):
                     f"padding: 6px 12px; font-weight: 600; {font} }}"
                     f"QPushButton:hover {{ color: {theme.INK};"
                     f"border-color: {theme.LINE2}; }}")
+
+
+class GroupedPillRow(QWidget):
+    """Several `PillRow` grids under small headers, one selection across
+    them all — the product picker grouped by format (USD · ABC · BGEO…).
+    *groups* is ``[(label, hue, [(id, text), …]), …]`` in display order;
+    picking a pill in one group clears the others. Same API as `PillRow`:
+    ``value()``, ``set_value()``, ``changed``."""
+
+    changed = Signal(str)
+
+    def __init__(self, groups: list, value: str, mono: bool = True, parent=None):
+        super().__init__(parent)
+        self._value = value
+        self._rows: list[PillRow] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        for glabel, hue, options in groups:
+            if not options:
+                continue
+            head = label(glabel, "faint small")
+            head.setStyleSheet(
+                f'font-family: "{theme.MONO}"; font-size: 11px; font-weight: 700;'
+                f"letter-spacing: 0.5px; color: {hue or theme.MUTE};")
+            lay.addWidget(head)
+            row = PillRow([(oid, text, hue) for oid, text in options],
+                          value if any(oid == value for oid, _ in options) else "",
+                          mono=mono, wrap=True)
+            row.changed.connect(self._picked)
+            self._rows.append(row)
+            lay.addWidget(row)
+
+    def _picked(self, value: str) -> None:
+        self.set_value(value, emit=True)
+
+    def value(self) -> str:
+        return self._value
+
+    def set_value(self, value: str, emit: bool = False) -> None:
+        self._value = value
+        for row in self._rows:
+            row.set_value(value if value in row._buttons else "")
+        if emit:
+            self.changed.emit(value)
 
 
 class NamePreview(QFrame):
@@ -347,6 +423,65 @@ class NewTaskDialog(Modal):
 
     def _create(self) -> None:
         self.result_data = {"task": self.name.text().strip()}
+        self.accept()
+
+
+class NewProductDialog(Modal):
+    """A custom product type for the project (Export page → right-click →
+    New product → Custom…): camelCase name and owning department. The file
+    format is implicit in the name (``usdGroom`` publishes ``.usd`` —
+    `publish.product_ext`) and previewed live under the field. Names
+    already in the catalog or on disk are refused live."""
+
+    def __init__(self, parent, entity_name: str, kind: str, existing: list[str],
+                 departments: list[str]):
+        super().__init__(parent, "New product type", f"{entity_name} · {kind}")
+        self.result_data = None
+        self._existing = set(existing)
+        self.name = line_edit("usdModeling", mono=True)
+        self.name.textChanged.connect(lambda _: self._sync())
+        self.fmt = label("", "faint small")
+        self.fmt.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        self.hint = label("", "faint small")
+        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.body.addWidget(field("Product", _stack(self.name, self.fmt, self.hint),
+                                  "camelCase · format first, then what: usdGroom, abcCrowd"))
+        self.dept = None
+        if departments:
+            # a wrapping grid: a project may have many departments, and a
+            # single row would squeeze the names until they are unreadable
+            self.dept = PillRow([(dp, dp, None) for dp in departments], departments[0],
+                                mono=True, wrap=True)
+            self.body.addWidget(field("Department", self.dept,
+                                      "the one a publish turns Done"))
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create product", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.name.setFocus()
+        self._sync()
+
+    def _sync(self) -> None:
+        from escale.core.publish import product_ext
+        name = self.name.text().strip()
+        ok = bool(_CAMEL_RE.match(name))
+        exists = name in self._existing
+        mark_state(self.name, "" if name == "" else
+                   ("valid" if ok and not exists else "invalid"))
+        ext = product_ext(name) if ok else ""
+        self.fmt.setText(f"publishes {ext} files" if ext else "")
+        self.hint.setText("already exists" if exists else
+                          ("" if ok or name == "" else "camelCase: start lowercase, no spaces"))
+        self.create.setEnabled(ok and not exists)
+
+    def _create(self) -> None:
+        self.result_data = {
+            "name": self.name.text().strip(),
+            "dept": self.dept.value() if self.dept is not None else "",
+        }
         self.accept()
 
 
@@ -564,6 +699,215 @@ class SimplePrompt(Modal):
             "value": self.options.value() if self.options else "",
             "comment": self.comment.text(),
         }
+        self.accept()
+
+
+class PublishFilesDialog(Modal):
+    """The Publish dialog — for the latest scene file (the Publish button)
+    or for files dropped on the Export page: *which product is this, and is
+    it a minor or a major?* The file names, the product types as a wrapping
+    pill grid **grouped by format** (USD · ABC · BGEO…, *formats* =
+    ``{product: bucket}``; the groups whose format matches the files come
+    first — `suggest_products` order — with a live ``.usd · modeling`` hint), the
+    step — **Minor** (files added to the current major folder, ``v02.004``)
+    or **Major** (a new folder, ``v03.001``) — previewing the version each
+    would write for the chosen product (*nexts*: ``{product: {"minor":
+    Version, "major": Version}}``), a comment. *New product type…* hands
+    back ``{"new_product": True}`` so the shell can create one and come
+    back here."""
+
+    _SHOWN = 6          # file names listed before "+ N more"
+    STEPS = ("minor", "major")
+    _STEP_TEXT = {"minor": "Minor", "major": "Major"}
+    _STEP_HINT = {"minor": "into the current major folder",
+                  "major": "a new take, a new folder"}
+
+    def __init__(self, parent, entity_name: str, filenames: list[str],
+                 products: list[str], hints: dict | None = None,
+                 nexts: dict | None = None, formats: dict | None = None):
+        super().__init__(parent, "Publish", f"{entity_name} · publish", wide=True)
+        self.result_data = None
+        self._hints = hints or {}
+        self._nexts = nexts or {}
+        n = len(filenames)
+        shown = filenames[:self._SHOWN]
+        if n > self._SHOWN:
+            shown.append(f"+ {n - self._SHOWN} more")
+        files = QLabel("\n".join(shown))
+        files.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};'
+            f"background: {theme.BG}; border-radius: 8px; padding: 8px 10px;")
+        self.body.addWidget(field(f"{n} file{'s' if n != 1 else ''}", files,
+                                  "copied into export/<product>/v02/ as name_v003.ext"))
+        self.options = GroupedPillRow(
+            self._grouped(products, formats or {}), products[0], mono=True)
+        self.hint = label(self._hints.get(products[0], ""), "faint small")
+        self.hint.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        self.body.addWidget(field("Product", _stack(self.options, self.hint),
+                                  "by format · matching formats first"))
+        self.step = PillRow([(b, self._STEP_TEXT[b], None) for b in self.STEPS],
+                            self.STEPS[0])
+        self.step_hint = label("", "faint small")
+        self.step_hint.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        self.body.addWidget(field("Step", _stack(self.step, self.step_hint)))
+        self.options.changed.connect(self._sync_hints)
+        self.step.changed.connect(self._sync_hints)
+        self.comment = line_edit("Publish note (optional)")
+        self.body.addWidget(field("Comment", self.comment, "optional"))
+        new = btn("New product type…", ghost=True)
+        new.clicked.connect(self._new_product)
+        self.foot.insertWidget(0, new)
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        submit = btn("Publish", accent=True)
+        submit.clicked.connect(self._submit)
+        self.foot.addWidget(submit)
+        self.comment.setFocus()
+        self._sync_hints()
+
+    @staticmethod
+    def _grouped(products: list[str], formats: dict) -> list:
+        """``[(label, hue, [(product, product), …]), …]`` — one group per
+        format bucket, in order of first appearance (so the matching
+        formats stay first), the pills in the given order inside."""
+        groups: dict[str, list] = {}
+        for p in products:
+            groups.setdefault(str(formats.get(p) or "other"), []).append((p, p))
+        return [(bucket.upper(), theme.FMT_COLORS.get(bucket), opts)
+                for bucket, opts in groups.items()]
+
+    def _sync_hints(self, *_) -> None:
+        product = self.options.value()
+        step = self.step.value()
+        self.hint.setText(self._hints.get(product, ""))
+        nxt = (self._nexts.get(product) or {}).get(step)
+        self.step_hint.setText(
+            (f"{vstr(nxt)}  ·  " if nxt else "") + self._STEP_HINT.get(step, ""))
+
+    def _new_product(self) -> None:
+        self.result_data = {"new_product": True}
+        self.accept()
+
+    def _submit(self) -> None:
+        self.result_data = {
+            "value": self.options.value(),
+            "bump": self.step.value() or "minor",
+            "comment": self.comment.text(),
+        }
+        self.accept()
+
+
+class NewIdentifierDialog(Modal):
+    """A custom media identifier for the project (Media page → right-click
+    → New identifier → Custom…): letters and digits, starting with a letter
+    (``QC``, ``turntable``, ``char04``). Names already in the catalog or on
+    disk are refused live, case-insensitively."""
+
+    _RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
+
+    def __init__(self, parent, entity_name: str, existing: list[str]):
+        super().__init__(parent, "New identifier", f"{entity_name} · media")
+        self.result_data = None
+        self._existing = {e.lower() for e in existing}
+        self.name = line_edit("QC", mono=True)
+        self.name.textChanged.connect(lambda _: self._sync())
+        self.hint = label("", "faint small")
+        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.body.addWidget(field(
+            "Identifier", _stack(self.name, self.hint),
+            "letters and digits · saved for every asset and shot"))
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.create = btn("Create identifier", accent=True)
+        self.create.clicked.connect(self._create)
+        self.foot.addWidget(self.create)
+        self.name.setFocus()
+        self._sync()
+
+    def _sync(self) -> None:
+        name = self.name.text().strip()
+        ok = bool(self._RE.match(name))
+        exists = name.lower() in self._existing
+        mark_state(self.name, "" if name == "" else
+                   ("valid" if ok and not exists else "invalid"))
+        self.hint.setText("already exists" if exists and name else
+                          ("" if ok or name == "" else
+                           "letters and digits only, starting with a letter"))
+        self.create.setEnabled(ok and not exists)
+
+    def _create(self) -> None:
+        self.result_data = {"name": self.name.text().strip()}
+        self.accept()
+
+
+class PublishMediaDialog(Modal):
+    """Media dropped on the Media page (or picked for *Publish to X…*):
+    *which identifier?* The dropped names (folders end in ``/`` and are
+    copied whole), the identifiers as pill grids grouped by family (3D ·
+    2D · Review · Custom · on disk — *groups* is ``[(family, [names])]``),
+    a line previewing the version it opens (*nexts* ``{identifier:
+    "v0004"}``), a comment. *New identifier…* hands back
+    ``{"new_identifier": True}`` so the shell can create one and come back."""
+
+    _SHOWN = 6
+
+    def __init__(self, parent, entity_name: str, names: list[str],
+                 groups: list, selected: str, nexts: dict | None = None):
+        super().__init__(parent, "Publish media", f"{entity_name} · media", wide=True)
+        self.result_data = None
+        self._nexts = nexts or {}
+        n = len(names)
+        shown = names[:self._SHOWN] + ([f"+ {n - self._SHOWN} more"] if n > self._SHOWN else [])
+        box = QLabel("\n".join(shown))
+        box.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};'
+            f"background: {theme.BG}; border-radius: 8px; padding: 8px 10px;")
+        self.body.addWidget(field(f"{n} item{'s' if n != 1 else ''}", box,
+                                  "copied into renders/<identifier>/v0004/"))
+        hues = {"3D": theme.TYPE_COLORS["render"], "2D": theme.TYPE_COLORS["mov"],
+                "Review": theme.TYPE_COLORS["playblast"],
+                "Custom": theme.TYPE_COLORS["still"]}
+        self.options = GroupedPillRow(
+            [(fam.upper(), hues.get(fam), [(i, i) for i in idents])
+             for fam, idents in groups], selected, mono=True)
+        self.hint = label("", "faint small")
+        self.hint.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        self.body.addWidget(field("Identifier", _stack(self.options, self.hint),
+                                  "media under one identifier version up"))
+        self.options.changed.connect(self._sync)
+        self.comment = line_edit("What is this version? (optional)")
+        self.body.addWidget(field("Comment", self.comment, "optional"))
+        new = btn("New identifier…", ghost=True)
+        new.clicked.connect(self._new_identifier)
+        self.foot.insertWidget(0, new)
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        submit = btn("Publish", accent=True)
+        submit.clicked.connect(self._submit)
+        self.foot.addWidget(submit)
+        self.comment.setFocus()
+        self._sync()
+
+    def _sync(self, *_) -> None:
+        ident = self.options.value()
+        nxt = self._nexts.get(ident)
+        self.hint.setText(f"{nxt}  ·  next version of {ident}" if nxt and ident else "")
+
+    def _new_identifier(self) -> None:
+        self.result_data = {"new_identifier": True}
+        self.accept()
+
+    def _submit(self) -> None:
+        if not self.options.value():
+            return
+        self.result_data = {"value": self.options.value(),
+                            "comment": self.comment.text()}
         self.accept()
 
 

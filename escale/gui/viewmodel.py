@@ -11,7 +11,8 @@ import logging
 from pathlib import Path
 
 from escale.core import media as core_media
-from escale.core.publish import list_publishes, products_for
+from escale.core.publish import (list_products, list_publishes, product_ext,
+                                 products_for, split_extension)
 from escale.core import status as core_status
 from escale.core import versioning
 from escale.core.config import Config
@@ -23,7 +24,7 @@ log = logging.getLogger(__name__)
 # attributes EntityVM computes from disk on first access (see __getattr__)
 _LAZY = ("dept_order", "depts", "files", "dept_status", "dept_overrides",
          "task_status", "task_overrides", "completion", "total_versions",
-         "products", "media", "frames")
+         "products", "media", "identifiers", "loose_media", "frames")
 
 _FMT_BUCKETS = {
     ".usd": "usd", ".usda": "usd", ".usdc": "usd",
@@ -38,22 +39,59 @@ _FMT_BUCKETS = {
 
 
 def product_format(product_type: str, products: dict, files: list) -> str:
-    """Format bucket (usd/abc/exr/tex/mov/…) for a product."""
-    spec = products.get(product_type, {})
-    ext = str(spec.get("ext", ""))
+    """Format bucket (usd/abc/exr/tex/mov/…) for a product: the catalog's
+    extension, else the one implicit in the name (``usdHandMade`` → usd),
+    else the first published file's."""
+    ext = product_ext(product_type, products.get(product_type))
     if not ext and files:
         ext = Path(files[0]).suffix
     ext = "." + ext.split(".")[-1].lower() if ext else ""
     return _FMT_BUCKETS.get(ext, ext.lstrip(".") or "file")
 
 
+def file_formats(files: list) -> list[tuple[str, str]]:
+    """The real types of a publish's files, from their names — not the
+    product's catalog extension: ``[("ABC", "abc")]``, ``[("BGEO.SC", "bgeo"),
+    ("USD", "usd")]`` — one ``(text, colour bucket)`` per distinct
+    extension, in the order the files come. Compound extensions hold
+    together (``.bgeo.sc``), frame numbers do not (``.1001.exr`` -> EXR)."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for f in files:
+        _stem, ext = split_extension(Path(f).name)
+        ext = ext.lower()
+        if not ext or ext in seen:
+            continue
+        seen.add(ext)
+        bucket = _FMT_BUCKETS.get("." + ext.split(".")[-1], ext.split(".")[-1])
+        out.append((ext.lstrip(".").upper(), bucket))
+    return out
+
+
 class ProductVM:
-    def __init__(self, name: str, fmt: str, dept: str, versions: list):
+    """One product folder of the export folder (``usdModeling``…) and its
+    publishes; a folder with no publish yet has ``latest`` None."""
+
+    def __init__(self, name: str, fmt: str, dept: str, versions: list,
+                 known: bool = True):
         self.name = name
         self.fmt = fmt
         self.dept = dept
+        self.known = known                # in the catalog (built-in or project)
         self.versions = versions          # list[PublishInfo], ascending
-        self.latest = versions[-1]
+        self.latest = versions[-1] if versions else None
+
+
+class IdentifierVM:
+    """One media identifier folder (``renders/QC/``) and its versions; a
+    folder with no version yet has ``latest`` None."""
+
+    def __init__(self, name: str, family: str, versions: list, known: bool = True):
+        self.name = name
+        self.family = family              # 3D / 2D / Review / Custom / folder
+        self.known = known                # in the catalog (PROTOCOL or project)
+        self.versions = versions          # list[MediaVersion], ascending
+        self.latest = versions[-1] if versions else None
 
 
 def _cap(text: str) -> str:
@@ -134,14 +172,26 @@ class EntityVM:
         for info in list_publishes(entity):
             grouped.setdefault(info.product_type, []).append(info)
         self.products = []
-        for ptype, infos in grouped.items():
-            infos.sort(key=lambda i: i.version)
+        # every product folder on disk, the empty ones included
+        for ptype in list_products(entity):
+            infos = sorted(grouped.get(ptype, []), key=lambda i: i.version)
             spec = products_table.get(ptype, {})
-            fmt = product_format(ptype, products_table, infos[-1].files)
-            dept = str(spec.get("dept", "")) or "media"
-            self.products.append(ProductVM(ptype, fmt, dept, infos))
+            fmt = product_format(ptype, products_table,
+                                 infos[-1].files if infos else [])
+            dept = str(spec.get("dept", ""))
+            self.products.append(ProductVM(ptype, fmt, dept, infos,
+                                           known=ptype in products_table))
 
         self.media = core_media.list_media(entity)
+        catalog = core_media.identifier_catalog(entity.project)
+        by_ident: dict[str, list] = {}
+        for v in core_media.list_media_versions(entity):
+            by_ident.setdefault(v.identifier, []).append(v)
+        self.identifiers = [
+            IdentifierVM(n, catalog.get(n, "folder"), by_ident.get(n, []),
+                         known=n in catalog)
+            for n in core_media.list_identifiers(entity)]
+        self.loose_media = core_media.loose_media(entity)
         meta = Config.get_entity_metadata(entity.path)
         self.frames = meta.get("frames") if isinstance(meta, dict) else None
         self._loaded = True

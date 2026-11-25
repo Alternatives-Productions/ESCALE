@@ -73,10 +73,11 @@ def _publish_some(entity, dept_status: dict, rng, users):
         versions = list_versions(entity, dept, "main")
         if not versions:
             continue
-        for i in range(rng.randint(1, 2)):
+        for i in range(rng.randint(1, 3)):
             publish(entity, ptypes[0], [versions[-1].path],
                     comment=f"published from {dept}/main {versions[-1].version.text}",
-                    user=users[rng.randint(0, len(users) - 1)])
+                    user=users[rng.randint(0, len(users) - 1)],
+                    bump="major" if i and rng.random() < 0.4 else "minor")
 
 
 def _media_for_asset(asset, rng):
@@ -88,15 +89,31 @@ def _media_for_asset(asset, rng):
 
 
 def _media_for_shot(shot, rng):
+    """A playblast (Other media), plus identifiers with versions —
+    renders/<identifier>/v####/ — published the way the Media page does."""
+    import tempfile
+    from escale.core.media import publish_media
+
     pb = shot.playblasts_path()
     pb.mkdir(parents=True, exist_ok=True)
     _fill(pb / f"{shot.full_name}_anim_main_v0003.mp4", 64)
-    aov = shot.renders_path() / "light" / "v0002" / "beauty"
-    aov.mkdir(parents=True, exist_ok=True)
-    for frame in range(1001, 1006):
-        _fill(aov / f"{shot.full_name}_beauty.{frame}.exr", 18)
-    rd = shot.renders_path()
-    _fill(rd / f"{shot.full_name}_comp_main_v0001.mov", 120)
+    users = ["a.rourke", "m.okonkwo", "j.delacroix"]
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for v in range(1, 3):                       # beauty v0001, v0002: frames
+            seq = tmp / f"beauty{v}" / "rgba"
+            seq.mkdir(parents=True)
+            for frame in range(1001, 1006):
+                _fill(seq / f"{shot.full_name}_beauty_v{v:04d}_rgba.{frame}.exr", 18)
+            publish_media(shot, "beauty", [seq], comment=["first light", "key softer"][v - 1],
+                          user=users[v % len(users)])
+        for v, note in enumerate(["blocking QC", "notes addressed", "final check"], 1):
+            mov = tmp / f"{shot.full_name}_QC_v{v:04d}.mov"
+            _fill(mov, 120)
+            publish_media(shot, "QC", [mov], comment=note, user=users[v % len(users)])
+        comp = tmp / f"{shot.full_name}_slapComp_v0001.mov"
+        _fill(comp, 90)
+        publish_media(shot, "slapComp", [comp], comment="first slap", user=users[0])
 
 
 def build(root: Path) -> Path:

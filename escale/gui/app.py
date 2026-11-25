@@ -4,6 +4,10 @@ The app always starts on the Landing page (create / browse / recent);
 ``--project PATH`` skips straight into that project. The project button
 in the browser's sidebar leads back to the landing. ``-v`` / ``--verbose``
 (or ``ESCALE_VERBOSE=1``) prints what the app does to the terminal.
+
+On Windows the app tells the taskbar it is "ESCALE", not "Python"
+(:func:`_windows_taskbar_identity`), so its windows group under the ESCALE
+icon when started from ``ESCALE.exe`` (see ``tools/windows/``).
 """
 
 from __future__ import annotations
@@ -13,12 +17,32 @@ import sys
 from pathlib import Path
 
 from escale import log as escale_log
+from escale.core import osutil
 from escale.core import plugins as core_plugins
 from escale.core import user_settings as core_user
 from escale.core.exceptions import ProjectNotFoundError
 from escale.core.project import Project
 
 log = logging.getLogger(__name__)
+
+APP_USER_MODEL_ID = "ESCALE.PipelineManager"   # Windows taskbar grouping key
+
+
+def _windows_taskbar_identity() -> None:
+    """Give this process its own taskbar identity on Windows.
+
+    Without it Windows groups ESCALE under ``pythonw.exe`` and shows the
+    Python icon. Must run before the first window opens. Does nothing
+    elsewhere, and never fails the launch.
+    """
+    if not osutil.is_windows():
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except (AttributeError, OSError) as exc:  # pragma: no cover - Windows only
+        log.debug("taskbar identity not set: %s", exc)
 
 
 class _AppFlow:
@@ -55,7 +79,7 @@ class _AppFlow:
 
 
 def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
-    from qtpy.QtGui import QFont
+    from qtpy.QtGui import QFont, QIcon
     from qtpy.QtWidgets import QApplication
 
     from escale.gui import theme
@@ -70,8 +94,10 @@ def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
     escale_log.install_qt_handler()
     log.debug("launch: project=%s argv=%s", project_path, sys.argv[1:])
 
+    _windows_taskbar_identity()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("ESCALE")
+    app.setWindowIcon(QIcon(str(theme.ASSETS_DIR / "logo.png")))
     theme.register_fonts()
     settings = core_user.load()
     core_plugins.ensure_user_dir()   # ~/.config/escale/plugins + README
