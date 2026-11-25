@@ -55,6 +55,9 @@ ASSET_PRODUCTS = {
     "abcStaticFurGuide":    {"ext": ".abc",  "dept": "fur",      "dcc": "houdini"},
     "usdDynamicFur":        {"ext": ".usd",  "dept": "cfx",      "dcc": "houdini"},
     "maRigging":            {"ext": ".ma",   "dept": "rigging",  "dcc": "maya"},
+    # the asset's package, built by DERIVE from the publishes above (no
+    # department: it belongs to the asset as a whole)
+    "usdAssetPackage":      {"ext": ".usd",  "dept": ""},
 }
 
 # Shot product types
@@ -75,6 +78,8 @@ SHOT_PRODUCTS = {
     "usdLayerEnvironment":       {"ext": ".usd",     "dept": "environment"},
     "usdLayerLighting":          {"ext": ".usd",     "dept": "lighting"},
     "usdCFX":                    {"ext": ".usd",     "dept": "cfx",            "suffix": "{type}{chara}"},
+    # the shot's package, built by DERIVE (in sqXXXX_sh0000: the sequence's)
+    "usdShotPackage":            {"ext": ".usd",     "dept": ""},
 }
 
 # A major folder: today's ``v02`` or an older ``v0003`` — any padding.
@@ -277,6 +282,13 @@ def _major_dir(product_dir: Path, major: int) -> Path:
     """The folder of *major*: the existing one (an older ``v0003`` included)
     or the ``v02`` it would be created as."""
     return _major_dirs(product_dir).get(major) or product_dir / f"v{major:0{MAJOR_PAD}d}"
+
+
+def version_dir(entity, product_type: str, version) -> Path:
+    """The folder publish *version* of a product lives in (or will be
+    created as): ``export/<product>/v02/`` — an older ``v0003/`` when that
+    is the existing folder of the major."""
+    return _major_dir(_product_dir(entity, product_type), _as_version(version).major)
 
 
 def latest_version(entity, product_type: str) -> Version | None:
