@@ -22,6 +22,8 @@ def test_builtin_project_variables(project):
     assert got["RES_H"].value == "2160"
     assert got["COLORSPACE"].value == "ACEScg"
     assert got["START_FRAME"].value == "1001"
+    assert got["ESCALE_PROJECT"].value == str(project.root)
+    assert got["ESCALE_PROJECT"].editable is False     # this machine's root, not a setting
     assert all(v.scope == "project" for v in got.values())
 
 

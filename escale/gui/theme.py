@@ -31,6 +31,7 @@ RED = "#E0252C"
 RED_HOVER = "#E9424E"
 RED_SOFT = "rgba(224,37,44,0.16)"
 OK = "#5CBF6E"
+OK_HOVER = "#6FCD80"
 WARN = "#E2B34A"
 
 SHOT_HUE = "#5B8DEF"
@@ -195,6 +196,12 @@ QPushButton[cls~="accent"] {{
 }}
 QPushButton[cls~="accent"]:hover {{ background: {RED_HOVER}; }}
 QPushButton[cls~="accent"]:disabled {{ background: {hexa(RED, 0.4)}; border-color: transparent; color: rgba(255,255,255,0.5); }}
+QPushButton[cls~="good"] {{
+    background: {OK}; border: 1px solid {OK}; border-radius: 8px; color: white;
+    padding: 0 18px; min-height: 34px; font-weight: 700;
+}}
+QPushButton[cls~="good"]:hover {{ background: {OK_HOVER}; }}
+QPushButton[cls~="good"]:disabled {{ background: {hexa(OK, 0.4)}; border-color: transparent; color: rgba(255,255,255,0.5); }}
 
 /* -- inputs ---------------------------------------------------------- */
 QLineEdit {{

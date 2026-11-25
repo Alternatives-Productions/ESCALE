@@ -173,6 +173,8 @@ class Config:
             "sequence_labels": {},
             "variables": {},
             "naming_templates": {},
+            # custom product types per entity kind (core/publish.py)
+            "product_types": {"asset": {}, "shot": {}},
         }
 
     @staticmethod

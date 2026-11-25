@@ -20,8 +20,8 @@ from escale.gui.widgets import Avatar, IconButton, clear_layout, label
 # (page id, icon, label). Plugin pages slot in between HEAD and TAIL.
 PAGES_HEAD = [
     ("production", "home", "Production"),
-    ("media", "film", "Media"),
     ("export", "box", "Export"),
+    ("media", "film", "Media"),
 ]
 PAGES_TAIL = [
     ("protocol", "book", "Protocol"),

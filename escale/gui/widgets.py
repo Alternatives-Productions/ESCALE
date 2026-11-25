@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from qtpy.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
-from qtpy.QtGui import QColor, QFontMetrics, QPainter, QTransform
+from qtpy.QtCore import QMimeData, QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
+from qtpy.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPixmap, QTransform
 from qtpy.QtWidgets import (
+    QApplication,
     QMenu,
     QFrame,
     QHBoxLayout,
@@ -42,7 +43,8 @@ def fmt_bytes(b: int) -> str:
 
 
 def vstr(n, pad: int = 4) -> str:
-    """``v01.001`` for a naming.Version; ``v0003`` for a publish / legacy int;
+    """``v01.001`` for a naming.Version (scene versions and publishes alike);
+    ``v0003`` for a legacy int;
     an empty string for anything that is not a version (never raises — a
     file with an unreadable number shows no version rather than crashing)."""
     try:
@@ -114,6 +116,106 @@ def rel_time(date: datetime | None) -> str:
     if days < 365:
         return f"{round(days / 30)}mo ago"
     return f"{round(days / 365)}y ago"
+
+
+# ---------------------------------------------------------------------------
+# Dragging files OUT of ESCALE (to a file manager, to Houdini's network
+# editor, to any DCC that accepts files from a file browser)
+# ---------------------------------------------------------------------------
+
+def local_pos(event) -> QPoint:
+    """Widget-local position of a mouse event (Qt6 API, Qt5 fallback)."""
+    try:
+        return event.position().toPoint()
+    except AttributeError:  # pragma: no cover - Qt5 bindings
+        return event.pos()
+
+
+def drag_pixmap(text: str) -> QPixmap:
+    """The little mono pill that follows the cursor during a file drag."""
+    font = QFont(theme.MONO)
+    font.setPixelSize(12)
+    font.setWeight(QFont.Weight.DemiBold)
+    fm = QFontMetrics(font)
+    w, h = fm.horizontalAdvance(text) + 24, fm.height() + 12
+    dpr = 2.0
+    pix = QPixmap(int(w * dpr), int(h * dpr))
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QColor(theme.RED))
+    painter.setBrush(QColor(theme.PANEL2))
+    painter.drawRoundedRect(QRect(1, 1, w - 2, h - 2), 8, 8)
+    painter.setFont(font)
+    painter.setPen(QColor(theme.INK))
+    painter.drawText(QRect(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, text)
+    painter.end()
+    return pix
+
+
+def start_file_drag(source: QWidget, paths, text: str = "") -> bool:
+    """Drag *paths* out of the app as local-file URLs (``text/uri-list``,
+    exactly what a file manager hands over), copy only — the files never
+    move. Houdini turns such a drop in its network editor into the matching
+    node (File / Alembic SOP, Reference LOP…) or fills a path parameter; a
+    file manager copies. Blocks until the drop; True when something took it."""
+    paths = [str(p) for p in paths]
+    if not paths:
+        return False
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
+    drag = QDrag(source)
+    drag.setMimeData(mime)
+    if not text:
+        text = (paths[0].rsplit("/", 1)[-1] if len(paths) == 1
+                else f"{len(paths)} files")
+    pix = drag_pixmap(text)
+    drag.setPixmap(pix)
+    drag.setHotSpot(QPoint(int(pix.width() / pix.devicePixelRatio()) // 2, -6))
+    return drag.exec(Qt.DropAction.CopyAction) != Qt.DropAction.IgnoreAction
+
+
+class DragOut:
+    """Mixin for rows and cards that can be dragged out as files.
+
+    The page sets ``drag_paths`` (the files the row stands for). When set,
+    the row confirms a left click on RELEASE instead of press: a click
+    selects, selecting rebuilds the view and deletes the row — which must
+    not happen under a press that is about to become a drag. Hosts call the
+    three hooks from their mouse handlers; each returns whether it consumed
+    the event. A double-click clears the pending click (``_drag_cancel``),
+    so the release that follows it selects nothing again."""
+
+    drag_paths: list = []
+    _drag_press_pos = None
+
+    def _drag_press(self, event) -> bool:
+        if event.button() == Qt.MouseButton.LeftButton and self.drag_paths:
+            self._drag_press_pos = local_pos(event)
+            return True
+        return False
+
+    def _drag_move(self, event) -> bool:
+        if self._drag_press_pos is None or not (event.buttons() & Qt.MouseButton.LeftButton):
+            return False
+        if ((local_pos(event) - self._drag_press_pos).manhattanLength()
+                < QApplication.startDragDistance()):
+            return False
+        self._drag_press_pos = None
+        start_file_drag(self, self.drag_paths)
+        return True
+
+    def _drag_release(self, event) -> bool:
+        """True when the deferred click should fire now."""
+        if self._drag_press_pos is None:
+            return False
+        self._drag_press_pos = None
+        return (event.button() == Qt.MouseButton.LeftButton
+                and self.rect().contains(local_pos(event)))
+
+    def _drag_cancel(self) -> None:
+        self._drag_press_pos = None
 
 
 def set_cls(widget: QWidget, cls: str) -> None:
@@ -289,6 +391,18 @@ class LatestTag(QLabel):
         )
 
 
+class PublishedTag(QLabel):
+    """PUBLISH — the export version in use downstream (a shot package, the
+    final USD package). Green: the Done colour, a state not a signal."""
+
+    def __init__(self, parent=None):
+        super().__init__("PUBLISH", parent)
+        self.setStyleSheet(
+            f"color: white; background: {theme.OK}; border-radius: 5px;"
+            f"padding: 1px 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
+        )
+
+
 class Avatar(QLabel):
     """Round initials with a stable pastel per user name."""
 
@@ -317,7 +431,10 @@ class Avatar(QLabel):
 # ---------------------------------------------------------------------------
 
 def btn(text: str = "", icon_name: str = "", primary: bool = False,
-        sm: bool = False, ghost: bool = False, accent: bool = False) -> QPushButton:
+        sm: bool = False, ghost: bool = False, accent: bool = False,
+        good: bool = False) -> QPushButton:
+    """A button: plain, ``primary`` / ``accent`` (red), ``ghost`` (outline),
+    ``good`` (green — a positive state such as the PUBLISH tag), ``sm``."""
     b = QPushButton(text)
     cls = ["btn2"]
     if primary:
@@ -328,9 +445,11 @@ def btn(text: str = "", icon_name: str = "", primary: bool = False,
         cls = ["ghost"]
     if accent:
         cls = ["accent"]
+    if good:
+        cls = ["good"] + (["sm"] if sm else [])
     set_cls(b, " ".join(cls))
     if icon_name:
-        color = "white" if (primary or accent) else theme.MUTE
+        color = "white" if (primary or accent or good) else theme.MUTE
         b.setIcon(icons.icon(icon_name, color, 15))
         b.setIconSize(QSize(15, 15))
     b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -801,7 +920,12 @@ class PathBar(QWidget):
 # ---------------------------------------------------------------------------
 
 class GroupHeader(QWidget):
+    """A collapsible group line (chevron, folder icon, title, count). Left
+    click toggles, right click asks the page for a menu (``menu_requested``
+    with the global point)."""
+
     toggled = Signal(bool)
+    menu_requested = Signal(object)
 
     def __init__(self, title: str, count_text: str, hue: str,
                  open_: bool = True, flat: bool = False, parent=None):
@@ -841,6 +965,13 @@ class GroupHeader(QWidget):
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
         # emit last: the handler may rebuild the view and delete us
+        if event.button() == Qt.MouseButton.RightButton:
+            try:
+                pos = event.globalPosition().toPoint()
+            except AttributeError:  # pragma: no cover - Qt5 bindings
+                pos = event.globalPos()
+            self.menu_requested.emit(pos)
+            return
         self._open = not self._open
         self._sync()
         self.toggled.emit(self._open)

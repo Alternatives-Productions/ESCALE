@@ -8,6 +8,7 @@ from escale.core.exceptions import (
     EntityExistsError,
     PublishError,
     ConfigError,
+    MediaError,
 )
 
 
@@ -42,3 +43,7 @@ def test_publish_error_is_escale_error():
 def test_config_error_is_escale_error():
     err = ConfigError("bad config")
     assert isinstance(err, EscaleError)
+
+
+def test_media_error_is_escale_error():
+    assert isinstance(MediaError("bad identifier"), EscaleError)
