@@ -374,7 +374,10 @@ class MainWindow(QMainWindow):
         self.sel = None
         self.media_page.reset()
         self.export_page.reset()
-        if self.page not in _ENTITY_PAGES:
+        # a plugin page can follow the selection too (DERIVE opens the
+        # selected entity's graph) by setting ``follows_entity = True``
+        page = self.pages.get(self.page)
+        if self.page not in _ENTITY_PAGES and not getattr(page, "follows_entity", False):
             self.page = "production"
         self.render()
 

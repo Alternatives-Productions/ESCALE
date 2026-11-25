@@ -30,6 +30,7 @@ class PluginPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         main = QVBoxLayout()
+        main.setContentsMargins(0, 0, 0, 0)
         main.setSpacing(0)
         self.pathbar = PathBar()
         self.pathbar.search.hide()
@@ -51,6 +52,7 @@ class PluginPage(QWidget):
                 f"#insp {{ background: {theme.PANEL};"
                 f"border-left: 1px solid {theme.LINE}; }}")
             self.side = QVBoxLayout(insp)
+            self.side.setContentsMargins(0, 0, 0, 0)
             lay.addWidget(insp)
         self.build()
 

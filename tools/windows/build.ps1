@@ -13,6 +13,7 @@
         ESCALE\
           ESCALE.exe              double-click to start (drop a project folder on it to open it)
           ESCALE (debug).bat      same, with a console showing the verbose log
+          ESCALE (dev).bat        runs the code of a source tree instead (see dev-source.txt)
           python\                 Python 3.11, private to ESCALE
           libs\                   PySide6, qtpy, PyYAML, usd-core
           escale\                 the ESCALE source, plain .py files you can read and edit
@@ -25,7 +26,10 @@
     stay as they are.
 
 .PARAMETER Out
-    Where to build. Default: <repo>\dist\ESCALE. Erased and rebuilt.
+    Where to build. Default: <repo>\dist\ESCALE, or, when the repo is on a
+    network share, %LOCALAPPDATA%\Programs\ESCALE (with dev-source.txt
+    pointing back at the share). Erased and rebuilt - only if it is a
+    previous build.
 
 .PARAMETER PythonVersion
     The embeddable Python to bundle (3.11 = VFX Reference Platform 2024-25,
@@ -57,9 +61,24 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"          # Invoke-WebRequest is 10x slower with the bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-if (-not $Out) { $Out = Join-Path $Repo "dist\ESCALE" }
-$Cache = Join-Path $Repo "build\windows-cache"     # downloads, kept between builds
+# ProviderPath, not Path: on a share, .Path reads "Microsoft.PowerShell.Core\FileSystem::\\server\..."
+$Repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).ProviderPath
+
+# Launched from a network share (\\server\share\... or a mapped drive)?
+# Then build on this machine instead of inside the repo: a share usually
+# refuses to run the python.exe / pip it would put there (no execute right),
+# and the build is a per-machine thing anyway. %LOCALAPPDATA%\Programs is
+# where Windows puts per-user apps - no admin rights needed.
+$OnShare = $Repo.StartsWith("\\")
+if (-not $OnShare) {
+    try { $OnShare = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Repo))).DriveType -eq "Network" } catch { }
+}
+if (-not $Out) {
+    if ($OnShare) { $Out = Join-Path $env:LOCALAPPDATA "Programs\ESCALE" }
+    else { $Out = Join-Path $Repo "dist\ESCALE" }
+}
+if ($OnShare) { $Cache = Join-Path $env:LOCALAPPDATA "ESCALE\build-cache" }
+else { $Cache = Join-Path $Repo "build\windows-cache" }   # downloads, kept between builds
 $Py = Join-Path $Out "python\python.exe"
 
 function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
@@ -91,7 +110,16 @@ if ($m) { $Version = $m.Matches[0].Groups[1].Value }
 Write-Host "ESCALE $Version  ->  $Out" -ForegroundColor Green
 
 New-Item -ItemType Directory -Force -Path $Cache | Out-Null
-if (Test-Path $Out) { Step "removing the previous build"; Remove-Item $Out -Recurse -Force }
+if (Test-Path $Out) {
+    # only ever erase a previous build, never a folder that merely has the name
+    $isBuild = (Test-Path (Join-Path $Out "ESCALE.exe")) -or (Test-Path (Join-Path $Out "python\python.exe"))
+    $isEmpty = -not (Get-ChildItem $Out -Force | Select-Object -First 1)
+    if (-not ($isBuild -or $isEmpty)) {
+        throw "$Out exists and is not an ESCALE build - choose another folder with -Out."
+    }
+    Step "removing the previous build"
+    Remove-Item $Out -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
 # -- 1. Python (embeddable) -------------------------------------------------
@@ -159,6 +187,36 @@ $debugBat = @(
     "pause"
 ) -join "`r`n"
 [IO.File]::WriteAllText((Join-Path $Out "ESCALE (debug).bat"), $debugBat + "`r`n")
+
+# A developer's launcher: the bundled Python and libs, but the ESCALE code
+# straight from a source tree (a network share, a git clone) instead of the
+# copied escale\ folder - edit on any machine, restart, test, no copying.
+# The folder is the first argument, else the line in dev-source.txt. The
+# ._pth file ignores PYTHONPATH, so the path is inserted from inside Python
+# (passed through an env var to dodge cmd quoting); -B keeps .pyc files off
+# the share.
+$devBat = @(
+    "@echo off",
+    "rem ESCALE from a source tree (no copy): dev-source.txt holds its folder, e.g.",
+    "rem \\server\share\ESCALE  (or pass it as the first argument)",
+    "setlocal",
+    "set `"ESCALE_DEV_SOURCE=%~1`"",
+    "if `"%ESCALE_DEV_SOURCE%`"==`"`" if exist `"%~dp0dev-source.txt`" set /p ESCALE_DEV_SOURCE=<`"%~dp0dev-source.txt`"",
+    "if not exist `"%ESCALE_DEV_SOURCE%\escale\gui\app.py`" (",
+    "  echo No ESCALE source in `"%ESCALE_DEV_SOURCE%`" - write its folder in dev-source.txt next to this file.",
+    "  pause",
+    "  exit /b 1",
+    ")",
+    "echo ESCALE from %ESCALE_DEV_SOURCE%",
+    "`"%~dp0python\python.exe`" -B -c `"import os, runpy, sys; sys.path.insert(0, os.environ['ESCALE_DEV_SOURCE']); sys.argv = ['escale.gui', '-v']; runpy.run_module('escale.gui', run_name='__main__', alter_sys=True)`"",
+    "echo.",
+    "pause"
+) -join "`r`n"
+[IO.File]::WriteAllText((Join-Path $Out "ESCALE (dev).bat"), $devBat + "`r`n")
+if ($OnShare) {
+    # built from a share: the dev launcher runs that same source, live
+    [IO.File]::WriteAllText((Join-Path $Out "dev-source.txt"), $Repo + "`r`n")
+}
 
 # -- 5. smoke test ----------------------------------------------------------
 Step "checking the bundle"

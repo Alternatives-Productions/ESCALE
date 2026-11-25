@@ -1,0 +1,411 @@
+"""DERIVE end to end: real USD publishes in a throwaway project, graphs
+cooked and written, the files reopened and checked.
+
+Skipped when USD (``pip install usd-core``) is not installed.
+"""
+
+from pathlib import Path
+
+import pytest
+
+pxr = pytest.importorskip("pxr")
+from pxr import Sdf, Usd, UsdGeom  # noqa: E402
+
+from escale.core.entity import Asset, Shot  # noqa: E402
+from escale.core.project import Project  # noqa: E402
+from escale.core.publish import list_publishes, publish, set_published  # noqa: E402
+from escale.plugins.derive import paths  # noqa: E402
+from escale.plugins.derive.cook import Cooker  # noqa: E402
+from escale.plugins.derive.errors import CookError, WriteError  # noqa: E402
+from escale.plugins.derive.graph import Graph  # noqa: E402
+from escale.plugins.derive.scene import format_tree, prim_rows  # noqa: E402
+from escale.plugins.derive.write import execute  # noqa: E402
+
+HERO = "ADP_char_hero"
+
+
+# -- a tiny production ----------------------------------------------------------
+
+def _usd(path: Path, build) -> Path:
+    layer = Sdf.Layer.CreateNew(str(path))
+    stage = Usd.Stage.Open(layer)
+    build(stage)
+    layer.Save()
+    return path
+
+
+def _model(stage, root=HERO):
+    UsdGeom.Xform.Define(stage, f"/{root}")
+    UsdGeom.Xform.Define(stage, f"/{root}/geo")
+    UsdGeom.Xform.Define(stage, f"/{root}/geo/render")
+    UsdGeom.Mesh.Define(stage, f"/{root}/geo/render/body")
+    stage.SetDefaultPrim(stage.GetPrimAtPath(f"/{root}"))
+
+
+def _lookdev(stage):
+    stage.OverridePrim(f"/{HERO}/geo/render/body").CreateAttribute(
+        "primvars:lookdev", Sdf.ValueTypeNames.String).Set("skin")
+    stage.DefinePrim(f"/{HERO}/mtl/skin", "Material")
+
+
+@pytest.fixture
+def project(tmp_path):
+    return Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+
+
+@pytest.fixture
+def hero(project, tmp_path):
+    asset = Asset.create(project, "char", "hero")
+    src = tmp_path / "src"
+    src.mkdir()
+    publish(asset, "usdModeling", [_usd(src / "hero_model.usd", _model)], comment="model")
+    publish(asset, "usdLookdev", [_usd(src / "hero_lookdev.usd", _lookdev)], comment="lookdev")
+    tex = asset.textures_path() / "v0002"
+    tex.mkdir(parents=True)
+    for name in ("ADP_char_hero_4K_DIFF_ACEScg.1001.tif", "ADP_char_hero_4K_DIFF_ACEScg.1002.tif",
+                 "ADP_char_hero_2K_DIFF_ACEScg.1001.tif", "ADP_char_hero_4K_NRM_raw.1001.tif",
+                 "ADP_char_hero_4K_ISO_eyes_raw.1001.tif", "ADP_char_villain_4K_AO_raw.1001.tif",
+                 "notes.txt", "random.tif"):
+        (tex / name).write_bytes(b"x")
+    return asset
+
+
+def _asset_graph(asset, write=True) -> Graph:
+    g = Graph({"entity": paths.contract(asset.path, asset.project.root)})
+    g.add_node("import_publish", "model", {"product": "usdModeling"})
+    g.add_node("import_publish", "lookdev", {"product": "usdLookdev"})
+    g.add_node("import_textures", "textures")
+    g.add_node("asset_package", "package")
+    g.connect("model", "package", "model")
+    g.connect("lookdev", "package", "lookdev")
+    g.connect("textures", "package", "textures")
+    if write:
+        g.add_node("write", "out", {"product": "usdAssetPackage", "comment": "first package"})
+        g.connect("package", "out", "layer")
+    return g
+
+
+# -- textures in core -------------------------------------------------------------
+
+def test_texture_array(hero):
+    from escale.core.textures import texture_array
+
+    arr = texture_array(hero)
+    assert arr.version == "v0002"
+    assert arr.tokens == ["DIFF", "NRM", "ISO_eyes"]        # convention order, masks last
+    diff = arr["DIFF"]
+    assert diff.resolution == "4K" and diff.udims == (1001, 1002)
+    assert diff.pattern.name == "ADP_char_hero_4K_DIFF_ACEScg.<UDIM>.tif"
+    assert diff.color_space == "ACEScg"
+    assert any("villain" in w for w in arr.warnings)        # another asset's file: reported
+    assert any("random.tif" in w for w in arr.warnings)
+    assert texture_array(hero, resolution="2K")["DIFF"].resolution == "2K"
+    low = texture_array(hero, resolution="2K")
+    assert low["NRM"].resolution == "4K" and any("NRM: no 2K" in w for w in low.warnings)
+
+
+def test_texture_name_parsing_variant_and_masks():
+    from escale.core.naming import parse_texture_name
+
+    p = parse_texture_name("ADP_char_hero_1A_2K_ISO_eyes_raw.1001.exr")
+    assert (p["variant"], p["resolution"], p["texture_type"], p["color_space"],
+            p["udim"], p["extension"]) == ("1A", "2K", "ISO_eyes", "raw", 1001, ".exr")
+    assert parse_texture_name("ADP_env_dreadnought_2K_SPCR_raw.tif")["udim"] is None
+
+
+# -- cooking ---------------------------------------------------------------------
+
+def test_asset_package_composes(hero):
+    cooker = Cooker(_asset_graph(hero, write=False), project=hero.project)
+    stage = cooker.stage("package")
+    root = stage.GetPrimAtPath(f"/{HERO}")
+    assert root and Usd.ModelAPI(root).GetKind() == "component"
+    assert stage.GetDefaultPrim().GetName() == HERO
+    body = stage.GetPrimAtPath(f"/{HERO}/geo/render/body")
+    assert body.GetAttribute("primvars:lookdev").Get() == "skin"     # lookdev over model
+    tex = stage.GetPrimAtPath(f"/{HERO}/mtl/textures")
+    diff = tex.GetAttribute("texture:DIFF")
+    assert diff.Get().path.endswith("ADP_char_hero_4K_DIFF_ACEScg.<UDIM>.tif")
+    assert diff.GetColorSpace() == "ACEScg"
+    assert "ISO_eyes" in tex.GetCustomDataByKey("escale:textureTokens")
+    assert any("no PUBLISH tag" in m.text for m in cooker.messages)  # fell back to latest
+    rows = prim_rows(stage)
+    assert [r.path for r in rows][:1] == [f"/{HERO}"]
+    assert "[component]" in format_tree(rows)
+
+
+def test_import_prefers_the_publish_tag(hero, tmp_path):
+    publish(hero, "usdModeling", [_usd(tmp_path / "src" / "hero_model.usd", _model)],
+            comment="second")
+    first = list_publishes(hero, "usdModeling")[0]
+    set_published(hero, "usdModeling", first.version, True)
+    cooker = Cooker(_asset_graph(hero, write=False), project=hero.project)
+    assert cooker.cook("model").file.name.endswith("_v001.usd")      # tagged, not latest
+    g = _asset_graph(hero, write=False)
+    g.node("model").params["version"] = "latest"
+    assert Cooker(g, project=hero.project).cook("model").file.name.endswith("_v002.usd")
+
+
+def test_errors_name_their_node(hero):
+    g = _asset_graph(hero, write=False)
+    g.node("model").params["product"] = "usdNothing"
+    with pytest.raises(CookError) as exc:
+        Cooker(g, project=hero.project).cook("package")
+    assert exc.value.node == "model" and "no publish of usdNothing" in str(exc.value)
+    g = _asset_graph(hero, write=False)
+    g.disconnect("model", "package", "model")
+    with pytest.raises(CookError, match="'Model' is not connected"):
+        Cooker(g, project=hero.project).cook("package")
+
+
+def test_prim_nodes(hero):
+    g = _asset_graph(hero, write=False)
+    g.add_node("edit_prim", "edit", {"path": f"/{HERO}/geo/render", "purpose": "render"})
+    g.add_node("create_prim", "proxy", {"path": f"/{HERO}/geo/proxy", "purpose": "proxy"})
+    g.add_node("move_prim", "move", {"path": f"/{HERO}", "to": "/ADP_char_hero2"})
+    g.connect("package", "edit", "stage")
+    g.connect("edit", "proxy", "stage")
+    g.connect("proxy", "move", "stage")
+    cooker = Cooker(g, project=hero.project)
+    stage = cooker.stage("proxy")
+    assert UsdGeom.Imageable(stage.GetPrimAtPath(f"/{HERO}/geo/render")).GetPurposeAttr().Get() \
+        == "render"
+    assert UsdGeom.Imageable(stage.GetPrimAtPath(f"/{HERO}/geo/proxy")).GetPurposeAttr().Get() \
+        == "proxy"
+    moved = cooker.stage("move")
+    assert not moved.GetPrimAtPath(f"/{HERO}").IsActive()
+    new = moved.GetPrimAtPath("/ADP_char_hero2")
+    assert new.IsActive() and new.GetPrimAtPath("geo/render/body")
+    assert moved.GetDefaultPrim().GetName() == "ADP_char_hero2"
+    # the imported publish itself was never modified
+    model = Sdf.Layer.FindOrOpen(str(cooker.values["model"].file))
+    assert not model.dirty
+
+
+# -- writing ---------------------------------------------------------------------
+
+def test_write_publishes_a_relative_package(hero):
+    g = _asset_graph(hero)
+    results = execute(Cooker(g, project=hero.project), user="ann")
+    (res,) = results
+    assert res.version.text == "v01.001" and res.product == "usdAssetPackage"
+    main, sidecar = res.files
+    assert main.name == f"{HERO}_usdAssetPackage_v001.usd"
+    assert sidecar.name == f"{HERO}_usdAssetPackage_textures_v001.usd"   # the Texture Array
+    layer = Sdf.Layer.FindOrOpen(str(main))
+    subs = list(layer.subLayerPaths)
+    assert all(s.startswith(("./", "../")) for s in subs), subs       # relative, no drive
+    assert "./" + sidecar.name in subs
+    assert layer.customLayerData["escaleName"] == HERO
+    assert any("usdModeling v01.001" in s for s in layer.customLayerData["escaleSources"])
+    tex = Sdf.Layer.FindOrOpen(str(sidecar))
+    diff = tex.GetAttributeAtPath(f"/{HERO}/mtl/textures.texture:DIFF").default.path
+    assert diff.startswith("../") and diff.endswith(".<UDIM>.tif")
+    stage = Usd.Stage.Open(str(main))
+    assert stage.GetPrimAtPath(f"/{HERO}/geo/render/body")
+    assert UsdGeom.GetStageUpAxis(stage) == "Y"
+    info = list_publishes(hero, "usdAssetPackage")[0]
+    assert info.comment == "first package" and info.user == "ann"
+    # a second run is the next minor
+    assert execute(Cooker(_asset_graph(hero), project=hero.project))[0].version.text == "v01.002"
+
+
+def test_package_survives_a_moved_project(hero, tmp_path):
+    execute(Cooker(_asset_graph(hero), project=hero.project))
+    moved = tmp_path / "elsewhere"
+    hero.project.root.rename(moved)                    # another machine, another drive
+    pkg = next(moved.rglob(f"{HERO}_usdAssetPackage_v001.usd"))
+    stage = Usd.Stage.Open(str(pkg))
+    assert stage.GetPrimAtPath(f"/{HERO}/geo/render/body")
+    assert stage.GetPrimAtPath(f"/{HERO}/mtl/textures")
+
+
+def test_dry_run_and_file_mode(hero, tmp_path):
+    g = _asset_graph(hero)
+    (res,) = execute(Cooker(g, project=hero.project), dry_run=True)
+    assert not res.files[0].exists() and list_publishes(hero, "usdAssetPackage") == []
+    g.node("out").params.update({"mode": "file", "file": str(tmp_path / "out" / "hero.usda")})
+    execute(Cooker(g, project=hero.project))
+    assert (tmp_path / "out" / "hero.usda").exists()
+    assert (tmp_path / "out" / "hero_textures.usda").exists()
+    with pytest.raises(WriteError, match="exists"):
+        execute(Cooker(g, project=hero.project))
+
+
+def test_shot_package_with_animation_and_abc(hero, project, tmp_path):
+    shot = Shot.create(project, "sq0010", "sh0010")
+    execute(Cooker(_asset_graph(hero), project=project))
+    src = tmp_path / "src"
+
+    def anim(stage):
+        UsdGeom.Mesh.Define(stage, f"/{HERO}/geo/render/body").CreatePointsAttr().Set(
+            [(0, 1, 0)], 1001)
+    publish(shot, "usdLayerLighting", [_usd(src / "light.usd",
+                                            lambda s: s.DefinePrim("/lights/key", "Xform"))])
+    from escale.core.publish import create_product
+    create_product(shot, "usdAnimationHero")
+    publish(shot, "usdAnimationHero", [_usd(src / "anim.usd", anim)])
+    create_product(shot, "abcAnimationVillain")
+    (src / "villain.abc").write_bytes(b"not really alembic")
+    publish(shot, "abcAnimationVillain", [src / "villain.abc"])
+
+    asset_ref = paths.contract(hero.path, project.root)
+    g = Graph({"entity": paths.contract(shot.path, project.root)})
+    g.add_node("import_publish", "pkg", {"product": "usdAssetPackage", "entity": asset_ref})
+    g.add_node("import_publish", "anim", {"product": "usdAnimationHero"})
+    g.add_node("import_publish", "abc", {"product": "abcAnimationVillain"})
+    g.add_node("import_publish", "light", {"product": "usdLayerLighting"})
+    g.add_node("asset_animation_package", "hero_anim", {"name": "hero"})
+    g.add_node("asset_animation_package", "villain_anim",
+               {"name": "villain", "source_prim": "/villain_GRP"})
+    g.add_node("shot_package", "shot")
+    g.add_node("write", "out", {"product": "usdShotPackage"})
+    for a, b, port in (("pkg", "hero_anim", "package"), ("anim", "hero_anim", "animation"),
+                       ("pkg", "villain_anim", "package"), ("abc", "villain_anim", "animation"),
+                       ("light", "shot", "lighting"), ("hero_anim", "shot", "assets"),
+                       ("villain_anim", "shot", "assets"), ("shot", "out", "layer")):
+        g.connect(a, b, port)
+    cooker = Cooker(g, project=project)
+    stage = cooker.stage("shot")
+    body = stage.GetPrimAtPath(f"/assets/hero/geo/render/body")
+    assert body.GetAttribute("points").Get(1001)[0][1] == 1          # animation won
+    assert stage.GetPrimAtPath("/lights/key")
+    assert cooker.values["abc"].opaque
+    assert any("Alembic" in m.text for m in cooker.messages)
+    (res,) = execute(cooker)
+    main = res.files[0]
+    text = Path(main).read_text()
+    assert "@../../usdLayerLighting/" in text and '"assets"' in text, text
+    # the anim packages nothing writes are saved next to the shot package
+    names = sorted(Path(f).name for f in res.files)
+    assert any("_hero_anim_" in n for n in names) and any("_villain_anim_" in n for n in names)
+    villain = Sdf.Layer.FindOrOpen(str(next(f for f in res.files if "_villain_anim_" in str(f))))
+    refs = villain.GetPrimAtPath(f"/{HERO}").referenceList.prependedItems
+    assert refs[0].assetPath.endswith(".abc") and refs[0].primPath == "/villain_GRP"
+    assert refs[0].assetPath.startswith("../")
+
+
+def test_alembic_needs_a_source_prim(hero, project, tmp_path):
+    shot = Shot.create(project, "sq0010", "sh0020")
+    execute(Cooker(_asset_graph(hero), project=project))
+    from escale.core.publish import create_product
+    create_product(shot, "abcAnimationHero")
+    (tmp_path / "a.abc").write_bytes(b"x")
+    publish(shot, "abcAnimationHero", [tmp_path / "a.abc"])
+    g = Graph({"entity": paths.contract(shot.path, project.root)})
+    g.add_node("import_publish", "pkg", {"product": "usdAssetPackage",
+                                         "entity": paths.contract(hero.path, project.root)})
+    g.add_node("import_publish", "abc", {"product": "abcAnimationHero"})
+    g.add_node("asset_animation_package", "anim")
+    g.connect("pkg", "anim", "package")
+    g.connect("abc", "anim", "animation")
+    with pytest.raises(CookError, match="source prim"):
+        Cooker(g, project=project).cook("anim")
+
+
+def test_graph_file_round_trip(hero):
+    g = _asset_graph(hero)
+    path = hero.path / "derive" / "hero.derive"
+    g.save(path)
+    again = Graph.load(path)
+    cooker = Cooker(again)                          # project + entity found from the file
+    assert cooker.project.root == hero.project.root
+    assert cooker.entity.full_name == HERO
+    stage = cooker.stage("package")        # keep the stage: a prim dies with it
+    assert stage.GetPrimAtPath(f"/{HERO}")
+
+
+def test_cli(hero, capsys):
+    from escale.plugins.derive.__main__ import main
+
+    path = _asset_graph(hero).save(hero.path / "derive" / "hero.derive")
+    assert main(["nodes"]) == 0
+    assert "asset_package" in capsys.readouterr().out
+    assert main(["cook", str(path), "--node", "package"]) == 0
+    out = capsys.readouterr().out
+    assert "scene graph at package" in out and "texture" in out.lower()
+    assert main(["write", str(path), "--dry-run"]) == 0
+    assert "usdAssetPackage v01.001 (dry run)" in capsys.readouterr().out
+    assert main(["cook", str(hero.path / "nope.derive")]) == 1
+
+
+# -- the page's session (Qt-free) ----------------------------------------------------
+
+def test_session_new_graph_report_and_layer_stack(hero):
+    from escale.plugins.derive import session
+
+    g = session.new_graph(hero.project, hero, "asset")
+    assert g.path == hero.path / session.GRAPH_FOLDER / f"{HERO}.derive"
+    again = session.new_graph(hero.project, hero, "empty")      # never overwrites
+    assert again.path.name == f"{HERO}_2.derive" and not again.nodes
+    assert session.list_graphs(hero) == [g.path, again.path]
+    assert session.templates_for(hero) == ["asset", "empty"]
+
+    report = session.cook_graph(g, project=hero.project)
+    assert report.ok
+    # the fixture's texture folder holds a misnamed file: a warning, not an error
+    assert report.status("textures") == "warning"
+    assert {report.status(n) for n in g.nodes if n != "textures"} == {"ok"}
+    assert session.summary(g, "package") == "model + lookdev + textures"
+    assert session.summary(g, "model") == "usdModeling · publish"
+    assert session.summary(g, "out") == "usdAssetPackage · minor"
+    rows = session.layer_stack(report, "package")
+    labels = [r.label for r in rows]
+    assert labels[0] == "package"                               # the node's own layer
+    assert any(lb.startswith("lookdev · usdLookdev v01.001") for lb in labels)
+    assert any(lb.startswith("model · usdModeling v01.001") for lb in labels)
+    assert all(r.depth == 1 for r in rows[1:]) and rows[0].detail == "in memory"
+    out = session.layer_stack(report, "out")
+    assert out[0].label == "out · will be usdAssetPackage v01.001"
+    assert out[0].detail.startswith("$ESCALE_PROJECT/")
+
+
+def test_cook_report_blocks_downstream_of_an_error(hero):
+    from escale.plugins.derive import session
+
+    g = _asset_graph(hero)
+    g.node("lookdev").params["version"] = "v09.001"
+    report = session.cook_graph(g, project=hero.project)
+    assert set(report.errors) == {"lookdev"} and "v09.001" in report.errors["lookdev"]
+    assert report.blocked == {"package": "lookdev", "out": "lookdev"}
+    assert report.status("model") == "ok" and report.status("out") == "blocked"
+    assert report.value("model") is not None and report.value("package") is None
+    assert report.headline().startswith("lookdev: ")
+    bad = session.cook_graph(Graph({"entity": "$ESCALE_PROJECT/nowhere"}), project=hero.project)
+    assert "" in bad.errors and bad.cooker is None
+
+
+def test_history_and_link_order(hero):
+    from escale.plugins.derive import session
+
+    g = Graph()
+    g.add_node("import_file", "a", {"file": "/a.usd"})
+    g.add_node("import_file", "b", {"file": "/b.usd"})
+    g.add_node("sublayer", "stack")
+    h = session.History(g)
+    g.connect("a", "stack", "layers")
+    g.connect("b", "stack", "layers")
+    assert h.record(g) and not h.record(g)                     # nothing changed: no step
+    g.move_link("b", "stack", "layers", -1)                     # b becomes the strongest
+    assert g.inputs_of("stack")["layers"] == ["b", "a"]
+    g.move_link("b", "stack", "layers", -1)                     # already first: no-op
+    assert h.record(g)
+    g = h.undo(g)
+    assert g.inputs_of("stack")["layers"] == ["a", "b"]
+    g = h.undo(g)
+    assert g.links == [] and not h.can_undo()
+    g = h.redo(h.redo(g))
+    assert g.inputs_of("stack")["layers"] == ["b", "a"] and not h.can_redo()
+
+
+def test_shot_template(project):
+    from escale.plugins.derive import session
+
+    shot = Shot.create(project, "sq0010", "sh0010")
+    assert session.templates_for(shot) == ["shot", "empty"]
+    g = session.new_graph(project, shot, "shot")
+    report = session.cook_graph(g, project=project)
+    # nothing published yet: the imports say so, the package waits on them
+    assert set(report.errors) == {"lighting", "layout", "camera"}
+    assert "has no publish of usdLayerLighting" in report.errors["lighting"]
+    assert report.status("out") == "blocked"

@@ -116,6 +116,63 @@ def _media_for_shot(shot, rng):
         publish_media(shot, "slapComp", [comp], comment="first slap", user=users[0])
 
 
+def _derive_demo(project) -> None:
+    """Real USD publishes + textures + a ready DERIVE graph on spaceMarine,
+    so `python -m escale.plugins.derive cook/write` has something to chew
+    on. Skipped (with a note) when USD is not installed."""
+    try:
+        from pxr import Sdf, Usd, UsdGeom
+    except ImportError:
+        print("  (no USD — pip install usd-core — skipping the DERIVE demo)")
+        return
+    import tempfile
+
+    from escale.core import Asset
+    from escale.core.publish import publish, set_published
+    from escale.plugins.derive.session import new_graph
+
+    asset = Asset.from_path(project, project.assets_root / "character" / "ADP_char_spaceMarine")
+    root = asset.full_name
+    tmp = Path(tempfile.mkdtemp(prefix="escale_demo_usd_"))
+
+    def usd(name, build):
+        layer = Sdf.Layer.CreateNew(str(tmp / name))
+        stage = Usd.Stage.Open(layer)
+        build(stage)
+        layer.Save()
+        return tmp / name
+
+    def model(stage):
+        for path in (f"/{root}", f"/{root}/geo", f"/{root}/geo/render", f"/{root}/geo/proxy"):
+            UsdGeom.Xform.Define(stage, path)
+        UsdGeom.Cube.Define(stage, f"/{root}/geo/render/body").CreateSizeAttr(2.0)
+        UsdGeom.Cube.Define(stage, f"/{root}/geo/proxy/body")
+        stage.SetDefaultPrim(stage.GetPrimAtPath(f"/{root}"))
+
+    def lookdev(stage):
+        stage.DefinePrim(f"/{root}/mtl/armor", "Material")
+        stage.OverridePrim(f"/{root}/geo/render/body").CreateRelationship(
+            "material:binding").SetTargets([f"/{root}/mtl/armor"])
+
+    info = publish(asset, "usdModeling", [usd("spaceMarine_model.usda", model)],
+                   comment="DERIVE demo model", user="a.rourke")
+    set_published(asset, "usdModeling", info.version, True, user="a.rourke")
+    publish(asset, "usdLookdev", [usd("spaceMarine_lookdev.usda", lookdev)],
+            comment="DERIVE demo lookdev", user="m.okonkwo")
+    shutil.rmtree(tmp, ignore_errors=True)
+
+    tex = asset.textures_path() / "v0001"
+    tex.mkdir(parents=True, exist_ok=True)
+    for token, cs in (("DIFF", "ACEScg"), ("SPCR", "raw"), ("NRM", "raw"), ("ISO_visor", "raw")):
+        for udim in (1001, 1002):
+            (tex / f"{root}_4K_{token}_{cs}.{udim}.tif").write_bytes(b"demo")
+
+    graph = new_graph(project, asset, "asset")
+    graph.node("out").params["comment"] = "first package"
+    out = graph.save()
+    print(f"  DERIVE demo graph: {out}")
+
+
 def build(root: Path) -> Path:
     import random
 
@@ -199,6 +256,7 @@ def build(root: Path) -> Path:
             _publish_some(sh, status, rng, _USERS)
             if sq == "sq0010" and shn in (10, 20):
                 _media_for_shot(sh, rng)
+    _derive_demo(p)
     return root
 
 
