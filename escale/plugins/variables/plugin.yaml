@@ -2,6 +2,7 @@
 id: variables
 name: Variables
 icon: var
+color: "#4CC2C9"        # the icon tile on the Plugins page
 description: The pipeline's $TOKENS — project and user variables that naming templates resolve — as an editable table.
 version: 1.0.0
 author: Alternatives Productions

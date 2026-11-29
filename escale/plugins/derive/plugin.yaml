@@ -2,6 +2,7 @@
 id: derive
 name: DERIVE
 icon: node
+color: "#A98BF5"        # the icon tile on the Plugins page
 description: Build USD packages with nodes — asset, animation, shot and sequence packages from the department publishes, written for Houdini and Maya without writing code.
 version: 0.1.0
 author: Alternatives Productions

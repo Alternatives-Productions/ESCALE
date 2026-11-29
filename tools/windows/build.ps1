@@ -17,6 +17,8 @@
           python\                 Python 3.11, private to ESCALE
           libs\                   PySide6, qtpy, PyYAML, usd-core
           escale\                 the ESCALE source, plain .py files you can read and edit
+          catalog\                the downloadable plugins (Macro, Houdini...), offered on
+                                  the Plugins page - nothing in it loads until downloaded
 
     Copy that folder anywhere (C:\ESCALE, a share, a USB key) and run
     ESCALE.exe. Nothing is written to the registry or Program Files; user
@@ -170,6 +172,13 @@ $roboArgs = @((Join-Path $Repo "escale"), (Join-Path $Out "escale"), "/E",
 & robocopy @roboArgs | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed (exit $LASTEXITCODE)" }   # 0-7 = success
 Run $Py @("-m", "compileall", "-q", (Join-Path $Out "escale"))
+# the plugin catalog sits next to escale\ (plugin_store.repo_catalog): the
+# Plugins page offers it offline, before any GitHub release exists
+$catalogArgs = @((Join-Path $Repo "catalog"), (Join-Path $Out "catalog"), "/E",
+                 "/XF", "*.pyc", ".__smbfile*", "/XD", "__pycache__",
+                 "/NFL", "/NDL", "/NJH", "/NJS", "/NP")
+& robocopy @catalogArgs | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "robocopy catalog failed (exit $LASTEXITCODE)" }
 
 # -- 4. icon + ESCALE.exe -------------------------------------------------
 Step "ESCALE.exe"

@@ -41,6 +41,7 @@ from escale.core.exceptions import PluginError
 MANIFEST = "plugin.yaml"
 ENTRY = "plugin.py"
 README = "README.md"
+ICON_FILE = "icon.svg"       # optional: a plugin's own icon (else ``icon:`` names a built-in glyph)
 ENV_PATH = "ESCALE_PLUGIN_PATH"
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -55,6 +56,7 @@ class PluginInfo:
     name: str
     path: Path
     icon: str = "cube"
+    color: str = ""          # the icon tile's colour on the Plugins page (#RRGGBB)
     description: str = ""
     version: str = "0.1.0"
     author: str = ""
@@ -67,6 +69,23 @@ class PluginInfo:
     @property
     def ok(self) -> bool:
         return not self.error
+
+    @property
+    def icon_file(self) -> Path | None:
+        """The plugin's own ``icon.svg``, when it ships one."""
+        f = self.path / ICON_FILE
+        return f if f.is_file() else None
+
+    @property
+    def removable(self) -> bool:
+        """Installed in the user's plugins folder (by the Plugins page or by
+        hand): it can be uninstalled. Built-ins and $ESCALE_PLUGIN_PATH
+        plugins cannot."""
+        try:
+            self.path.resolve().relative_to(user_dir().resolve())
+            return True
+        except (ValueError, OSError):
+            return False
 
 
 # -- where to look --------------------------------------------------------
@@ -142,6 +161,8 @@ def read_manifest(folder: Path, builtin: bool = False) -> PluginInfo:
     info.id = pid
     info.name = str(data.get("name", folder.name)).strip() or folder.name
     info.icon = str(data.get("icon", info.icon)).strip() or info.icon
+    color = str(data.get("color", "") or "").strip()
+    info.color = color if re.match(r"^#[0-9A-Fa-f]{6}$", color) else ""
     info.description = str(data.get("description", "")).strip()
     info.version = str(data.get("version", info.version)).strip()
     info.author = str(data.get("author", "")).strip()
@@ -150,7 +171,7 @@ def read_manifest(folder: Path, builtin: bool = False) -> PluginInfo:
     except (TypeError, ValueError):
         info.order = 100
     info.default_enabled = bool(data.get("enabled", True))
-    known = {"id", "name", "icon", "description", "version", "author",
+    known = {"id", "name", "icon", "color", "description", "version", "author",
              "order", "enabled"}
     info.extra = {k: v for k, v in data.items() if k not in known}
     if not (folder / ENTRY).exists():

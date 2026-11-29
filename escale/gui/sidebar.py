@@ -23,8 +23,12 @@ PAGES_HEAD = [
     ("export", "box", "Export"),
     ("media", "film", "Media"),
 ]
-PAGES_TAIL = [
-    ("protocol", "book", "Protocol"),
+# The Protocol page is hidden for now (Thomas, 2026-11-29): its code stays,
+# turn this to True to bring its button and page back.
+SHOW_PROTOCOL = False
+
+PAGES_TAIL = ([("protocol", "book", "Protocol")] if SHOW_PROTOCOL else []) + [
+    ("plugins", "plug", "Plugins"),
 ]
 
 

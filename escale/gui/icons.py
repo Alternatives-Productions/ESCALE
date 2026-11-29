@@ -51,6 +51,7 @@ _PATHS = {
     "frame": '<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/>',
     "up": '<path d="M6 15l6-6 6 6"/>',
     "down": '<path d="M6 9l6 6 6-6"/>',
+    "flame": '<path d="M12 21c-3.9 0-6.5-2.6-6.5-6.2 0-3.4 2.4-5.3 3.6-8.3.5 1.9 1.6 3 2.7 3.4-.2-2.8.9-5.6 3.2-7.4-.2 3 1.4 4.6 2.6 6.3 1 1.4 1.4 2.8 1.4 4.3C19 18.2 16.1 21 12 21z"/><path d="M12 21c-1.7 0-2.9-1.2-2.9-2.8 0-1.8 1.4-2.8 2.2-4.4.9 1.3 3.6 2.4 3.6 4.6 0 1.5-1.2 2.6-2.9 2.6z"/>',
     "dots": '<circle cx="6" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="18" cy="12" r="1.2" fill="currentColor"/>',
 }
 
@@ -88,3 +89,50 @@ def icon_pixmap(name: str, color: str, size: int = 16,
 
 def icon(name: str, color: str, size: int = 16, stroke: float = 1.7) -> QIcon:
     return QIcon(icon_pixmap(name, color, size, stroke))
+
+
+def svg_pixmap(svg: str, size: int, dpr: float = 2.0) -> QPixmap | None:
+    """Render SVG markup (a plugin's own icon.svg) at *size*, or ``None``
+    when Qt cannot read it."""
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    if not renderer.isValid():
+        return None
+    px = QPixmap(int(size * dpr), int(size * dpr))
+    px.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(px)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter, QRectF(0, 0, size * dpr, size * dpr))
+    painter.end()
+    px.setDevicePixelRatio(dpr)
+    return px
+
+
+def plugin_tile(icon_name: str, color: str, size: int = 52, svg: str = "",
+                dim: bool = False, dpr: float = 2.0) -> QPixmap:
+    """A plugin's icon on the Plugins page: a rounded tile in the plugin's
+    colour with its glyph in white — or its own SVG on a dark tile."""
+    from qtpy.QtGui import QColor
+
+    px = QPixmap(int(size * dpr), int(size * dpr))
+    px.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(px)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    base = QColor(color or "#5D6068")
+    if dim:
+        base.setAlphaF(0.35)
+    custom = svg_pixmap(svg, int(size * 0.62), dpr) if svg else None
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#26272C") if custom is not None else base)
+    s = size * dpr
+    painter.drawRoundedRect(QRectF(0, 0, s, s), s * 0.27, s * 0.27)
+    glyph = custom or icon_pixmap(icon_name if icon_name in _PATHS else "plug",
+                                  "#FFFFFF", int(size * 0.5), 1.9, dpr)
+    # both pixmaps are in device pixels here: draw by rect, not at the
+    # glyph's own (logical) size
+    g = glyph.width()
+    off = (s - g) / 2
+    painter.drawPixmap(QRectF(off, off, g, glyph.height()), glyph,
+                       QRectF(0, 0, glyph.width(), glyph.height()))
+    painter.end()
+    px.setDevicePixelRatio(dpr)
+    return px
