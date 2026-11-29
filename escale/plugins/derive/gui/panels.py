@@ -5,7 +5,13 @@ Three tabs, like the panes under a Solaris network:
 - **Scene graph** — the prims of the composed stage at the node (type,
   kind, purpose, switched off, instanced, arcs), drawn from
   :func:`..scene.prim_rows`. Right-click or double-click a prim to copy its
-  path into the clipboard (for the Path fields of the Prim nodes).
+  path into the clipboard, or **drag** it onto a prim field of the parameter
+  panel (Prim path, From, To…), which takes its path. Beside
+  it, the **details** of the selected prim, like Solaris's Scene Graph
+  Details (:func:`..scene.prim_details`): its metadata, then its
+  attributes, primvars (with interpolation) and relationships, each with
+  type and value; animated ones say so, schema fallbacks are greyed.
+  When the node failed, both show its input instead (said in the header).
 - **Layer stack** — the layers composing it, strongest first, each named
   after the publish or the node it comes from (:func:`..session.layer_stack`).
 - **Messages** — errors, warnings and notes of the last cook; click one to
@@ -14,14 +20,15 @@ Three tabs, like the panes under a Solaris network:
 
 from __future__ import annotations
 
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtCore import QMimeData, Qt, Signal
 from qtpy.QtGui import QColor, QFont
-from qtpy.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QStackedWidget, QTreeWidget,
-                            QTreeWidgetItem, QVBoxLayout, QWidget)
+from qtpy.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QSplitter,
+                            QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from escale.gui import icons, theme
 from escale.gui.widgets import ChipRow, clear_layout, label
 
+from ..scene import prim_details
 from .canvas import CATEGORY_HUES
 
 _GEOMETRY = {"Mesh", "Cube", "Sphere", "Cylinder", "Cone", "Capsule", "Plane",
@@ -63,8 +70,31 @@ def notice(icon_name: str, text: str, title: str = "", width: int = 380) -> QWid
     return box
 
 
-def _tree(name: str, headers: list[str], decorated: bool = True) -> QTreeWidget:
-    tree = QTreeWidget()
+PRIM_MIME = "text/plain"            # a dragged prim travels as its path
+
+
+class PrimTree(QTreeWidget):
+    """A tree of prims whose rows drag out as their path (plain text), so
+    a prim dropped on a prim field fills it. Column 0 holds the path in
+    ``UserRole``."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragEnabled(True)
+        self.setDragDropMode(QTreeWidget.DragDropMode.DragOnly)
+
+    def mimeData(self, items):  # noqa: N802 (Qt casing)
+        mime = QMimeData()
+        paths = [it.data(0, ROLE) for it in items if it.data(0, ROLE)]
+        mime.setText(paths[0] if paths else "")
+        return mime
+
+    def mimeTypes(self):  # noqa: N802
+        return [PRIM_MIME]
+
+
+def _tree(name: str, headers: list[str], decorated: bool = True, cls=QTreeWidget) -> QTreeWidget:
+    tree = cls()
     tree.setObjectName(name)
     tree.setHeaderLabels(headers)
     tree.setRootIsDecorated(decorated)
@@ -139,7 +169,7 @@ class BottomPane(QWidget):
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
 
-        self.prims = _tree("dvPrims", ["PRIM", "TYPE", "KIND", "PURPOSE", "FLAGS"])
+        self.prims = _tree("dvPrims", ["PRIM", "TYPE", "KIND", "PURPOSE", "FLAGS"], cls=PrimTree)
         for col, w in enumerate((300, 110, 110, 90)):
             self.prims.setColumnWidth(col, w)
         self.prims.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -147,10 +177,29 @@ class BottomPane(QWidget):
         self.prims.itemDoubleClicked.connect(lambda item, _c: self._copy(item))
         self.prims.itemExpanded.connect(lambda item: self._expanded.add(item.data(0, ROLE)))
         self.prims.itemCollapsed.connect(lambda item: self._expanded.discard(item.data(0, ROLE)))
+        self.prims.currentItemChanged.connect(lambda cur, _old: self._prim_selected(cur))
+        # columns: property, value, type, info (as in Solaris, the value next to the name)
+        self.details = _tree("dvDetails", ["PROPERTY", "VALUE", "TYPE", "INFO"])
+        for col, w in enumerate((180, 260, 90)):
+            self.details.setColumnWidth(col, w)
+        self.details.setStyleSheet(self.details.styleSheet() +
+                                   f"#dvDetails {{ border-left: 1px solid {theme.LINE}; }}")
+        self.details.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.details.customContextMenuRequested.connect(self._detail_menu)
+        self.scene_split = QSplitter(Qt.Orientation.Horizontal)
+        self.scene_split.setHandleWidth(1)
+        self.scene_split.setStyleSheet(f"QSplitter::handle {{ background: {theme.LINE}; }}")
+        self.scene_split.addWidget(self.prims)
+        self.scene_split.addWidget(self.details)
+        self.scene_split.setStretchFactor(0, 5)
+        self.scene_split.setStretchFactor(1, 6)
+        self.scene_split.setCollapsible(0, False)
+        self._stage = None
+        self._sel_path = ""
         self._prim_host = QStackedWidget()
         self._prim_empty = QWidget()
         QVBoxLayout(self._prim_empty).setContentsMargins(0, 0, 0, 0)
-        self._prim_host.addWidget(self.prims)
+        self._prim_host.addWidget(self.scene_split)
         self._prim_host.addWidget(self._prim_empty)
         self.stack.addWidget(self._prim_host)
 
@@ -191,16 +240,25 @@ class BottomPane(QWidget):
     # content
 
     def show_node(self, name: str | None, report, rows, opaque: bool, stack_rows,
-                  messages: list) -> None:
+                  messages: list, stage=None, via: str = "") -> None:
         """Fill the three views. *rows* = prim rows at the node (None when it
-        did not cook), *messages* = ``(level, node, text)``."""
-        self.at.setText(f"at  {name}" if name else "")
+        did not cook), *stage* = the stage they come from (for the details),
+        *via* = the input shown instead when the node failed, *messages* =
+        ``(level, node, text)``."""
+        self._stage = stage
+        if via:
+            self.at.setText(f"at  {name}  ·  it failed, showing its input  {via}")
+        else:
+            self.at.setText(f"at  {name}" if name else "")
         text = report.headline() if report else ""
         self.headline.setText(text if len(text) < 90 else text[:88] + "…")
         self.headline.setToolTip(text)
         color = theme.RED_HOVER if report is not None and report.errors else theme.MUTE
         self.headline.setStyleSheet(f"color: {color};")
-        self._fill_prims(name, rows, opaque, report)
+        if via and rows is not None:             # the input's scene, drawn as a healthy one
+            self._fill_prims(via, rows, opaque, None)
+        else:
+            self._fill_prims(name, rows, opaque, report)
         self._fill_layers(stack_rows)
         self._fill_msgs(messages)
         self._counts = {"prims": len(rows or []), "layers": len(stack_rows),
@@ -260,6 +318,90 @@ class BottomPane(QWidget):
                 if path.count("/") <= 3:
                     self._expanded.add(path)
             item.setExpanded(path in self._expanded)
+        # keep the selected prim across cooks; else the first one
+        keep = items.get(self._sel_path) or (self.prims.topLevelItem(0)
+                                             if self.prims.topLevelItemCount() else None)
+        if keep is not None:
+            self.prims.setCurrentItem(keep)
+        self._prim_selected(keep)
+
+    # the details panel
+
+    def _prim_selected(self, item) -> None:
+        path = item.data(0, ROLE) if item is not None else ""
+        if path:
+            self._sel_path = path
+        self._fill_details(path)
+
+    def _fill_details(self, path: str) -> None:
+        self.details.clear()
+        if not path or self._stage is None:
+            return
+        try:
+            info = prim_details(self._stage, path)
+        except Exception as exc:              # a USD error must not take the pane down
+            item = QTreeWidgetItem([f"{type(exc).__name__}: {exc}"])
+            item.setForeground(0, QColor(theme.RED_HOVER))
+            self.details.addTopLevelItem(item)
+            return
+        if info is None:
+            return
+        mono = _mono()
+        bold = QFont(theme.SANS)
+        bold.setPixelSize(11)
+        bold.setWeight(QFont.Weight.Bold)
+
+        def group(title: str, count: int | None = None) -> QTreeWidgetItem:
+            g = QTreeWidgetItem([title + (f"  {count}" if count else "")])
+            g.setFont(0, bold)
+            g.setForeground(0, QColor(theme.FAINT))
+            g.setFirstColumnSpanned(False)
+            self.details.addTopLevelItem(g)
+            g.setExpanded(True)
+            return g
+
+        meta = group("PRIM")
+        for key, value in info.meta:
+            item = QTreeWidgetItem([key, value, "", ""])
+            item.setForeground(0, QColor(theme.MUTE))
+            item.setFont(1, mono)
+            item.setToolTip(1, value)
+            meta.addChild(item)
+        titles = {"attribute": "ATTRIBUTES", "primvar": "PRIMVARS",
+                  "relationship": "RELATIONSHIPS"}
+        for key, title in titles.items():
+            rows = [r for r in info.props if r.group == key]
+            if not rows:
+                continue
+            g = group(title, len(rows))
+            for r in rows:
+                item = QTreeWidgetItem([r.name, r.value, r.type, r.info])
+                item.setData(0, ROLE, r.name)
+                ink = theme.INK if r.authored else theme.FAINT
+                item.setForeground(0, QColor(ink))
+                item.setForeground(1, QColor(ink))
+                item.setForeground(2, QColor(theme.MUTE if r.authored else theme.FAINT))
+                item.setForeground(3, QColor(CATEGORY_HUES["Import"] if "animated" in r.info
+                                             else theme.MUTE))
+                for col in (0, 1, 2):
+                    item.setFont(col, mono)
+                item.setToolTip(1, r.value)
+                item.setToolTip(3, r.info)
+                item.setToolTip(0, r.name + ("" if r.authored else "  (the schema's fallback, "
+                                                                    "not authored)"))
+                g.addChild(item)
+
+    def _detail_menu(self, pos) -> None:
+        item = self.details.itemAt(pos)
+        if item is None or not item.data(0, ROLE):
+            return
+        menu = QMenu(self)
+        name = item.data(0, ROLE)
+        menu.addAction("Copy property name",
+                       lambda: (QApplication.clipboard().setText(name), self.copied.emit(name)))
+        value = item.text(1)
+        menu.addAction("Copy value", lambda: QApplication.clipboard().setText(value))
+        menu.exec(self.details.viewport().mapToGlobal(pos))
 
     def _fill_layers(self, stack_rows) -> None:
         self.layers.clear()

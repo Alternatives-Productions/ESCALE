@@ -292,6 +292,71 @@ def _find_layer(layer, sub: str):
         return None
 
 
+# -- what a node's input holds ----------------------------------------------------------
+
+def input_value(report: CookReport, graph: Graph, name: str, port: str = ""):
+    """``(source node, LayerValue)`` wired into *name* — into *port*, else
+    into its first wired input (in the type's port order) — or
+    ``(None, None)`` when nothing cooked is wired in."""
+    if report is None or name not in graph.nodes:
+        return None, None
+    links = graph.inputs_of(name)
+    if port:
+        ports = [port]
+    else:
+        try:
+            ports = [p.name for p in registry.get(graph.node(name).type).inputs]
+        except DeriveError:
+            ports = sorted(links)
+    for p in ports:
+        for src in links.get(p, []):
+            value = report.value(src)
+            if value is not None:
+                return src, value
+    return None, None
+
+
+def prim_choices(report: CookReport, graph: Graph, name: str, port: str):
+    """What the Pick button of a prim field lists: ``(rows, why)`` — the
+    prim rows of the stage wired into *port* of node *name*, or ``None``
+    and the reason there are none to show."""
+    from .scene import prim_rows
+
+    src, value = input_value(report, graph, name, port)
+    if value is None:
+        wired = graph.inputs_of(name).get(port) if name in graph.nodes else None
+        return None, ("its input failed to cook" if wired else "nothing is wired into it yet")
+    if value.opaque:
+        return None, "an Alembic file: this USD cannot list what is inside"
+    try:
+        return prim_rows(report.cooker.stage(src)), ""
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def node_prims(report: CookReport, graph: Graph, name: str):
+    """``(rows, note)`` for a tree of what node *name* builds — its own
+    stage, or its input's when it failed (the note says so); ``(None,
+    why)`` when there is nothing to show. The Stage manager's tree."""
+    from .scene import prim_rows
+
+    if report is None or name not in graph.nodes:
+        return None, "not cooked yet"
+    at, note = name, ""
+    if report.value(name) is None:
+        src, _v = input_value(report, graph, name)
+        if src is None:
+            return None, report.errors.get(name) or "nothing to show"
+        at, note = src, f"it failed ({report.errors.get(name, 'upstream')}): showing its input"
+    value = report.value(at)
+    if value.opaque:
+        return None, "an Alembic file: this USD cannot list what is inside"
+    try:
+        return prim_rows(report.cooker.stage(at)), note
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 # -- the node card's one-liner ------------------------------------------------------
 
 def summary(graph: Graph, name: str, report: "CookReport | None" = None) -> str:
@@ -328,13 +393,22 @@ def summary(graph: Graph, name: str, report: "CookReport | None" = None) -> str:
     if t == "move_prim":
         return f"{p.get('path') or '?'} -> {p.get('to') or '?'}"
     if t == "reference":
-        return f"{p.get('arc') or 'reference'} at {p.get('prim') or '?'}"
+        what = f" {Path(str(p['file'])).name}" if p.get("file") else ""
+        return f"{p.get('arc') or 'reference'}{what} at {p.get('prim') or '?'}"
+    if t == "stage_manager":
+        n = len(p.get("edits") or [])
+        return f"{n} edit{'s' if n != 1 else ''}" if n else "no edit yet"
     links = graph.inputs_of(name)
+    if t == "merge":
+        n = len(links.get("layers", []))
+        return f"{n} input{'s' if n != 1 else ''} · {p.get('style') or 'layers'}"
     if t == "asset_animation_package" and p.get("name"):
         return f"{p['name']} · {p.get('mode') or 'auto'}"
     if t == "sublayer":
-        n = len(links.get("layers", []))
-        return f"{n} layer{'s' if n != 1 else ''}, first wins"
+        n, nf = len(links.get("layers", [])), len(p.get("files") or [])
+        parts = ([f"{nf} file{'s' if nf != 1 else ''}"] if nf else []) + \
+            ([f"{n} input{'s' if n != 1 else ''}"] if n else [])
+        return (" + ".join(parts) + ", first wins") if parts else "nothing to stack yet"
     if links:
         try:
             order = [port.name for port in registry.get(t).inputs]

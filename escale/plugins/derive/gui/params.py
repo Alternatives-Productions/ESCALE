@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qtpy.QtCore import Qt, QTimer, Signal
+from qtpy.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from qtpy.QtGui import QDoubleValidator, QIntValidator
 from qtpy.QtWidgets import (QCheckBox, QCompleter, QFileDialog, QHBoxLayout, QLabel,
                             QMenu, QPushButton, QScrollArea, QVBoxLayout, QWidget)
@@ -30,7 +30,40 @@ from escale.gui.widgets import EmptyState, Tag, btn, label, swap_widget
 from .. import paths, registry, session
 from ..graph import is_valid_name
 from .canvas import hue
-from .pickers import ProductPicker, VersionButton, entity_param
+from .pickers import PathList, PrimPicker, ProductPicker, VersionButton, entity_param
+from .stage_editor import StageEditor
+
+
+class _PrimDrop(QObject):
+    """Lets a prim field take a prim dragged from a scene graph: the path
+    replaces the text and commits (Qt's own drop would insert at the caret)."""
+
+    def __init__(self, edit, done):
+        super().__init__(edit)
+        self._edit, self._done = edit, done
+
+    @staticmethod
+    def _path(event) -> str:
+        mime = event.mimeData()
+        text = mime.text().strip() if mime is not None and mime.hasText() else ""
+        return text if text.startswith("/") and "\n" not in text else ""
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        kind = event.type()
+        if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+            if self._path(event):
+                event.acceptProposedAction()
+                return True
+            return False
+        if kind == QEvent.Type.Drop:
+            path = self._path(event)
+            if not path:
+                return False
+            event.acceptProposedAction()
+            self._edit.setText(path)
+            self._done()
+            return True
+        return False
 
 STATUS_TEXT = {"ok": ("Cooked", theme.OK), "warning": ("Cooked with warnings", theme.WARN),
                "error": ("Failed", theme.RED), "blocked": ("Waiting", theme.MUTE)}
@@ -177,6 +210,9 @@ class ParamPanel(QWidget):
                      "Drag a linked input away to unlink it",
                      "Rest the mouse on a node: what it does",
                      "Drop USD or Alembic files from the file explorer to import them",
+                     "Drag a prim from the scene graph onto a prim field to fill it",
+                     "Build branches from nothing (Create prim, Reference) and join them "
+                     "with Merge",
                      "Wheel: zoom · middle button or Alt-drag: pan · F: frame",
                      "Delete: remove · Ctrl+Z / Ctrl+Shift+Z: undo / redo"):
             row = label(line, "dim small")
@@ -348,6 +384,16 @@ class ParamPanel(QWidget):
                 w = ChoiceButton(choices, str(value))
             w.changed.connect(commit)
             lay.addWidget(w)
+        elif param.kind == "edits":
+            w = StageEditor(value if isinstance(value, list) else [])
+            w.changed.connect(commit)
+            self._live_stage(w, name)
+            lay.addWidget(w)
+        elif param.kind == "paths":
+            w = PathList(value if isinstance(value, list) else [],
+                         lambda: self._browse_files(project))
+            w.changed.connect(commit)
+            lay.addWidget(w)
         elif param.kind == "bool":
             w = QCheckBox("On")
             w.setChecked(bool(value) if not isinstance(value, str)
@@ -355,9 +401,7 @@ class ParamPanel(QWidget):
             w.toggled.connect(commit)
             lay.addWidget(w)
         else:
-            edit = line_edit(mono=param.kind != "string" or param.name in ("product", "path",
-                                                                            "to", "prim",
-                                                                            "source_prim"),
+            edit = line_edit(mono=param.kind != "string" or param.name == "product",
                              text="" if value is None else str(value))
             if param.kind == "int":
                 edit.setValidator(QIntValidator())
@@ -412,6 +456,19 @@ class ParamPanel(QWidget):
                 browse.setEnabled(project is not None)
                 row.addWidget(browse)
                 lay.addLayout(row)
+            elif param.kind == "prim":
+                edit.installEventFilter(_PrimDrop(edit, done))
+                edit.setToolTip("A prim path: Pick, or drag a prim here from the scene graph")
+                row = QHBoxLayout()
+                row.setSpacing(6)
+                row.addWidget(edit, 1)
+                pick = btn("Pick", sm=True)
+                pick.setToolTip("Choose among the prims of its input")
+                pick.clicked.connect(
+                    lambda _=False, e=edit, p=param, d=done, b=pick, n=name:
+                    self._pick_prim(n, p, e, d, b))
+                row.addWidget(pick)
+                lay.addLayout(row)
             elif param.kind == "path":
                 row = QHBoxLayout()
                 row.setSpacing(6)
@@ -445,6 +502,13 @@ class ParamPanel(QWidget):
         p = self._node_params(name)
         target = session.node_entity(project, entity, p.get("entity", ""))
         return session.import_versions(target, p.get("product", ""))
+
+    def _live_stage(self, editor: StageEditor, name: str) -> None:
+        def refresh(report, e=editor, n=name):
+            graph = self._ctx[0]
+            e.set_rows(*session.node_prims(report, graph, n))
+        refresh(self._ctx[2])
+        self._live.append(refresh)
 
     def _live_version(self, button: VersionButton, name: str) -> None:
         def refresh(report, b=button, n=name):
@@ -492,7 +556,8 @@ class ParamPanel(QWidget):
         p = dict(node.params)
         for_write = node.type == "write"
         current = session.node_entity(project, entity, p.get("entity", ""))
-        dlg = ProductPicker(self, project, entity, current, p.get("product", ""), for_write)
+        dlg = ProductPicker(self.window(), project, entity, current, p.get("product", ""),
+                            for_write)
         if not dlg.exec() or dlg.entity is None:
             return
         values = {"product": dlg.product,
@@ -507,17 +572,38 @@ class ParamPanel(QWidget):
             return
         QTimer.singleShot(0, lambda: self.params_changed.emit(name, values))
 
+    def _pick_prim(self, name, param, edit, done, button) -> None:
+        graph, _n, report, _e, _p = self._ctx
+        rows, why = session.prim_choices(report, graph, name, param.port or "stage")
+
+        def picked(path, e=edit, d=done):
+            try:
+                e.setText(path)
+            except RuntimeError:          # the panel was rebuilt meanwhile
+                return
+            d()
+
+        self._prim_popup = PrimPicker(self, rows, picked, why)
+        self._prim_popup.popup_at(button)
+
+    def _browse_files(self, project) -> list:
+        root = str(project.root) if project is not None else str(Path.home())
+        found, _ = QFileDialog.getOpenFileNames(
+            self.window(), "USD files to sublayer", root, "USD or Alembic (*.usd *.usda *.usdc *.usdz *.abc)")
+        return [paths.contract(f, root) if project is not None else f for f in found]
+
     def _browse(self, edit, param, node, project, done) -> None:
         root = str(project.root) if project is not None else str(Path.home())
         current = edit.text().strip()
         start = str(paths.expand(current, root)) if current else root
+        win = self.window()                 # dialogs centre on the window, not the panel
         if param.name == "entity":
-            path = QFileDialog.getExistingDirectory(self, "Asset or shot folder", start)
+            path = QFileDialog.getExistingDirectory(win, "Asset or shot folder", start)
         elif node.type == "write":
-            path, _ = QFileDialog.getSaveFileName(self, "Write to", start,
+            path, _ = QFileDialog.getSaveFileName(win, "Write to", start,
                                                   "USD (*.usd *.usda *.usdc)")
         else:
-            path, _ = QFileDialog.getOpenFileName(self, "File to import", start,
+            path, _ = QFileDialog.getOpenFileName(win, "File to import", start,
                                                   "USD or Alembic (*.usd *.usda *.usdc *.usdz *.abc)")
         if path:
             edit.setText(paths.contract(path, root) if project is not None else path)

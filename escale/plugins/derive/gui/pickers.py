@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qtpy.QtCore import QSize, Qt, Signal
-from qtpy.QtGui import QColor, QFont
+from qtpy.QtCore import QPoint, QSize, Qt, Signal
+from qtpy.QtGui import QColor, QFont, QGuiApplication
 from qtpy.QtWidgets import (QFrame, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                             QMenu, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout)
 
@@ -98,6 +98,18 @@ class _Rows(QStyledItemDelegate):
         painter.drawText(nr, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                          text)
         painter.restore()
+
+
+def keep_on_screen(widget, pos: QPoint) -> QPoint:
+    """*pos* moved so *widget* (at its current size) stays inside the
+    available area of the screen *pos* is on."""
+    screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+    if screen is None:
+        return pos
+    area = screen.availableGeometry()
+    x = max(area.left() + 8, min(pos.x(), area.right() - widget.width() - 8))
+    y = max(area.top() + 8, min(pos.y(), area.bottom() - widget.height() - 8))
+    return QPoint(x, y)
 
 
 def _list(name: str) -> QListWidget:
@@ -182,6 +194,10 @@ class ProductPicker(Modal):
                     self.ents.setCurrentRow(i)
                     break
         self.filter.setFocus()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)            # centred on the window…
+        self.move(keep_on_screen(self, self.pos()))   # …but never off the screen
 
     # -- content ----------------------------------------------------------------
 
@@ -351,3 +367,174 @@ class VersionButton(QPushButton):
             self._value = value
             self._show()
             self.changed.emit(value)
+
+
+class PrimPicker(QFrame):
+    """A popup listing the prims of a node's input, as a tree (or as full
+    paths once you type a filter). Enter or a click picks one; Esc closes.
+    ``pick(path)`` receives the prim path."""
+
+    def __init__(self, parent, rows, pick, why: str = ""):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self._rows, self._pick = list(rows or []), pick
+        self.setObjectName("dvPrimPick")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setStyleSheet(f"#dvPrimPick {{ background: {theme.PANEL}; border: 1px solid "
+                           f"{theme.LINE2}; border-radius: 10px; }}")
+        self.setFixedWidth(380)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+        self.field = QLineEdit()
+        self.field.setPlaceholderText("Filter prims")
+        self.field.addAction(icons.icon("search", theme.FAINT, 15),
+                             QLineEdit.ActionPosition.LeadingPosition)
+        self.field.textChanged.connect(self._filter)
+        self.field.installEventFilter(self)
+        lay.addWidget(self.field)
+        self.list = _list("dvPrimPickList")
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.itemClicked.connect(self._choose)
+        lay.addWidget(self.list)
+        self._why = why
+        self._filter("")
+
+    def _filter(self, text: str) -> None:
+        self.list.clear()
+        text = (text or "").strip().lower()
+        for r in self._rows:
+            if text and text not in r.path.lower():
+                continue
+            item = QListWidgetItem(r.path if text else "    " * r.depth + r.name)
+            item.setData(ROLE_KEY, r.path)
+            item.setData(ROLE_DETAIL, r.type)
+            item.setToolTip(r.path)
+            self.list.addItem(item)
+        if not self.list.count():
+            item = QListWidgetItem(self._why or (f"No prim matches “{text}”" if text
+                                                 else "No prim in the input"))
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.list.addItem(item)
+        else:
+            self.list.setCurrentRow(0)
+        self.list.setFixedHeight(min(12, max(1, self.list.count())) * ROW_H + 10)
+        self.adjustSize()
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.field and event.type() == event.Type.KeyPress:
+            key = event.key()
+            if key in (Qt.Key.Key_Down, Qt.Key.Key_Up) and self.list.count():
+                step = 1 if key == Qt.Key.Key_Down else -1
+                self.list.setCurrentRow((self.list.currentRow() + step) % self.list.count())
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._choose(self.list.currentItem())
+                return True
+            if key == Qt.Key.Key_Escape:
+                self.close()
+                return True
+        return super().eventFilter(obj, event)
+
+    def _choose(self, item) -> None:
+        path = item.data(ROLE_KEY) if item is not None else None
+        if not path:
+            return
+        self.close()
+        self._pick(path)
+
+    def popup_at(self, anchor) -> None:
+        """Show under *anchor* (a button), its right edge on the button's —
+        the panel sits at the window's right — kept on screen, above the
+        button when there is no room below."""
+        self.adjustSize()
+        rect = anchor.rect()
+        below = anchor.mapToGlobal(rect.bottomRight())
+        pos = QPoint(below.x() - self.width(), below.y() + 4)
+        screen = QGuiApplication.screenAt(below) or QGuiApplication.primaryScreen()
+        if screen is not None and pos.y() + self.height() > screen.availableGeometry().bottom():
+            pos.setY(anchor.mapToGlobal(rect.topLeft()).y() - self.height() - 4)
+        self.move(keep_on_screen(self, pos))
+        self.show()
+        self.field.setFocus()
+
+
+class PathList(QFrame):
+    """The Files field of a Sublayer: one row per file, strongest first,
+    each with up / down / remove, and *Add files*. ``changed(list)`` fires
+    with the whole list after every change."""
+
+    changed = Signal(object)
+
+    def __init__(self, values, browse, parent=None):
+        super().__init__(parent)
+        self._values = [str(v) for v in (values or [])]
+        self._browse = browse            # () -> [stored path strings]
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(4)
+        self._build()
+
+    def values(self) -> list:
+        return list(self._values)
+
+    def _build(self) -> None:
+        from escale.gui.widgets import clear_layout
+        clear_layout(self._lay)
+        n = len(self._values)
+        if not n:
+            self._lay.addWidget(label("No file: wired layers only", "faint small"))
+        for i, text in enumerate(self._values):
+            row = QFrame()
+            row.setObjectName("dvPathRow")
+            row.setStyleSheet(f"#dvPathRow {{ background: {theme.PANEL2}; border-radius: 7px; }}")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(8, 3, 4, 3)
+            rl.setSpacing(4)
+            rl.addWidget(label(str(i + 1), "faint small"))
+            name = label(Path(text).name, "small")
+            name.setStyleSheet(f'font-family: "{theme.MONO}";')
+            name.setToolTip(text)
+            rl.addWidget(name, 1)
+            for icon_name, tip, fn, ok in (
+                    ("up", "Stronger (up)", lambda _=False, k=i: self._move(k, -1), i > 0),
+                    ("down", "Weaker (down)", lambda _=False, k=i: self._move(k, 1), i < n - 1),
+                    ("x", "Remove", lambda _=False, k=i: self._remove(k), True)):
+                b = QPushButton()
+                b.setIcon(icons.icon(icon_name, theme.MUTE, 13))
+                b.setFixedSize(24, 24)
+                b.setToolTip(tip)
+                b.setEnabled(ok)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setStyleSheet(f"QPushButton {{ background: transparent; border: none;"
+                                f"border-radius: 6px; }} QPushButton:hover {{ background:"
+                                f" {theme.HOVER}; }} QPushButton:disabled {{ background:"
+                                f" transparent; }}")
+                b.clicked.connect(fn)
+                rl.addWidget(b)
+            self._lay.addWidget(row)
+        add = btn("Add files", "plus", sm=True)
+        add.clicked.connect(self._add)
+        self._lay.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _commit(self) -> None:
+        # rebuilt after the click that asked for it has finished (house rule)
+        from qtpy.QtCore import QTimer
+        QTimer.singleShot(0, self._build)
+        self.changed.emit(list(self._values))
+
+    def _move(self, i: int, step: int) -> None:
+        j = i + step
+        if 0 <= j < len(self._values):
+            self._values[i], self._values[j] = self._values[j], self._values[i]
+            self._commit()
+
+    def _remove(self, i: int) -> None:
+        del self._values[i]
+        self._commit()
+
+    def _add(self) -> None:
+        new = [p for p in self._browse() if p not in self._values]
+        if new:
+            self._values += new
+            self._commit()
