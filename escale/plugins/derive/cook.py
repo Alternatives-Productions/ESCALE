@@ -99,7 +99,6 @@ class WritePlan:
     version: object = None             # naming.Version (publish mode)
     bump: str = "minor"
     comment: str = ""
-    overwrite: bool = False
     sources: tuple = ()
 
 

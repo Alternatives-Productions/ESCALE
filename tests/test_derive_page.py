@@ -17,7 +17,7 @@ from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QApplication  # noqa: E402
 
 from escale.core.publish import list_publishes  # noqa: E402
-from escale.plugins.derive import session  # noqa: E402
+from escale.plugins.derive import registry, session  # noqa: E402
 from escale.plugins.derive.graph import Graph  # noqa: E402
 
 from .test_derive import HERO, hero, project  # noqa: E402,F401  (fixtures)
@@ -123,3 +123,74 @@ def test_tab_types_and_enter_adds(app, page):
     QTest.keyClick(search.field, Qt.Key.Key_Return)
     _pump(app)
     assert set(page.graph.nodes) - before == {"import_publish1"}
+
+
+def _labels(widget):
+    from qtpy.QtWidgets import QLabel
+    return [w.text() for w in widget.findChildren(QLabel)]
+
+
+def test_node_help_is_a_tooltip_not_a_panel_line(app, page):
+    item = page.view.node_scene.nodes["model"]
+    assert "Bring one published product" in item.toolTip()
+    page.select("model")
+    _pump(app)
+    assert not any("Bring one published product" in t for t in _labels(page.panel))
+
+
+def test_import_version_button_lists_and_picks(app, page):
+    from escale.plugins.derive.gui.pickers import VersionButton
+
+    page.select("model")
+    _pump(app)
+    (button,) = page.panel.findChildren(VersionButton)
+    assert "publish" in button.text() and "v01.001" in button.text()
+    assert [i.version.text for i in button._versions()] == ["v01.001"]
+    button._pick("latest")
+    _pump(app)
+    assert page.graph.node("model").params["version"] == "latest"
+    assert session.summary(page.graph, "model", page.report) == "usdModeling v01.001 · latest"
+
+
+def test_product_picker_sets_product_and_entity(app, page, monkeypatch):
+    from escale.plugins.derive.gui import params as params_mod
+
+    def fake_exec(dlg):
+        names = [dlg.prods.item(i).text() for i in range(dlg.prods.count())]
+        assert names == ["usdLookdev", "usdModeling"]
+        dlg.prods.setCurrentRow(0)
+        dlg._use()
+        return True
+
+    monkeypatch.setattr(params_mod.ProductPicker, "exec", fake_exec)
+    page.select("model")
+    _pump(app)
+    page.panel._pick_product("model")
+    _pump(app)
+    p = page.graph.node("model").params
+    assert p["product"] == "usdLookdev" and "entity" not in p     # own asset: no entity
+
+
+def test_write_shows_the_version_it_publishes(app, page):
+    page.select("out")
+    _pump(app)
+    assert any("Publishes" in t and "v01.001" in t and "first version" in t
+               for t in _labels(page.panel))
+    assert "overwrite" not in [p.name for p in registry.get("write").params]
+
+
+def test_files_dropped_on_the_canvas(app, page):
+    from qtpy.QtCore import QMimeData, QPointF, QUrl
+    from qtpy.QtGui import QDropEvent
+
+    model = list_publishes(page.win.entity.entity, "usdModeling")[0].files[0]
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(model))])
+    ev = QDropEvent(QPointF(200, 200), Qt.DropAction.CopyAction, mime,
+                    Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    page.view.dropEvent(ev)
+    _pump(app)
+    assert "usdModeling" in page.graph.nodes
+    node = page.graph.node("usdModeling")
+    assert node.type == "import_publish" and node.params["version"] == "v01.001"
+    assert page.report.status("usdModeling") == "ok"

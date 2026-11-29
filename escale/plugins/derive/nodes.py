@@ -23,6 +23,7 @@ from pathlib import Path
 from pxr import Kind, Sdf, Tf, Usd, UsdGeom, UsdUtils, Vt
 
 from escale.core import textures as core_textures
+from escale.core.entity import is_asset
 from escale.core.publish import (find_publish, list_publishes, next_version, product_ext,
                                  publish_filename, version_dir)
 
@@ -169,7 +170,8 @@ def open_file(ctx, path: Path, sources: tuple) -> LayerValue:
     Param("product", "", required=True, label="Product",
           doc="The product to import: usdModeling, usdLookdev, usdAnimationJoel…"),
     Param("version", "publish", label="Version",
-          doc="publish = the PUBLISH-tagged version (else the latest) · latest · v02.003"),
+          doc="publish = the PUBLISH-tagged version (else the latest) · latest · "
+              "or one version, picked in the list"),
     Param("entity", "", kind="path", label="Asset / shot",
           doc="Empty = the graph's own asset or shot. Another one: its folder "
               "($ESCALE_PROJECT/03_production/…)"),
@@ -571,6 +573,12 @@ def move_prim(ctx):
 
 # -- Output -------------------------------------------------------------------
 
+def default_package(entity) -> str:
+    """What a Write publishes when its Product is empty: the entity's
+    package — usdAssetPackage for an asset, usdShotPackage for a shot."""
+    return "usdAssetPackage" if is_asset(entity) else "usdShotPackage"
+
+
 @node("write", "Write", "Output", inputs=[
     Port("layer", "Layer", required=True),
 ], params=[
@@ -578,7 +586,8 @@ def move_prim(ctx):
           doc="publish = the next version of a product, like any ESCALE publish · "
               "file = a file you name"),
     Param("product", "", label="Product",
-          doc="usdAssetPackage, usdShotPackage, usdAssetAnimationPackageJoel…"),
+          doc="Empty = usdAssetPackage (usdShotPackage for a shot). Or another: "
+              "usdAssetAnimationPackageJoel…"),
     Param("bump", "minor", kind="choice", choices=("minor", "major"), label="Step"),
     Param("comment", "", label="Comment"),
     Param("entity", "", kind="path", label="Asset / shot", doc="Empty = the graph's own"),
@@ -590,15 +599,14 @@ def move_prim(ctx):
     Param("meters_per_unit", 1.0, kind="float", label="Meters per unit",
           doc="1 = meters (Houdini) · 0.01 = centimeters (Maya's default); "
               "both apps convert on load when this is right"),
-    Param("overwrite", False, kind="bool", label="Overwrite",
-          doc="File mode: replace an existing file"),
-])
+], retired=("overwrite",))
 def write(ctx):
     """Save the layer. Cooking a Write only plans it (file and version are
     shown); Write in the app — or `derive write` — saves it. Every path in
     the file is written relative to it, so the package works from any drive
     and any machine. Layers made in the graph that nothing else writes are
-    saved next to it as small extra files."""
+    saved next to it as small extra files. Publish mode never replaces
+    anything (each Write is a new version); file mode replaces the file."""
     p = ctx.params
     value = ctx.input("layer")
     layer = ctx.edit(value)
@@ -622,15 +630,12 @@ def write(ctx):
         target = paths.expand(p["file"], root)
         if target.suffix.lower() not in USD_EXTENSIONS:
             ctx.fail(f"{target.name}: a USD file name (.usd, .usda, .usdc)")
-        if target.exists() and not p["overwrite"]:
-            ctx.warn(f"{target} exists — Write will refuse unless Overwrite is on")
-        plan = WritePlan(ctx.name, layer, target, "file", p["format"], overwrite=p["overwrite"],
-                         sources=ctx.sources())
+        if target.exists():
+            ctx.info(f"{target.name} exists — Write replaces it")
+        plan = WritePlan(ctx.name, layer, target, "file", p["format"], sources=ctx.sources())
     else:
         entity = ctx.entity(p["entity"])
-        product = p["product"].strip()
-        if not product:
-            ctx.fail("publish mode: set 'product' (usdAssetPackage, usdShotPackage…)")
+        product = p["product"].strip() or default_package(entity)
         ext = product_ext(product) or ".usd"
         if ext not in USD_EXTENSIONS:
             ctx.fail(f"{product} publishes {ext} files, not USD")

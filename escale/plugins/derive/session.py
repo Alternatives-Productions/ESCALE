@@ -294,15 +294,21 @@ def _find_layer(layer, sub: str):
 
 # -- the node card's one-liner ------------------------------------------------------
 
-def summary(graph: Graph, name: str) -> str:
+def summary(graph: Graph, name: str, report: "CookReport | None" = None) -> str:
     """The few words a node card shows under its name: what it imports,
-    writes or changes."""
+    writes or changes. With the cook *report*, an Import publish shows the
+    version it resolved to (``publish v01.003``) and a Write the version it
+    will publish."""
     node = graph.node(name)
     p = node.params
     t = node.type
     if t == "import_publish":
         version = p.get("version") or "publish"
-        return f"{p.get('product') or '(no product)'} · {version}"
+        got = imported_version(report, name)
+        product = p.get("product") or "(no product)"
+        if got and got != version:          # the version first: the card may cut the end
+            return f"{product} {got} · {version}"
+        return f"{product} · {version}"
     if t == "import_file":
         return Path(str(p.get("file") or "(no file)")).name
     if t == "import_textures":
@@ -313,7 +319,10 @@ def summary(graph: Graph, name: str) -> str:
     if t == "write":
         if (p.get("mode") or "publish") == "file":
             return "file · " + (Path(str(p.get("file") or "(no file)")).name)
-        return f"{p.get('product') or '(no product)'} · {p.get('bump') or 'minor'}"
+        plan = report.plans.get(name) if report is not None else None
+        if plan is not None and plan.mode == "publish" and plan.version is not None:
+            return f"{plan.product} · {plan.version.text}"
+        return f"{p.get('product') or '(package)'} · {p.get('bump') or 'minor'}"
     if t in ("create_prim", "edit_prim"):
         return str(p.get("path") or "(no path)")
     if t == "move_prim":
@@ -338,6 +347,200 @@ def summary(graph: Graph, name: str) -> str:
         return registry.get(t).label.lower()
     except DeriveError:
         return t
+
+
+def imported_version(report, name: str) -> str:
+    """The version an Import publish node resolved to, from its cook."""
+    value = report.value(name) if report is not None else None
+    if value is None:
+        return ""
+    src = next(iter(value.sources), None)
+    return str(src.get("version", "")) if src else ""
+
+
+# -- what the Import / Write pickers offer ----------------------------------------------
+
+@dataclass
+class ProductRow:
+    """One product in the picker: its versions on the entity, if any."""
+    name: str
+    versions: list = field(default_factory=list)   # PublishInfo, oldest first
+    next_version: object = None                    # naming.Version a Write would publish
+
+    @property
+    def latest(self):
+        return self.versions[-1] if self.versions else None
+
+    @property
+    def tagged(self):
+        """The newest PUBLISH-tagged version, or None."""
+        return next((v for v in reversed(self.versions) if v.published), None)
+
+
+def node_entity(project, own, text: str = ""):
+    """The asset or shot an Import / Write node works on: the one its
+    ``entity`` parameter names, else the graph's own (*own*). ``None`` when
+    the parameter names nothing usable."""
+    from .cook import entity_at
+
+    text = (text or "").strip()
+    if not text:
+        return own
+    if project is None:
+        return None
+    try:
+        return entity_at(project, paths.expand(text, project.root))
+    except Exception:
+        return None
+
+
+def browse_entities(project, own=None) -> list:
+    """What the product picker lists on its left: the graph's own entity
+    first, then every asset, then every shot of the project."""
+    out = [own] if own is not None else []
+    if project is None:
+        return out
+    seen = {Path(e.path) for e in out}
+    for ent in [*project.list_assets(), *project.list_shots()]:
+        if Path(ent.path) not in seen:
+            seen.add(Path(ent.path))
+            out.append(ent)
+    return out
+
+
+_IMPORTABLE = (".usd", ".usda", ".usdc", ".usdz", ".abc")
+
+
+def product_rows(entity, for_write: bool = False) -> list[ProductRow]:
+    """The products the picker offers for *entity*.
+
+    For an Import: every product it has published with a USD or Alembic
+    file in it. For a Write: every USD product of its catalog plus the USD
+    products it already has, each with the version a Write would publish
+    next."""
+    from escale.core.publish import list_publishes, next_version, product_ext, products_for
+
+    rows: dict[str, ProductRow] = {}
+    try:
+        infos = list_publishes(entity)
+    except Exception:
+        infos = []
+    for info in infos:
+        if not for_write and not any(f.suffix.lower() in _IMPORTABLE for f in info.files):
+            continue
+        rows.setdefault(info.product_type, ProductRow(info.product_type)).versions.append(info)
+    if for_write:
+        try:
+            catalog = products_for(entity)
+        except Exception:
+            catalog = {}
+        for prod, spec in catalog.items():
+            if product_ext(prod, spec) == ".usd":
+                rows.setdefault(prod, ProductRow(prod))
+        rows = {n: r for n, r in rows.items()
+                if product_ext(n, catalog.get(n)) == ".usd"}
+        for row in rows.values():
+            try:
+                row.next_version = next_version(entity, row.name, "minor")
+            except Exception:
+                row.next_version = None
+        first = default_write_product(entity)
+        order = sorted(rows, key=lambda n: (n != first, not rows[n].versions, n.lower()))
+    else:
+        order = sorted(rows, key=str.lower)
+    return [rows[n] for n in order]
+
+
+def import_versions(entity, product: str) -> list:
+    """Every publish of *product* on *entity*, newest first."""
+    from escale.core.publish import list_publishes
+
+    if entity is None or not (product or "").strip():
+        return []
+    try:
+        return list(reversed(list_publishes(entity, product.strip())))
+    except Exception:
+        return []
+
+
+def resolve_version(infos, wanted: str = "publish"):
+    """What a version choice picks among *infos* (any order): ``publish`` =
+    the newest PUBLISH-tagged (else the latest), ``latest``, or the exact
+    ``v02.003``. ``None`` when nothing matches."""
+    infos = sorted(infos, key=lambda i: i.version)
+    if not infos:
+        return None
+    wanted = (wanted or "publish").strip()
+    if wanted == "latest":
+        return infos[-1]
+    if wanted == "publish":
+        tagged = [i for i in infos if i.published]
+        return tagged[-1] if tagged else infos[-1]
+    return next((i for i in infos if i.version.text == wanted), None)
+
+
+def default_write_product(entity) -> str:
+    """The product a Write publishes when its Product field is empty."""
+    from .nodes import default_package
+    return default_package(entity)
+
+
+# -- files dropped on the canvas ---------------------------------------------------------
+
+def publish_at(project, path):
+    """``(entity, product, PublishInfo)`` when *path* is a file of an ESCALE
+    publish (``<entity>/export/<product>/v01/…_v003.usd``), else ``None``."""
+    from escale.core.publish import list_publishes
+
+    from .cook import entity_at
+
+    path = Path(path).absolute()
+    try:
+        entity = entity_at(project, path)
+        rel = path.relative_to(Path(entity.export_path()).absolute())
+    except Exception:
+        return None
+    if len(rel.parts) < 3:
+        return None
+    product = rel.parts[0]
+    try:
+        infos = list_publishes(entity, product)
+    except Exception:
+        return None
+    for info in infos:
+        if any(Path(f).absolute() == path for f in info.files):
+            return entity, product, info
+    return None
+
+
+def drop_specs(project, own, files) -> tuple[list[tuple[str, str, dict]], list[str]]:
+    """What dropping *files* on the canvas adds: ``(type id, name, params)``
+    per usable file, and the names of the files skipped.
+
+    A file of a publish becomes an **Import publish** pinned to that exact
+    version (switch it to publish / latest in its Version field); any other
+    USD or Alembic file becomes an **Import file**."""
+    from .graph import is_valid_name
+
+    specs, skipped = [], []
+    for f in files:
+        path = Path(f)
+        if not path.is_file() or path.suffix.lower() not in _IMPORTABLE:
+            skipped.append(path.name)
+            continue
+        hit = publish_at(project, path) if project is not None else None
+        if hit is not None:
+            entity, product, info = hit
+            params = {"product": product, "version": info.version.text}
+            if own is None or Path(entity.path).absolute() != Path(own.path).absolute():
+                params["entity"] = paths.contract(entity.path, project.root)
+            specs.append(("import_publish", product, params))
+            continue
+        where = paths.contract(path, project.root) if project is not None else path.as_posix()
+        stem = "".join(c if c.isalnum() or c == "_" else "_" for c in path.stem.split(".")[0])
+        specs.append(("import_file", stem if is_valid_name(stem) else "import_file",
+                      {"file": where}))
+    return specs, skipped
 
 
 # -- the Tab search -------------------------------------------------------------------

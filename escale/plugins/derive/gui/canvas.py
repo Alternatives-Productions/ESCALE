@@ -14,11 +14,14 @@ Mouse and keys (shown in the empty canvas too):
   link them; drag a linked input away to move or drop its wire;
 - wheel to zoom, middle button (or Alt + drag) to pan, F to frame;
 - Tab or right-click on empty space to add a node (type to search: ``ip``
-  = Import publish, Enter adds it), Delete to remove.
+  = Import publish, Enter adds it), Delete to remove;
+- rest the mouse on a node to read what it does (and its error, if any);
+- drop USD or Alembic files from the file explorer to import them.
 """
 
 from __future__ import annotations
 
+import html
 import math
 
 from qtpy.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -52,6 +55,23 @@ WIRE = "#5D6068"
 
 def hue(category: str) -> str:
     return CATEGORY_HUES.get(category, theme.FAINT)
+
+
+def tooltip_html(type_label: str, doc: str, note: str = "", status: str = "") -> str:
+    """The text shown when the mouse rests on a node: what the node does
+    (its type's help), then its error or warnings. Rich text, so Qt wraps it."""
+    parts = []
+    if type_label:
+        parts.append(f"<b>{html.escape(type_label)}</b>")
+    for para in (doc or "").split("\n\n"):
+        para = " ".join(para.split())
+        if para:
+            parts.append(html.escape(para))
+    if note:
+        color = STATUS_COLORS.get(status, theme.WARN)
+        text = html.escape(note).replace("\n", "<br>")
+        parts.append(f'<span style="color:{color};">{text}</span>')
+    return "<qt>" + "<br><br>".join(parts) + "</qt>" if parts else ""
 
 
 def _font(px: float, weight: int = 400, mono: bool = False) -> QFont:
@@ -96,8 +116,10 @@ class NodeItem(QGraphicsObject):
         self.setZValue(2)
         if status == "blocked":
             self.setOpacity(0.55)
-        if self.status in STATUS_COLORS or note:
-            self.setToolTip(note)
+        # the node's description lives here, not in the parameter panel:
+        # Qt shows it once the mouse rests on the card
+        self.setToolTip(tooltip_html(self.type_label, node_type.doc if node_type else "",
+                                     note, status))
 
     # geometry
 
@@ -390,6 +412,7 @@ class NodeView(QGraphicsView):
     add_requested = Signal(str, float, float)    # type id, x, y
     delete_requested = Signal(object, object)    # [node names], [link keys]
     context_requested = Signal(str, object)      # node name, global pos
+    files_dropped = Signal(object, float, float)  # [paths], x, y (scene)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -408,6 +431,7 @@ class NodeView(QGraphicsView):
         self._pan = None
         self._wire = None            # (kind, node, port, temp item, lifted link)
         self._press_pos: dict = {}
+        self.setAcceptDrops(True)
         self.node_scene.selectionChanged.connect(self._selection_changed)
 
     # helpers
@@ -541,6 +565,38 @@ class NodeView(QGraphicsView):
         self._search = NodeSearch(self, lambda tid: QTimer.singleShot(
             0, lambda: self.add_requested.emit(tid, x, y)))
         self._search.popup(global_pos)
+
+    # files from the file explorer
+
+    @staticmethod
+    def _local_files(event) -> list[str]:
+        mime = event.mimeData()
+        if mime is None or not mime.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+
+    def dragEnterEvent(self, event) -> None:
+        # never super(): the scene would refuse the drag (no item takes it)
+        if self._local_files(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        if self._local_files(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        files = self._local_files(event)
+        if not files:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        pos = self.mapToScene(event.position().toPoint())
+        x, y = pos.x(), pos.y()
+        QTimer.singleShot(0, lambda: self.files_dropped.emit(files, x, y))
 
     # wires
 
