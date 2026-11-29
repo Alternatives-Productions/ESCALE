@@ -111,8 +111,9 @@ def main() -> None:
     # 7 — Variables (a plugin page) and Protocol
     win.set_page("variables")
     shot("variables")
-    win.set_page("protocol")
-    shot("protocol")
+    if "protocol" in win.pages:            # hidden for now (sidebar.SHOW_PROTOCOL)
+        win.set_page("protocol")
+        shot("protocol")
 
     # 7b — the plugin popover (sidebar plug button); Houdini has no page
     win.show_plugin_menu()

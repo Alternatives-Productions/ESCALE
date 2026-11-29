@@ -1,4 +1,7 @@
-"""Tests for the Houdini plugin's Qt-free half (escale/plugins/houdini/houdini_app.py)."""
+"""Tests for the Houdini plugin's Qt-free half (catalog/houdini/houdini_app.py).
+
+The plugin is no longer built in: it lives in the repo's ``catalog/`` and
+is downloaded from the Plugins page. Its module is loaded from there."""
 
 import os
 import stat
@@ -10,7 +13,21 @@ from escale.core import plugins
 from escale.core.entity import Asset
 from escale.core.project import Project
 from escale.core.versioning import list_versions, save_version
-from escale.plugins.houdini import houdini_app as hou_app
+from escale.core.plugin_store import repo_catalog
+
+
+def _load_houdini_app():
+    import importlib.util
+
+    path = repo_catalog() / "houdini" / "houdini_app.py"
+    spec = importlib.util.spec_from_file_location("escale_catalog_houdini_app", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module          # dataclasses look their module up
+    spec.loader.exec_module(module)
+    return module
+
+
+hou_app = _load_houdini_app()
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="fake executables are shell scripts")
 
@@ -164,5 +181,6 @@ def test_plugin_folder_loads_as_a_package_with_siblings(tmp_path, monkeypatch):
 
 
 def test_houdini_manifest_ships():
-    found = {p.id: p for p in plugins.discover([plugins.builtin_dir()])}
+    found = {p.id: p for p in plugins.discover([repo_catalog()])}
     assert found["houdini"].ok and found["houdini"].order < found["macro"].order
+    assert "houdini" not in {p.id for p in plugins.discover([plugins.builtin_dir()])}

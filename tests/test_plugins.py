@@ -29,15 +29,27 @@ def _write_plugin(folder, pid, name=None, extra_yaml="", code=None):
 # -- built-ins --------------------------------------------------------------
 
 def test_builtin_plugins_ship_with_the_package():
+    # only DERIVE and Variables ship inside; the rest is downloaded from the
+    # Plugins page (the repo's catalog/ folder, a share, the GitHub release)
     found = {p.id: p for p in plugins.discover([plugins.builtin_dir()])}
-    assert set(found) >= {"macro", "derive", "variables"}
+    assert set(found) == {"derive", "variables"}
     for p in found.values():
         assert p.ok, p.error
         assert p.builtin
-        assert p.name and p.icon and p.description
-    # sidebar order: Macro, DERIVE, Variables
+        assert p.name and p.icon and p.description and p.color
+    # sidebar order: DERIVE, Variables
     ids = [p.id for p in plugins.discover([plugins.builtin_dir()])]
-    assert ids.index("macro") < ids.index("derive") < ids.index("variables")
+    assert ids.index("derive") < ids.index("variables")
+
+
+def test_catalog_plugins_are_valid():
+    from escale.core.plugin_store import repo_catalog
+
+    found = {p.id: p for p in plugins.discover([repo_catalog()])}
+    assert set(found) >= {"macro", "houdini"}
+    for p in found.values():
+        assert p.ok, p.error
+        assert not p.builtin and p.color
 
 
 def test_builtin_readme_exists():
@@ -78,7 +90,8 @@ def test_search_dirs_honours_env_path(tmp_path, monkeypatch):
 def test_discover_reads_manifest_fields(tmp_path, monkeypatch):
     _write_plugin(tmp_path / "shotgrid", "shotgrid", "ShotGrid sync",
                   "icon: film\ndescription: Push statuses\nversion: 2.1\n"
-                  "author: Studio\norder: 5\nenabled: false\ncolor: red\n")
+                  "author: Studio\norder: 5\nenabled: false\ncolor: red\n"
+                  "homepage: https://example.com\n")
     (found,) = plugins.discover([tmp_path])
     assert found.id == "shotgrid"
     assert found.name == "ShotGrid sync"
@@ -88,7 +101,8 @@ def test_discover_reads_manifest_fields(tmp_path, monkeypatch):
     assert found.author == "Studio"
     assert found.order == 5
     assert found.default_enabled is False
-    assert found.extra == {"color": "red"}
+    assert found.color == ""                       # not #RRGGBB: ignored
+    assert found.extra == {"homepage": "https://example.com"}
     assert found.builtin is False
     assert found.ok
 

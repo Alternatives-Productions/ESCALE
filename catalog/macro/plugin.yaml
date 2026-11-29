@@ -1,7 +1,8 @@
-# ESCALE plugin manifest — see ../README.md
+# ESCALE plugin manifest — see escale/plugins/README.md
 id: macro
 name: Macro
 icon: macro
+color: "#E9B949"        # the icon tile on the Plugins page
 description: Record and run repeatable pipeline actions — batch saves, publishes, renames — across many assets or shots at once.
 version: 0.1.0
 author: Alternatives Productions

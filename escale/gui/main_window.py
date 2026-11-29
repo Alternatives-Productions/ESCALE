@@ -59,9 +59,10 @@ from escale.gui.export_page import ExportPage
 from escale.gui.inspector import Inspector
 from escale.gui.media_page import MediaPage
 from escale.gui.plugin_menu import PluginPopover
+from escale.gui.plugins_page import PluginsPage
 from escale.gui.protocol_page import ProtocolPage
 from escale.gui.settings_page import SettingsPage
-from escale.gui.sidebar import Sidebar
+from escale.gui.sidebar import SHOW_PROTOCOL, Sidebar
 from escale.gui.viewmodel import ProjectVM, product_format
 from escale.gui.widgets import Toast, btn, hline, label, vstr
 
@@ -69,7 +70,7 @@ log = logging.getLogger(__name__)
 
 _TITLES = {
     "production": "Production", "export": "Export", "media": "Media",
-    "protocol": "Protocol", "settings": "Settings",
+    "protocol": "Protocol", "plugins": "Plugins", "settings": "Settings",
 }
 
 # pages that keep showing when the selected entity changes
@@ -181,8 +182,13 @@ class MainWindow(QMainWindow):
         self.media_page.files_dropped.connect(self.publish_media_files)
         self._add_page("media", self.media_page)
 
-        self.protocol_page = ProtocolPage(self)
-        self._add_page("protocol", self.protocol_page)
+        self.protocol_page = None
+        if SHOW_PROTOCOL:                 # hidden for now: see sidebar.SHOW_PROTOCOL
+            self.protocol_page = ProtocolPage(self)
+            self._add_page("protocol", self.protocol_page)
+
+        self.plugins_page = PluginsPage(self)
+        self._add_page("plugins", self.plugins_page)
 
         self.settings_page = SettingsPage(self)
         self.settings_page.toast.connect(self.toast)
@@ -336,8 +342,8 @@ class MainWindow(QMainWindow):
         self._plugin_popover.pop_above(self.sidebar.plug)
 
     def open_plugin_settings(self) -> None:
-        self.set_page("settings")
-        self.settings_page.show_section("user", "plugins")
+        """The plugin manager: the Plugins page (download, update, switch)."""
+        self.set_page("plugins")
 
     def page_title(self, page: str) -> str:
         for info in self.plugins:

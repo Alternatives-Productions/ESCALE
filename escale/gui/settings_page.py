@@ -544,20 +544,18 @@ class SettingsPage(QWidget):
             edit.setText(path)
 
     def _render_plugins(self) -> None:
-        switches = self._user["plugins"]
         sec = _section("Plugins")
         blurb = label(
             "A plugin adds a page to the sidebar, hooks into the shell (file "
             "types it opens, right-click entries in a task folder), or both. "
-            "Switch one off and it is neither shown nor loaded. Changes apply "
-            "on Save — the plug button at the bottom of the sidebar switches "
-            "plugins right away.", "dim")
+            "Download, update, switch on or off and uninstall them on the "
+            "Plugins page (in the sidebar, or the plug button). DERIVE and "
+            "Variables ship with ESCALE; the others are downloaded.", "dim")
         blurb.setWordWrap(True)
         sec.addWidget(blurb)
-        if not self._plugins:
-            sec.addWidget(label("No plugins found.", "dim"))
-        for info in self._plugins:
-            sec.addWidget(self._plugin_card(info, switches))
+        go = btn("Open the Plugins page", "plug", primary=True)
+        go.clicked.connect(lambda: self.win.set_page("plugins"))
+        sec.addWidget(go, 0, Qt.AlignmentFlag.AlignLeft)
         self._content.addLayout(sec)
 
         sec = _section("Your plugins folder")
@@ -578,58 +576,6 @@ class SettingsPage(QWidget):
         row.addWidget(open_btn)
         sec.addWidget(_field("Location", self._wrap(row)))
         self._content.addLayout(sec)
-
-    def _plugin_card(self, info, switches: dict) -> QWidget:
-        card = QFrame()
-        card.setObjectName("card")
-        card.setStyleSheet(
-            f"#card {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
-            f"border-radius: 12px; }}")
-        lay = QHBoxLayout(card)
-        lay.setContentsMargins(16, 12, 16, 12)
-        lay.setSpacing(14)
-        ico = QLabel()
-        ico.setFixedSize(36, 36)
-        ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ico.setPixmap(icons.icon_pixmap(
-            info.icon if info.icon in icons.names() else "cube",
-            theme.RED if switches.get(info.id) else theme.FAINT, 18))
-        ico.setStyleSheet(f"background: {theme.PANEL2}; border-radius: 10px;")
-        lay.addWidget(ico)
-        txt = QVBoxLayout()
-        txt.setSpacing(3)
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        head.addWidget(label(info.name, "strong"))
-        meta = f"v{info.version}" + (f" · {info.author}" if info.author else "")
-        meta += " · built-in" if info.builtin else ""
-        head.addWidget(label(meta, "faint small"))
-        head.addStretch(1)
-        txt.addLayout(head)
-        if info.description:
-            desc = label(info.description, "dim")
-            desc.setWordWrap(True)
-            txt.addWidget(desc)
-        error = info.error or self.win.plugin_errors.get(info.id, "")
-        if error:
-            err = label(error)
-            err.setWordWrap(True)
-            err.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
-            txt.addWidget(err)
-        where = label(str(info.path), "faint small")
-        where.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 11px; color: {theme.FAINT};')
-        txt.addWidget(where)
-        lay.addLayout(txt, 1)
-        if info.ok:
-            toggle = PillRow([("on", "On", None), ("off", "Off", None)],
-                             "on" if switches.get(info.id) else "off")
-            toggle.changed.connect(
-                lambda v, pid=info.id: switches.update({pid: v == "on"}))
-            lay.addWidget(toggle)
-        else:
-            lay.addWidget(label("unavailable", "faint small"))
-        return card
 
     def _open_plugins_dir(self, folder) -> None:
         if core_plugins.ensure_user_dir() is None:
