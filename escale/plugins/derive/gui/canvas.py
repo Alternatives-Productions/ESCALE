@@ -16,7 +16,9 @@ Mouse and keys (shown in the empty canvas too):
 - Tab or right-click on empty space to add a node (type to search: ``ip``
   = Import publish, Enter adds it), Delete to remove;
 - rest the mouse on a node to read what it does (and its error, if any);
-- drop USD or Alembic files from the file explorer to import them.
+- drop USD or Alembic files from the file explorer to import them (on a
+  Sublayer node: they join its Files; on a Reference or Import file node:
+  it becomes its File).
 """
 
 from __future__ import annotations
@@ -412,7 +414,7 @@ class NodeView(QGraphicsView):
     add_requested = Signal(str, float, float)    # type id, x, y
     delete_requested = Signal(object, object)    # [node names], [link keys]
     context_requested = Signal(str, object)      # node name, global pos
-    files_dropped = Signal(object, float, float)  # [paths], x, y (scene)
+    files_dropped = Signal(object, float, float, str)  # [paths], x, y (scene), node under it
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -596,7 +598,11 @@ class NodeView(QGraphicsView):
         event.acceptProposedAction()
         pos = self.mapToScene(event.position().toPoint())
         x, y = pos.x(), pos.y()
-        QTimer.singleShot(0, lambda: self.files_dropped.emit(files, x, y))
+        item = self.node_scene.itemAt(pos, self.transform())
+        while item is not None and not isinstance(item, NodeItem):
+            item = item.parentItem()
+        target = item.name if isinstance(item, NodeItem) else ""
+        QTimer.singleShot(0, lambda: self.files_dropped.emit(files, x, y, target))
 
     # wires
 

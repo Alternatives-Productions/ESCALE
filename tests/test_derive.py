@@ -14,7 +14,7 @@ from pxr import Sdf, Usd, UsdGeom  # noqa: E402
 from escale.core.entity import Asset, Shot  # noqa: E402
 from escale.core.project import Project  # noqa: E402
 from escale.core.publish import list_publishes, publish, set_published  # noqa: E402
-from escale.plugins.derive import paths, session  # noqa: E402
+from escale.plugins.derive import paths, registry, session  # noqa: E402
 from escale.plugins.derive.cook import Cooker  # noqa: E402
 from escale.plugins.derive.errors import CookError  # noqa: E402
 from escale.plugins.derive.graph import Graph  # noqa: E402
@@ -503,3 +503,151 @@ def test_dropped_files_become_import_nodes(hero, project, tmp_path):
     # dropped on its own asset's graph: no entity parameter
     (spec,), _ = session.drop_specs(project, hero, [model])
     assert "entity" not in spec[2]
+
+
+# -- prim fields, sublayer files, scene graph details -----------------------------------
+
+def test_sublayer_reads_files_like_houdini(hero, tmp_path):
+    model = list_publishes(hero, "usdModeling")[0].files[0]
+    look = list_publishes(hero, "usdLookdev")[0].files[0]
+    g = Graph({"entity": paths.contract(hero.path, hero.project.root)})
+    g.add_node("sublayer", "stack", {"files": [paths.contract(look, hero.project.root)]})
+    report = session.cook_graph(g, project=hero.project)
+    assert report.ok and session.summary(g, "stack") == "1 file, first wins"
+    g.add_node("import_publish", "model", {"product": "usdModeling"})
+    g.connect("model", "stack", "layers")
+    cooker = Cooker(g, project=hero.project)
+    layer = cooker.cook("stack").layer
+    assert [Path(p).name for p in layer.subLayerPaths] == [look.name, model.name]
+    g.node("stack").params["order"] = "inputs over files"
+    layer = Cooker(g, project=hero.project).cook("stack").layer
+    assert [Path(p).name for p in layer.subLayerPaths] == [model.name, look.name]
+    stage = Cooker(g, project=hero.project).stage("stack")       # keep it: prims die with it
+    assert stage.GetPrimAtPath(f"/{HERO}/mtl/skin")
+    empty = Graph({"entity": paths.contract(hero.path, hero.project.root)})
+    empty.add_node("sublayer", "stack")
+    with pytest.raises(CookError, match="nothing to stack"):
+        Cooker(empty, project=hero.project).cook("stack")
+    empty.node("stack").params["files"] = [str(tmp_path / "missing.usd")]
+    with pytest.raises(CookError, match="no such file"):
+        Cooker(empty, project=hero.project).cook("stack")
+
+
+def test_failed_prim_node_still_shows_its_input(hero):
+    g = _asset_graph(hero, write=False)
+    g.add_node("edit_prim", "edit")
+    g.connect("package", "edit", "stage")
+    report = session.cook_graph(g, project=hero.project)
+    assert "Pick lists the prims" in report.errors["edit"]
+    src, value = session.input_value(report, g, "edit")
+    assert src == "package" and value is not None
+    rows, why = session.prim_choices(report, g, "edit", "stage")
+    assert f"/{HERO}/geo/render" in [r.path for r in rows] and not why
+    g.add_node("edit_prim", "loose")
+    assert session.prim_choices(report, g, "loose", "stage") == (None, "nothing is wired into it yet")
+    assert registry.get("edit_prim").param("path").kind == "prim"
+
+
+def test_prim_details_like_solaris(hero):
+    from pxr import UsdShade
+
+    from escale.plugins.derive.scene import format_details, prim_details
+
+    stage = Usd.Stage.CreateInMemory()
+    mesh = UsdGeom.Mesh.Define(stage, f"/{HERO}/geo/render/body")
+    mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1)])
+    UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray,
+                                            UsdGeom.Tokens.faceVarying).Set([(0, 0), (1, 1)])
+    mesh.GetPrim().CreateAttribute("wobble", Sdf.ValueTypeNames.Float).Set(1.0, 1001)
+    mesh.GetPrim().GetAttribute("wobble").Set(2.0, 1010)
+    mat = UsdShade.Material.Define(stage, f"/{HERO}/mtl/skin")
+    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+    d = prim_details(stage, f"/{HERO}/geo/render/body")
+    meta = dict(d.meta)
+    assert meta["Type"] == "Mesh" and meta["API schemas"] == "MaterialBindingAPI"
+    rows = {r.name: r for r in d.props}
+    assert rows["points"].value.startswith("[5] (0, 0, 0), (1, 0, 0)") and rows["points"].authored
+    assert rows["primvars:st"].group == "primvar" and rows["primvars:st"].info == "faceVarying"
+    assert "animated · 2 samples 1001–1010" in rows["wobble"].info
+    assert rows["material:binding"].value == f"/{HERO}/mtl/skin"
+    assert not rows["doubleSided"].authored                    # the schema's fallback
+    groups = [r.group for r in d.props]
+    assert groups == sorted(groups, key=["attribute", "primvar", "relationship"].index)
+    assert prim_details(stage, "/nothing") is None
+    assert "primvars:st" in format_details(d)
+
+
+# -- Houdini-like nodes: reference file, merge, move onto existing, stage manager ---------
+
+def test_reference_reads_a_file(hero):
+    model = list_publishes(hero, "usdModeling")[0].files[0]
+    g = Graph({"entity": paths.contract(hero.path, hero.project.root)})
+    g.add_node("reference", "ref", {"file": paths.contract(model, hero.project.root),
+                                    "prim": "/set/hero"})
+    stage = Cooker(g, project=hero.project).stage("ref")
+    assert stage.GetPrimAtPath("/set/hero/geo/render/body")
+    assert session.summary(g, "ref") == f"reference {model.name} at /set/hero"
+    g.node("ref").params["file"] = ""
+    with pytest.raises(CookError, match="nothing to bring in"):
+        Cooker(g, project=hero.project).cook("ref")
+
+
+def test_move_onto_an_existing_prim(hero):
+    g = _asset_graph(hero, write=False)
+    g.add_node("move_prim", "mv", {"path": f"/{HERO}/geo/render/body", "to": f"/{HERO}/geo"})
+    g.connect("package", "mv", "stage")
+    stage = Cooker(g, project=hero.project).stage("mv")
+    assert stage.GetPrimAtPath(f"/{HERO}/geo/body").GetTypeName() == "Mesh"     # inside
+    assert not stage.GetPrimAtPath(f"/{HERO}/geo/render/body").IsActive()
+    g.node("mv").params.update({"to": f"/{HERO}/mtl", "exists": "merge"})
+    stage = Cooker(g, project=hero.project).stage("mv")
+    mtl = stage.GetPrimAtPath(f"/{HERO}/mtl")
+    assert mtl.GetTypeName() == "Scope" and mtl.GetChild("skin")      # its own opinions win
+    g.node("mv").params.update({"path": f"/{HERO}/geo/render", "to": f"/{HERO}/geo"})
+    with pytest.raises(CookError, match="holds it"):
+        Cooker(g, project=hero.project).cook("mv")
+
+
+def test_create_from_nothing_then_merge(hero):
+    g = _asset_graph(hero, write=False)
+    g.add_node("create_prim", "lights", {"path": "/lights/key"})
+    g.add_node("merge", "all")
+    g.connect("package", "all", "layers")
+    g.connect("lights", "all", "layers")
+    assert registry.get("create_prim").standalone and not registry.get("edit_prim").standalone
+    cooker = Cooker(g, project=hero.project)
+    stage = cooker.stage("all")
+    assert stage.GetPrimAtPath("/lights/key") and stage.GetPrimAtPath(f"/{HERO}/geo/render/body")
+    assert len(cooker.cook("all").layer.subLayerPaths) == 2
+    g.node("all").params["style"] = "flatten"
+    cooker = Cooker(g, project=hero.project)
+    flat = cooker.cook("all").layer
+    stage = cooker.stage("all")
+    assert not flat.subLayerPaths and stage.GetPrimAtPath("/lights/key") \
+        and stage.GetPrimAtPath(f"/{HERO}/geo/render/body")
+    assert session.summary(g, "all") == "2 inputs · flatten"
+
+
+def test_stage_manager_edits(hero):
+    g = _asset_graph(hero, write=False)
+    g.add_node("stage_manager", "sm", {"edits": [
+        {"op": "rename", "path": f"/{HERO}/geo/render", "to": "hi"},
+        {"op": "remove", "path": f"/{HERO}/mtl"},
+        {"op": "create", "path": f"/{HERO}/fx/smoke", "type": "Scope"},
+        {"op": "move", "path": f"/{HERO}/fx", "to": "/"}]})
+    g.connect("package", "sm", "stage")
+    stage = Cooker(g, project=hero.project).stage("sm")
+    assert stage.GetPrimAtPath(f"/{HERO}/geo/hi/body")
+    assert not stage.GetPrimAtPath(f"/{HERO}/geo/render").IsActive()
+    assert not stage.GetPrimAtPath(f"/{HERO}/mtl").IsActive()
+    assert stage.GetPrimAtPath("/fx/smoke").GetTypeName() == "Scope"
+    assert session.summary(g, "sm") == "4 edits"
+    rows, note = session.node_prims(session.cook_graph(g, project=hero.project), g, "sm")
+    assert "/fx/smoke" in [r.path for r in rows] and not note
+    g.node("sm").params["edits"].append({"op": "rename", "path": "/fx", "to": "9bad"})
+    with pytest.raises(CookError, match="edit 5"):
+        Cooker(g, project=hero.project).cook("sm")
+    alone = Graph()
+    alone.add_node("stage_manager", "sm", {"edits": [{"op": "create", "path": "/a/b"}]})
+    stage = Cooker(alone).stage("sm")                                 # from nothing
+    assert stage.GetPrimAtPath("/a/b")

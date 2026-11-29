@@ -28,7 +28,8 @@ from escale.core.publish import (find_publish, list_publishes, next_version, pro
                                  publish_filename, version_dir)
 
 from . import paths
-from .cook import LayerValue, WritePlan, open_stage
+from .cook import LayerValue, WritePlan, merge_sources, open_stage
+from .errors import CookError
 from .registry import Param, Port, node
 
 USD_EXTENSIONS = (".usd", ".usda", ".usdc", ".usdz")
@@ -304,7 +305,7 @@ def asset_package(ctx):
           label="Animation arc",
           doc="auto: sublayer a USD that has the asset's prims, else reference. "
               "Alembic is always referenced"),
-    Param("source_prim", "", label="Source prim",
+    Param("source_prim", "", kind="prim", port="animation", label="Source prim",
           doc="Reference mode: the animation's top prim (e.g. /hero_GRP) — "
               "required for Alembic, which has no default prim"),
 ])
@@ -425,36 +426,75 @@ def sequence_package(ctx):
 # -- Layer --------------------------------------------------------------------
 
 @node("sublayer", "Sublayer", "Layer", inputs=[
-    Port("layers", "Layers", multi=True, required=True, doc="Strongest first"),
+    Port("layers", "Layers", multi=True, doc="Strongest first (optional when Files has some)"),
+], params=[
+    Param("files", [], kind="paths", label="Files",
+          doc="USD files to stack, strongest first: Browse, or drop them on the node. "
+              "For a publish prefer Import publish, which follows its versions"),
+    Param("order", "files over inputs", kind="choice",
+          choices=("files over inputs", "inputs over files"), label="Order",
+          doc="Which wins when Files and wired layers say different things"),
 ])
 def sublayer(ctx):
     """Stack layers: every opinion of the first wins over the second, and
-    so on. The simplest way to combine departments working on the same prims."""
+    so on — the simplest way to combine departments working on the same
+    prims. Like Houdini's Sublayer, it reads USD files straight from disk
+    (Files) and/or stacks the layers wired into it."""
+    root = ctx.cooker.project.root if ctx.cooker.project else Path.cwd()
+    files = []
+    for text in ctx.params["files"]:
+        path = paths.expand(text, root)
+        if not path.is_file():
+            ctx.fail(f"no such file: {path}")
+        if path.suffix.lower() not in USD_EXTENSIONS + OPAQUE_EXTENSIONS:
+            ctx.fail(f"{path.name}: not a USD or Alembic file")
+        files.append(open_file(ctx, path, ({"file": path.name},)))
+    wired = ctx.inputs.get("layers") or []
+    if not files and not wired:
+        ctx.fail("nothing to stack: add a file in Files, or wire a layer in")
     layer = ctx.new_layer()
-    _stack(layer, ctx.inputs.get("layers") or [])
-    return LayerValue(layer, ctx.name, sources=ctx.sources())
+    _stack(layer, files + wired if ctx.params["order"] == "files over inputs" else wired + files)
+    return LayerValue(layer, ctx.name,
+                      sources=merge_sources(ctx.sources(), *(f.sources for f in files)))
 
 
 @node("reference", "Reference", "Layer", inputs=[
     Port("stage", "Stage", doc="The layer to add it to (empty = a new one)"),
-    Port("source", "Source", required=True, doc="What to bring in"),
+    Port("source", "Source", doc="What to bring in, when File is empty"),
 ], params=[
-    Param("prim", "", required=True, label="At prim", doc="Where it lands: /assets/crate"),
-    Param("source_prim", "", label="Source prim", doc="Its prim to take; empty = its default prim"),
+    Param("file", "", kind="path", label="File",
+          doc="A USD or Alembic file to bring in: Browse, or drop it on the node. "
+              "Empty = the layer wired into Source"),
+    Param("prim", "", kind="prim", port="stage", required=True, label="At prim",
+          doc="Where it lands: /assets/crate (a new prim, or an existing one)"),
+    Param("source_prim", "", kind="prim", port="source", label="Source prim",
+          doc="Its prim to take; empty = its default prim"),
     Param("arc", "reference", kind="choice", choices=("reference", "payload"), label="Arc",
           doc="payload = loaded only when asked: for heavy things"),
     Param("instanceable", False, kind="bool", label="Instanceable",
           doc="Many copies share one in memory (props, crowds)"),
 ])
 def reference(ctx):
-    """Bring a layer in under a prim, as a reference (always loaded) or a
-    payload (loaded on demand). Use it to place things; use Sublayer to
-    stack departments."""
+    """Bring a file or a layer in under a prim, as a reference (always
+    loaded) or a payload (loaded on demand). Like Houdini's Reference, it
+    reads a file straight from disk (File), or takes what is wired into
+    Source. Use it to place things; use Sublayer to stack departments."""
     layer = ctx.edit(ctx.input("stage"))
     path = _prim_path(ctx, ctx.params["prim"], "at prim")
     src = ctx.params["source_prim"].strip()
     src_path = _prim_path(ctx, src, "source prim") if src else Sdf.Path()
-    source = ctx.input("source")
+    if ctx.params["file"].strip():
+        root = ctx.cooker.project.root if ctx.cooker.project else Path.cwd()
+        file = paths.expand(ctx.params["file"], root)
+        if not file.is_file():
+            ctx.fail(f"no such file: {file}")
+        source = open_file(ctx, file, ({"file": file.name},))
+        if ctx.input("source") is not None:
+            ctx.warn("File is set: the layer wired into Source is ignored")
+    else:
+        source = ctx.input("source")
+        if source is None:
+            ctx.fail("nothing to bring in: set File, or wire a layer into Source")
     if source.opaque and not src:
         ctx.fail("an Alembic has no default prim: set 'source prim'")
     ctx.define_parents(layer, path)
@@ -465,6 +505,29 @@ def reference(ctx):
         spec.referenceList.prependedItems.append(Sdf.Reference(source.asset_path, src_path))
     if ctx.params["instanceable"]:
         spec.instanceable = True
+    return LayerValue(layer, ctx.name, sources=merge_sources(ctx.sources(), source.sources))
+
+
+@node("merge", "Merge", "Layer", inputs=[
+    Port("layers", "Layers", multi=True, required=True, doc="Strongest first"),
+], params=[
+    Param("style", "layers", kind="choice", choices=("layers", "flatten"), label="Merge style",
+          doc="layers = each input stays its own layer, stacked (first strongest) · "
+              "flatten = all of them become one layer (references stay references)"),
+])
+def merge(ctx):
+    """Combine several branches of the graph into one, like Houdini's Merge:
+    build prims from nothing in one branch (Create prim, Reference…), import
+    in another, and merge them. The first input wins where they disagree."""
+    layer = ctx.new_layer()
+    _stack(layer, ctx.inputs.get("layers") or [])
+    if ctx.params["style"] == "flatten":
+        flat = UsdUtils.FlattenLayerStack(open_stage(layer))
+        out = ctx.new_layer()
+        out.TransferContent(flat)
+        if flat.defaultPrim:
+            out.defaultPrim = flat.defaultPrim
+        layer = out
     return LayerValue(layer, ctx.name, sources=ctx.sources())
 
 
@@ -482,16 +545,19 @@ def _existing(ctx, layer: Sdf.Layer, text: str):
 @node("create_prim", "Create prim", "Prim", inputs=[
     Port("stage", "Stage", doc="Empty = a new layer"),
 ], params=[
-    Param("path", "", required=True, label="Path", doc="/assets, /lights/key…"),
+    Param("path", "", kind="prim", port="stage", required=True, label="Prim path",
+          doc="The prim to create: /assets, /lights/key… Pick starts from an existing one"),
     Param("type", "Xform", kind="choice", choices=PRIM_TYPES, label="Type",
           doc="Xform = can be moved · Scope = a plain folder"),
     Param("kind", "", kind="choice", choices=KINDS, label="Kind",
           doc="component = an asset · assembly = a set of assets · group = a folder of assets"),
     Param("purpose", "", kind="choice", choices=PURPOSES, label="Purpose",
           doc="render / proxy / guide — what shows in renders, the viewport, or never"),
-])
+], standalone=True)
 def create_prim(ctx):
-    """Create a prim (and the ones above it) — the folders of a hierarchy."""
+    """Create a prim (and the ones above it) — the folders of a hierarchy.
+    It needs no input: build from nothing, then join it to the rest with a
+    Merge (or wire a stage in to add the prim to it)."""
     layer = ctx.edit(ctx.input("stage"))
     path = _prim_path(ctx, ctx.params["path"])
     ctx.define_parents(layer, path)
@@ -509,7 +575,9 @@ def create_prim(ctx):
 @node("edit_prim", "Edit prim", "Prim", inputs=[
     Port("stage", "Stage", required=True),
 ], params=[
-    Param("path", "", required=True, label="Path"),
+    Param("path", "", kind="prim", port="stage", required=True, label="Prim path",
+          doc="The prim to change, e.g. /ADP_char_hero/geo/render — Pick lists the "
+              "input's prims, or copy one from the scene graph"),
     Param("kind", KEEP, kind="choice", choices=(KEEP,) + KINDS, label="Kind"),
     Param("purpose", KEEP, kind="choice", choices=(KEEP,) + PURPOSES, label="Purpose"),
     Param("active", KEEP, kind="choice", choices=(KEEP, "on", "off"), label="Active",
@@ -543,31 +611,104 @@ def edit_prim(ctx):
 @node("move_prim", "Move prim", "Prim", inputs=[
     Port("stage", "Stage", required=True),
 ], params=[
-    Param("path", "", required=True, label="From", doc="/hero_GRP"),
-    Param("to", "", required=True, label="To", doc="/ADP_char_hero"),
+    Param("path", "", kind="prim", port="stage", required=True, label="From",
+          doc="The prim to move: /hero_GRP"),
+    Param("to", "", kind="prim", port="stage", required=True, label="To",
+          doc="Its new path (/ADP_char_hero), or an existing prim (see If To exists)"),
+    Param("exists", "inside", kind="choice", choices=("inside", "merge"), label="If To exists",
+          doc="inside = it goes under that prim (/geo + body = /geo/body) · "
+              "merge = it is combined with that prim, whose own opinions win"),
 ])
 def move_prim(ctx):
     """Rename or move a prim. The original stays in its file, switched off;
     the new path brings in all of it (children, bindings, kind) — the way
-    that works in every USD, Houdini's and Maya's included."""
+    that works in every USD, Houdini's and Maya's included. Moving onto a
+    prim that already exists puts it inside that prim, or merges the two."""
     layer = ctx.edit(ctx.input("stage"))
-    stage, prim = _existing(ctx, layer, ctx.params["path"])
+    _move(ctx, layer, ctx.params["path"], ctx.params["to"], ctx.params["exists"])
+    return LayerValue(layer, ctx.name, sources=ctx.sources())
+
+
+def _move(ctx, layer: Sdf.Layer, src_text: str, dst_text: str, if_exists: str = "inside") -> Sdf.Path:
+    """Move the prim at *src_text* to *dst_text* in *layer*: an internal
+    reference at the new path, the original switched off. When the new path
+    exists: ``inside`` puts it under that prim, ``merge`` references it onto
+    that prim (whose own opinions win), ``fail`` refuses. Returns the path."""
+    stage, prim = _existing(ctx, layer, src_text)
     src = prim.GetPath()
-    dst = _prim_path(ctx, ctx.params["to"], "to")
+    dst_text = (dst_text or "").strip()
+    dst = (Sdf.Path.absoluteRootPath.AppendChild(src.name) if dst_text == "/"
+           else _prim_path(ctx, dst_text, "to"))
+    merge_onto = False
+    if stage.GetPrimAtPath(dst) and dst != src:
+        if if_exists == "inside":
+            dst = dst.AppendChild(src.name)
+            if stage.GetPrimAtPath(dst):
+                ctx.fail(f"{dst} already exists — move it under another name, or "
+                         f"choose 'merge' in If To exists")
+        elif if_exists == "merge":
+            if src.HasPrefix(dst):
+                ctx.fail(f"cannot merge {src} onto {dst}, which holds it")
+            merge_onto = True
+        else:
+            ctx.fail(f"{dst} already exists")
     if dst == src or dst.HasPrefix(src):
         ctx.fail(f"cannot move {src} inside itself")
-    if stage.GetPrimAtPath(dst):
-        ctx.fail(f"{dst} already exists")
-    type_name = prim.GetTypeName() or "Xform"
-    ctx.define_parents(layer, dst)
-    spec = _def(layer, dst, type_name)
-    spec.typeName = type_name
+    if merge_onto:
+        spec = Sdf.CreatePrimInLayer(layer, dst)
+    else:
+        type_name = prim.GetTypeName() or "Xform"
+        ctx.define_parents(layer, dst)
+        spec = _def(layer, dst, type_name)
+        spec.typeName = type_name
     spec.referenceList.prependedItems.append(Sdf.Reference("", src))
     spec.active = True                  # the reference carries src's "off" below
     old = Sdf.CreatePrimInLayer(layer, src)
     old.active = False
     if layer.defaultPrim == src.name and src.IsRootPrimPath():
         layer.defaultPrim = dst.name if dst.IsRootPrimPath() else layer.defaultPrim
+    return dst
+
+
+EDIT_OPS = ("create", "rename", "move", "remove")
+
+
+@node("stage_manager", "Stage manager", "Prim", inputs=[
+    Port("stage", "Stage", doc="Empty = start from nothing"),
+], params=[
+    Param("edits", [], kind="edits", label="Edits",
+          doc="Right-click a prim in the tree: rename, move, remove, new prim inside; "
+              "drag a prim onto another to put it inside. Applied in order"),
+])
+def stage_manager(ctx):
+    """Restructure the scene by hand, like Houdini's Stage Manager: rename,
+    move, remove (switch off) and create prims from a tree, in one node.
+    Every edit is an opinion on top — the files it came from are untouched."""
+    layer = ctx.edit(ctx.input("stage"))
+    for i, edit in enumerate(ctx.params["edits"], 1):
+        op, path = edit.get("op", ""), edit.get("path", "")
+        try:
+            if op == "remove":
+                _existing(ctx, layer, path)
+                Sdf.CreatePrimInLayer(layer, Sdf.Path(path)).active = False
+            elif op == "rename":
+                name = edit.get("to", "").strip()
+                if not Tf.IsValidIdentifier(name):
+                    ctx.fail(f"{name!r} is not a valid prim name (letters, digits, _)")
+                target = Sdf.Path(path).GetParentPath().AppendChild(name)
+                _move(ctx, layer, path, target.pathString, "fail")
+            elif op == "move":
+                _move(ctx, layer, path, edit.get("to", ""), "inside")
+            elif op == "create":
+                p = _prim_path(ctx, path)
+                if open_stage(layer).GetPrimAtPath(p):
+                    ctx.fail(f"{p} already exists")
+                ctx.define_parents(layer, p)
+                _def(layer, p, edit.get("type") or "Xform")
+            else:
+                ctx.fail(f"unknown edit {op!r}")
+        except CookError as exc:
+            ctx.fail(f"edit {i} ({op} {path}): {exc.text}")
     return LayerValue(layer, ctx.name, sources=ctx.sources())
 
 

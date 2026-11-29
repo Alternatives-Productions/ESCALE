@@ -194,3 +194,127 @@ def test_files_dropped_on_the_canvas(app, page):
     node = page.graph.node("usdModeling")
     assert node.type == "import_publish" and node.params["version"] == "v01.001"
     assert page.report.status("usdModeling") == "ok"
+
+
+def test_empty_prim_field_shows_the_input_and_pick_fills_it(app, page):
+    from qtpy.QtWidgets import QPushButton
+
+    page.select("package")
+    page.add_node("edit_prim", 300, 400)
+    _pump(app)
+    name = page.selected
+    assert page.report.status(name) == "error"
+    assert "showing its input" in page.bottom.at.text()
+    assert page.bottom.prims.topLevelItemCount() == 1          # the package's scene, not blank
+    pick = next(b for b in page.panel.findChildren(QPushButton) if b.text() == "Pick")
+    pick.click()
+    _pump(app)
+    pop = page.panel._prim_popup
+    item = next(pop.list.item(i) for i in range(pop.list.count())
+                if pop.list.item(i).toolTip() == f"/{HERO}/geo/render")
+    pop._choose(item)
+    _pump(app)
+    assert page.graph.node(name).params["path"] == f"/{HERO}/geo/render"
+    assert page.report.status(name) == "ok"
+
+
+def test_scene_graph_details_follow_the_selected_prim(app, page):
+    page.select("package")
+    _pump(app)
+    tree, details = page.bottom.prims, page.bottom.details
+    body = tree.findItems("body", Qt.MatchFlag.MatchRecursive | Qt.MatchFlag.MatchExactly)[0]
+    tree.setCurrentItem(body)
+    _pump(app)
+    groups = [details.topLevelItem(i).text(0).split()[0] for i in range(details.topLevelItemCount())]
+    assert groups[0] == "PRIM" and "ATTRIBUTES" in groups
+    meta = {details.topLevelItem(0).child(i).text(0): details.topLevelItem(0).child(i).text(1)
+            for i in range(details.topLevelItem(0).childCount())}
+    assert meta["Path"] == body.data(0, Qt.ItemDataRole.UserRole)
+    page._cook()
+    page._sync()
+    _pump(app)
+    assert page.bottom.prims.currentItem().text(0) == "body"   # kept across a cook
+
+
+def test_files_dropped_on_a_sublayer_join_its_files(app, page):
+    look = list_publishes(page.win.entity.entity, "usdLookdev")[0].files[0]
+    page.view.node_scene.clearSelection()
+    page._selected(None)
+    page.add_node("sublayer", 300, 500)
+    _pump(app)
+    name = page.selected
+    page.drop_files([str(look)], 0, 0, name)
+    _pump(app)
+    files = page.graph.node(name).params["files"]
+    assert len(files) == 1 and files[0].startswith("$ESCALE_PROJECT/")
+    assert page.report.status(name) == "ok"
+
+
+def test_tab_wiring_and_merge(app, page):
+    page.select("package")
+    page.add_node("create_prim", 300, 600)
+    _pump(app)
+    assert page.graph.inputs_of(page.selected) == {}                # starts its own branch
+    page.select("package")
+    page.add_node("stage_manager", 300, 700)
+    _pump(app)
+    assert page.graph.inputs_of(page.selected) == {"stage": ["package"]}
+
+
+def test_stage_manager_tree_and_prim_drag(app, page):
+    from escale.plugins.derive.gui.params import _PrimDrop
+    from escale.plugins.derive.gui.stage_editor import StageEditor
+    from qtpy.QtCore import QMimeData, QPointF
+    from qtpy.QtGui import QDropEvent
+    from qtpy.QtWidgets import QLineEdit
+
+    page.select("package")
+    page.add_node("stage_manager", 300, 600)
+    _pump(app)
+    sm = page.selected
+    editor = page.panel.scroll.widget().findChildren(StageEditor)[0]
+    editor._add({"op": "rename", "path": f"/{HERO}/geo/render", "to": "hi"})
+    _pump(app)
+    assert page.report.status(sm) == "ok"
+    editor = page.panel.scroll.widget().findChildren(StageEditor)[0]
+    names = [editor.tree.topLevelItem(0).child(i).text(0)
+             for i in range(editor.tree.topLevelItem(0).childCount())]
+    hi = editor.tree.findItems("hi", Qt.MatchFlag.MatchRecursive | Qt.MatchFlag.MatchExactly)
+    assert hi and "render" not in [it.text(0) for it in editor.tree.findItems(
+        "render", Qt.MatchFlag.MatchRecursive | Qt.MatchFlag.MatchExactly)], names
+    # a prim dragged from the scene graph carries its path...
+    tree = page.bottom.prims
+    body = tree.findItems("body", Qt.MatchFlag.MatchRecursive | Qt.MatchFlag.MatchExactly)[0]
+    path = body.data(0, Qt.ItemDataRole.UserRole)
+    assert tree.mimeData([body]).text() == path
+    # ...and a prim field takes it (the handler a real drop goes through)
+    page.add_node("edit_prim", 300, 800)
+    _pump(app)
+    ep = page.selected
+    edit = next(e for e in page.panel.scroll.widget().findChildren(QLineEdit)
+                if "prim path" in e.toolTip().lower())
+    handler = next(c for c in edit.children() if isinstance(c, _PrimDrop))
+    mime = QMimeData()
+    mime.setText(path)
+    drop = QDropEvent(QPointF(4, 4), Qt.DropAction.CopyAction, mime,
+                      Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    assert handler.eventFilter(edit, drop)
+    _pump(app)
+    assert page.graph.node(ep).params["path"] == path
+
+
+def test_prim_picker_stays_on_screen(app, page):
+    from qtpy.QtGui import QGuiApplication
+    from qtpy.QtWidgets import QPushButton
+
+    page.select("package")
+    page.add_node("edit_prim", 300, 400)
+    _pump(app)
+    pick = next(b for b in page.panel.scroll.widget().findChildren(QPushButton)
+                if b.text() == "Pick")
+    pick.click()
+    _pump(app)
+    pop = page.panel._prim_popup
+    area = QGuiApplication.primaryScreen().availableGeometry()
+    assert area.contains(pop.frameGeometry())
+    pop.close()

@@ -24,7 +24,10 @@ from .errors import GraphError
 
 CATEGORIES = ("Import", "Package", "Layer", "Prim", "Output")
 
-PARAM_KINDS = ("string", "path", "choice", "bool", "int", "float")
+# string · path (a file or folder) · prim (a prim path, picked from the
+# stage on the input named by Param.port) · paths (a list of files) ·
+# edits (the Stage manager's list of {op, path, to, type}) · choice · bool · int · float
+PARAM_KINDS = ("string", "path", "prim", "paths", "edits", "choice", "bool", "int", "float")
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,7 @@ class Param:
     label: str = ""
     doc: str = ""
     required: bool = False
+    port: str = ""           # kind "prim": the input whose prims the picker lists
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,7 @@ class NodeType:
     cook: Callable
     doc: str = ""
     retired: tuple = ()      # parameters it no longer has: read silently, never warned
+    standalone: bool = False # Tab never wires it after the selection: it builds from nothing
 
     def port(self, name: str) -> Port | None:
         return next((p for p in self.inputs if p.name == name), None)
@@ -82,13 +87,15 @@ def register(node_type: NodeType) -> NodeType:
     return node_type
 
 
-def node(type_id: str, label: str, category: str, inputs=(), params=(), retired=()):
+def node(type_id: str, label: str, category: str, inputs=(), params=(), retired=(),
+         standalone: bool = False):
     """Decorator form of :func:`register` for a cook function. *retired*
     names parameters the type dropped: older graph files that still hold
-    them open without a warning."""
+    them open without a warning. *standalone* types (Create prim) are not
+    wired after the selected node when added: they start a branch."""
     def wrap(fn):
         register(NodeType(type_id, label, category, tuple(inputs), tuple(params),
-                          fn, (fn.__doc__ or "").strip(), tuple(retired)))
+                          fn, (fn.__doc__ or "").strip(), tuple(retired), standalone))
         return fn
     return wrap
 
@@ -116,6 +123,16 @@ def _coerce(param: Param, value):
         return int(value)
     if param.kind == "float":
         return float(value)
+    if param.kind == "paths":
+        if value in (None, ""):
+            return []
+        if isinstance(value, str):
+            return [value]
+        return [str(v) for v in value if str(v).strip()]
+    if param.kind == "edits":
+        if value in (None, ""):
+            return []
+        return [{str(k): str(v) for k, v in dict(e).items()} for e in value]
     return "" if value is None else str(value)
 
 
@@ -136,8 +153,10 @@ def resolve_params(node_type: NodeType, raw: dict, node_name: str = "") -> tuple
         if p.kind == "choice" and value not in p.choices:
             raise GraphError(f"Parameter '{p.name}' must be one of "
                              f"{', '.join(map(str, p.choices))} (got {value!r})", node_name)
-        if p.required and value in ("", None):
-            raise GraphError(f"Parameter '{p.name}' is required", node_name)
+        if p.required and value in ("", None, []):
+            what = p.label or p.name
+            hint = (" — Pick lists the prims of its input" if p.kind == "prim" else "")
+            raise GraphError(f"{what} is empty: it is required{hint}", node_name)
         values[p.name] = value
     for key in raw:
         if key in node_type.retired:

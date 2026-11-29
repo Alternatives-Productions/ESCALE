@@ -11,7 +11,11 @@ is exactly what Write will save. Nothing is written to USD until Write.
 
 USD or Alembic files dropped from the file explorer onto the canvas become
 Import nodes (:func:`..session.drop_specs`): a publish's file an Import
-publish pinned to its version, any other file an Import file.
+publish pinned to its version, any other file an Import file. Dropped on a
+Sublayer node, they join its Files instead.
+
+When the node shown in the bottom pane failed, the pane shows the scene of
+its input instead of nothing, so its prims can still be picked.
 """
 
 from __future__ import annotations
@@ -393,26 +397,34 @@ class DerivePage(PluginPage):
     def _fill_bottom(self) -> None:
         name = self.shown_node()
         report = self.report
-        rows, opaque, stack = None, False, []
-        if name is not None and report is not None and report.value(name) is not None:
-            value = report.value(name)
+        rows, opaque, stack, stage, via = None, False, [], None, ""
+        at = name
+        if name is not None and report is not None and report.value(name) is None:
+            # it failed: show what comes into it, so its prims can still be picked
+            src, _value = session.input_value(report, self.graph, name)
+            if src is not None:
+                at, via = src, src
+        if at is not None and report is not None and report.value(at) is not None:
+            value = report.value(at)
             opaque = value.opaque
             if not opaque:
                 try:
-                    rows = prim_rows(report.cooker.stage(name))
+                    stage = report.cooker.stage(at)
+                    rows = prim_rows(stage)
                 except Exception as exc:
-                    log.warning("derive: scene graph at %s failed: %s", name, exc)
-                    rows = None
+                    log.warning("derive: scene graph at %s failed: %s", at, exc)
+                    rows, stage = None, None
             try:
-                stack = session.layer_stack(report, name)
+                stack = session.layer_stack(report, at)
             except Exception as exc:
-                log.warning("derive: layer stack at %s failed: %s", name, exc)
+                log.warning("derive: layer stack at %s failed: %s", at, exc)
         messages = []
         if report is not None:
             messages += [("error", n, t) for n, t in report.errors.items()]
             messages += [(m.level, m.node, m.text) for m in report.messages]
         messages += self._extra
-        self.bottom.show_node(name, report, rows, opaque, stack, messages)
+        self.bottom.show_node(name, report, rows, opaque, stack, messages,
+                              stage=stage, via=via)
 
     # -- selection ----------------------------------------------------------------
 
@@ -501,7 +513,9 @@ class DerivePage(PluginPage):
 
     def add_node(self, type_id: str, x: float, y: float) -> None:
         """Add a node at (x, y). With one node selected, the new node is
-        wired after it (into its first required input), like Houdini's Tab."""
+        wired after it (its first required input, else its first input),
+        like Houdini's Tab — except a *standalone* type (Create prim), which
+        starts its own branch: build from nothing, merge later."""
         added = []
         after = self.selected
 
@@ -513,8 +527,9 @@ class DerivePage(PluginPage):
                               pos=(round(x / 10) * 10, round(y / 10) * 10))
             added.append(node.name)
             ntype = registry.get(type_id)
-            if after in g.nodes and ntype.inputs:
-                port = next((p for p in ntype.inputs if p.required), ntype.inputs[0])
+            port = next((p for p in ntype.inputs if p.required),
+                        ntype.inputs[0] if ntype.inputs else None)
+            if after in g.nodes and port is not None and not ntype.standalone:
                 g.connect(after, node.name, port.name)
 
         if self._edit(change):
@@ -533,6 +548,43 @@ class DerivePage(PluginPage):
     def set_param(self, name: str, key: str, value) -> None:
         self.set_params(name, {key: value}, panel=False)
 
+    def _drop_on_sublayer(self, name: str, files, project) -> None:
+        from .. import paths
+        from ..nodes import OPAQUE_EXTENSIONS, USD_EXTENSIONS
+
+        ok = [f for f in files if Path(f).is_file()
+              and Path(f).suffix.lower() in USD_EXTENSIONS + OPAQUE_EXTENSIONS]
+        refused = [Path(f).name for f in files if f not in ok]
+        current = list(self.graph.node(name).params.get("files") or [])
+        new = [paths.contract(f, project.root) if project is not None else Path(f).as_posix()
+               for f in ok]
+        new = [f for f in new if f not in current]
+        if new:
+            self.select(name)
+            self.set_params(name, {"files": current + new})
+        parts = [f"{len(new)} file{'s' if len(new) != 1 else ''} added to {name}"] if new else []
+        if refused:
+            parts.append("not a USD or Alembic file: " + ", ".join(refused))
+        if parts:
+            self.win.toast(" · ".join(parts))
+
+    def _drop_on_file_node(self, name: str, files, project) -> None:
+        """A file dropped on a Reference or Import file node becomes its File."""
+        from .. import paths
+        from ..nodes import OPAQUE_EXTENSIONS, USD_EXTENSIONS
+
+        ok = [f for f in files if Path(f).is_file()
+              and Path(f).suffix.lower() in USD_EXTENSIONS + OPAQUE_EXTENSIONS]
+        if not ok:
+            self.win.toast("Not a USD or Alembic file: " + ", ".join(Path(f).name for f in files))
+            return
+        f = ok[0]
+        self.select(name)
+        self.set_params(name, {"file": paths.contract(f, project.root) if project is not None
+                               else Path(f).as_posix()})
+        extra = f" (one file per node: {len(ok) - 1} ignored)" if len(ok) > 1 else ""
+        self.win.toast(f"{name} now reads {Path(f).name}{extra}")
+
     def set_params(self, name: str, values: dict, panel: bool = True) -> None:
         """Set several parameters in one undo step (a picker sets the product
         and its entity together). A default value is removed from the file."""
@@ -547,13 +599,21 @@ class DerivePage(PluginPage):
                     node.params[key] = value
         self._edit(change, panel=panel)
 
-    def drop_files(self, files, x: float, y: float) -> None:
+    def drop_files(self, files, x: float, y: float, target: str = "") -> None:
         """Import files dropped from the file explorer, one node each, stacked
-        down from where they were dropped (one undo step)."""
+        down from where they were dropped (one undo step). Dropped on a
+        Sublayer node, they are added to its Files."""
         if self.graph is None:
             return
         project = self.win.pvm.project
         entity = self.win.entity.entity if self.win.entity is not None else None
+        kind = self.graph.node(target).type if target in self.graph.nodes else ""
+        if kind == "sublayer":
+            self._drop_on_sublayer(target, files, project)
+            return
+        if kind in ("reference", "import_file"):
+            self._drop_on_file_node(target, files, project)
+            return
         specs, skipped = session.drop_specs(project, entity, files)
         refused = ("not a USD or Alembic file: " + ", ".join(skipped)) if skipped else ""
         if not specs:

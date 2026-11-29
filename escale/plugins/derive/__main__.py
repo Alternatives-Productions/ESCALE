@@ -1,7 +1,9 @@
 """DERIVE on the command line — no window, no Qt.
 
     python -m escale.plugins.derive nodes                    the node types and their help
-    python -m escale.plugins.derive cook  GRAPH [--node N]   cook; print messages and the prim tree
+    python -m escale.plugins.derive cook  GRAPH [--node N] [--prim /PATH]
+                                       cook; print messages and the prim tree
+                                       (--prim: that prim's details, as the page shows)
     python -m escale.plugins.derive write GRAPH [--node N] [--comment TEXT] [--dry-run]
 
 GRAPH is a ``.derive`` file saved inside an ESCALE project (the project and
@@ -49,7 +51,7 @@ def cmd_nodes(args) -> int:
 
 
 def cmd_cook(args) -> int:
-    from .scene import format_tree, prim_rows
+    from .scene import format_details, format_tree, prim_details, prim_rows
 
     cooker = _cooker(args)
     if args.node:
@@ -63,6 +65,16 @@ def cmd_cook(args) -> int:
     if stage is not None:
         print(f"\n-- scene graph at {args.node} --")
         print(format_tree(prim_rows(stage)) or "(empty)")
+        if args.prim:
+            details = prim_details(stage, args.prim)
+            if details is None:
+                print(f"error: no prim at {args.prim}", file=sys.stderr)
+                return 1
+            print(f"\n-- {args.prim} --")
+            print(format_details(details))
+    elif getattr(args, "prim", None):
+        print("error: --prim needs --node", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -104,6 +116,8 @@ def main(argv=None) -> int:
         p.add_argument("--project", help="the project root (default: found from the graph)")
         p.add_argument("--node", action="append" if name == "write" else "store",
                        help="the node to show (cook) / the Write node(s) to save (write)")
+        if name == "cook":
+            p.add_argument("--prim", help="with --node: that prim's properties and metadata")
         if name == "write":
             p.add_argument("--comment", help="publish comment for the Write node(s)")
             p.add_argument("--dry-run", action="store_true", help="list the files, write nothing")
