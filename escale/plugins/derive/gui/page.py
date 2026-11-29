@@ -8,6 +8,10 @@ graph (``<entity>/derive/*.derive``). Every edit goes the same way:
 
 so the file on disk is always what you see, and what the scene graph shows
 is exactly what Write will save. Nothing is written to USD until Write.
+
+USD or Alembic files dropped from the file explorer onto the canvas become
+Import nodes (:func:`..session.drop_specs`): a publish's file an Import
+publish pinned to its version, any other file an Import file.
 """
 
 from __future__ import annotations
@@ -154,8 +158,10 @@ class DerivePage(PluginPage):
         v.add_requested.connect(self.add_node)
         v.delete_requested.connect(self.delete)
         v.context_requested.connect(self._node_context)
+        v.files_dropped.connect(self.drop_files)
         p = self.panel
         p.param_changed.connect(self.set_param)
+        p.params_changed.connect(self.set_params)
         p.rename_requested.connect(self.rename)
         p.unlink_requested.connect(lambda s, d, port: self.unlink([(s, d, port)]))
         p.move_link_requested.connect(self.move_link)
@@ -363,7 +369,7 @@ class DerivePage(PluginPage):
         summaries, notes = {}, {}
         for name in self.graph.nodes:
             try:
-                summaries[name] = session.summary(self.graph, name)
+                summaries[name] = session.summary(self.graph, name, self.report)
             except Exception:
                 summaries[name] = ""
             if self.report is not None:
@@ -525,14 +531,49 @@ class DerivePage(PluginPage):
             self.selected = None
 
     def set_param(self, name: str, key: str, value) -> None:
+        self.set_params(name, {key: value}, panel=False)
+
+    def set_params(self, name: str, values: dict, panel: bool = True) -> None:
+        """Set several parameters in one undo step (a picker sets the product
+        and its entity together). A default value is removed from the file."""
         def change(g):
             node = g.node(name)
-            spec = registry.get(node.type).param(key)
-            if spec is not None and value == spec.default:
-                node.params.pop(key, None)
-            else:
-                node.params[key] = value
-        self._edit(change, panel=False)
+            ntype = registry.get(node.type)
+            for key, value in values.items():
+                spec = ntype.param(key)
+                if spec is not None and value == spec.default:
+                    node.params.pop(key, None)
+                else:
+                    node.params[key] = value
+        self._edit(change, panel=panel)
+
+    def drop_files(self, files, x: float, y: float) -> None:
+        """Import files dropped from the file explorer, one node each, stacked
+        down from where they were dropped (one undo step)."""
+        if self.graph is None:
+            return
+        project = self.win.pvm.project
+        entity = self.win.entity.entity if self.win.entity is not None else None
+        specs, skipped = session.drop_specs(project, entity, files)
+        refused = ("not a USD or Alembic file: " + ", ".join(skipped)) if skipped else ""
+        if not specs:
+            if refused:
+                self.win.toast(refused[0].upper() + refused[1:])
+            return
+        added = []
+
+        def change(g):
+            for i, (type_id, base, params) in enumerate(specs):
+                name, n = base, 2
+                while name in g.nodes:
+                    name, n = f"{base}{n}", n + 1
+                g.add_node(type_id, name, params,
+                           pos=(round(x / 10) * 10, round((y + i * 110) / 10) * 10))
+                added.append(name)
+
+        if self._edit(change):
+            self.selected = added[-1]
+            self.win.toast("Imported " + ", ".join(added) + (f" · {refused}" if refused else ""))
 
     def rename(self, old: str, new: str) -> None:
         if self._edit(lambda g: g.rename_node(old, new)):

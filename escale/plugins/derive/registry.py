@@ -58,6 +58,7 @@ class NodeType:
     params: tuple
     cook: Callable
     doc: str = ""
+    retired: tuple = ()      # parameters it no longer has: read silently, never warned
 
     def port(self, name: str) -> Port | None:
         return next((p for p in self.inputs if p.name == name), None)
@@ -81,11 +82,13 @@ def register(node_type: NodeType) -> NodeType:
     return node_type
 
 
-def node(type_id: str, label: str, category: str, inputs=(), params=()):
-    """Decorator form of :func:`register` for a cook function."""
+def node(type_id: str, label: str, category: str, inputs=(), params=(), retired=()):
+    """Decorator form of :func:`register` for a cook function. *retired*
+    names parameters the type dropped: older graph files that still hold
+    them open without a warning."""
     def wrap(fn):
         register(NodeType(type_id, label, category, tuple(inputs), tuple(params),
-                          fn, (fn.__doc__ or "").strip()))
+                          fn, (fn.__doc__ or "").strip(), tuple(retired)))
         return fn
     return wrap
 
@@ -137,5 +140,7 @@ def resolve_params(node_type: NodeType, raw: dict, node_name: str = "") -> tuple
             raise GraphError(f"Parameter '{p.name}' is required", node_name)
         values[p.name] = value
     for key in raw:
+        if key in node_type.retired:
+            continue
         warnings.append(f"unknown parameter '{key}' ignored")
     return values, warnings

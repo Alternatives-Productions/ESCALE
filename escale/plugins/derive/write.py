@@ -14,7 +14,8 @@ which version). :func:`execute` saves the plans, in graph order:
 3. **Publish mode** goes through ESCALE's own :func:`publish` (versions,
    comment, author, the Export page) — the files are first written in a
    temporary folder under their final names, then published together.
-   **File mode** writes straight to the file asked for.
+   **File mode** writes straight to the file asked for, replacing what is
+   there (publish mode never replaces: each Write is a new version).
 
 Layers already on disk (the publishes the graph imported) are never written.
 """
@@ -161,9 +162,6 @@ def execute(cooker: Cooker, names=None, user: str = "", dry_run: bool = False) -
             results.append(result)
             continue
         if plan.mode == "file":
-            for layer, path in files:
-                if path.exists() and not plan.overwrite:
-                    raise WriteError(f"{path} exists (turn Overwrite on to replace it)", plan.node)
             for layer, path in files:
                 _export(layer, path, path, targets, plan.file_format)
             log.info("derive: wrote %s", ", ".join(str(p) for p in result.files))

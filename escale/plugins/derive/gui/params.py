@@ -1,11 +1,17 @@
 """The parameter panel (the page's right column): the selected node's
-name, status, help, inputs and fields; with no node selected, the graph's
-overview and its Write nodes.
+name, status, inputs and fields; with no node selected, the graph's
+overview and its Write nodes. (What a node *does* is its tooltip on the
+canvas — rest the mouse on it.)
 
 Fields commit when you leave them (or press Enter); choices and switches
 commit at once. The panel is rebuilt only when the selection or the wiring
-changes: after a field edit only the status and the write plan update, so
-the field you moved to is never destroyed under the caret.
+changes: after a field edit only the status, the write plan and the live
+version readouts update, so the field you moved to is never destroyed
+under the caret.
+
+Import publish and Write nodes get pickers (:mod:`.pickers`): *Browse* on
+the Product field opens the project's products, the Import's Version field
+lists every version, and a Write shows the version it will publish.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from escale.gui.widgets import EmptyState, Tag, btn, label, swap_widget
 from .. import paths, registry, session
 from ..graph import is_valid_name
 from .canvas import hue
+from .pickers import ProductPicker, VersionButton, entity_param
 
 STATUS_TEXT = {"ok": ("Cooked", theme.OK), "warning": ("Cooked with warnings", theme.WARN),
                "error": ("Failed", theme.RED), "blocked": ("Waiting", theme.MUTE)}
@@ -46,11 +53,6 @@ def _section(title: str) -> QVBoxLayout:
     box.setSpacing(10)
     box.addWidget(label(title.upper(), "sec-title"))
     return box
-
-
-def _first_paragraphs(doc: str, n: int = 1) -> str:
-    parts = [" ".join(p.split()) for p in (doc or "").split("\n\n") if p.strip()]
-    return "\n\n".join(parts[:n])
 
 
 class ChoiceButton(QPushButton):
@@ -89,6 +91,7 @@ class ChoiceButton(QPushButton):
 
 class ParamPanel(QWidget):
     param_changed = Signal(str, str, object)      # node, param, value
+    params_changed = Signal(str, object)          # node, {param: value} (one undo step)
     rename_requested = Signal(str, str)
     unlink_requested = Signal(str, str, str)      # src, dst, port
     move_link_requested = Signal(str, str, str, int)
@@ -109,12 +112,14 @@ class ParamPanel(QWidget):
         self._status_box: QVBoxLayout | None = None
         self._write_btn = None
         self._ctx = None
+        self._live: list = []          # refreshers run after every cook (version readouts)
 
     # -- building -------------------------------------------------------------
 
     def show_node(self, graph, name, report, entity, project) -> None:
         """Rebuild the panel for node *name* (None = the graph overview)."""
         self._ctx = (graph, name, report, entity, project)
+        self._live = []
         host = QWidget()
         lay = QVBoxLayout(host)
         lay.setContentsMargins(0, 0, 0, 18)
@@ -140,6 +145,11 @@ class ParamPanel(QWidget):
                 self._fill_status(self._status_box, graph, name, report, project)
             except RuntimeError:          # the box was rebuilt meanwhile
                 pass
+        for refresh in list(self._live):
+            try:
+                refresh(report)
+            except RuntimeError:          # its widget is gone
+                self._live.remove(refresh)
 
     # -- the graph overview ----------------------------------------------------
 
@@ -165,6 +175,8 @@ class ParamPanel(QWidget):
         for line in ("Tab or right-click: search a node (ip = Import publish), Enter adds it",
                      "Drag from an output (right dot) to an input to link",
                      "Drag a linked input away to unlink it",
+                     "Rest the mouse on a node: what it does",
+                     "Drop USD or Alembic files from the file explorer to import them",
                      "Wheel: zoom · middle button or Alt-drag: pan · F: frame",
                      "Delete: remove · Ctrl+Z / Ctrl+Shift+Z: undo / redo"):
             row = label(line, "dim small")
@@ -216,15 +228,6 @@ class ParamPanel(QWidget):
         sec.addLayout(self._status_box)
         lay.addLayout(sec)
         self._fill_status(self._status_box, graph, name, report, project)
-
-        doc = _first_paragraphs(ntype.doc)
-        if doc:
-            help_lbl = label(doc, "dim small")
-            help_lbl.setWordWrap(True)
-            help_lbl.setContentsMargins(18, 10, 18, 2)
-            if len(ntype.doc) > len(doc):
-                help_lbl.setToolTip(ntype.doc)
-            lay.addWidget(help_lbl)
 
         if ntype.inputs:
             sec = _section("Inputs")
@@ -330,7 +333,13 @@ class ParamPanel(QWidget):
         def commit(v, _n=name, _p=param.name):
             self.param_changed.emit(_n, _p, v)
 
-        if param.kind == "choice":
+        if node.type == "import_publish" and param.name == "version":
+            w = VersionButton(str(value or "publish"),
+                              lambda _n=name: self._versions_of(_n))
+            w.changed.connect(commit)
+            self._live_version(w, name)
+            lay.addWidget(w)
+        elif param.kind == "choice":
             choices = list(param.choices)
             short = len(choices) <= 4 and sum(len(_choice_text(c)) for c in choices) <= 30
             if short:
@@ -362,7 +371,12 @@ class ParamPanel(QWidget):
                 edit.setPlaceholderText("its default prim")
             if param.required and not str(value or "").strip():
                 mark_state(edit, "invalid")
-            if (node.type, param.name) in _PRODUCT_PARAMS and entity is not None:
+            is_product = (node.type, param.name) in _PRODUCT_PARAMS
+            if is_product and node.type == "write":
+                target = session.node_entity(project, entity, node.params.get("entity", ""))
+                if target is not None:
+                    edit.setPlaceholderText(session.default_write_product(target))
+            if is_product and entity is not None:
                 words = session.product_suggestions(entity, for_write=node.type == "write")
                 comp = QCompleter(words, edit)
                 comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -388,7 +402,17 @@ class ParamPanel(QWidget):
                     commit(text)
 
             edit.editingFinished.connect(done)
-            if param.kind == "path":
+            if is_product:
+                row = QHBoxLayout()
+                row.setSpacing(6)
+                row.addWidget(edit, 1)
+                browse = btn("Browse", sm=True)
+                browse.setToolTip("Pick an asset or shot and one of its products")
+                browse.clicked.connect(lambda _=False, n=name: self._pick_product(n))
+                browse.setEnabled(project is not None)
+                row.addWidget(browse)
+                lay.addLayout(row)
+            elif param.kind == "path":
                 row = QHBoxLayout()
                 row.setSpacing(6)
                 row.addWidget(edit, 1)
@@ -399,11 +423,89 @@ class ParamPanel(QWidget):
                 lay.addLayout(row)
             else:
                 lay.addWidget(edit)
+        if node.type == "write" and param.name == "product":
+            lay.addWidget(self._write_version(name))
         if param.doc:
             d = label(param.doc, "faint small")
             d.setWordWrap(True)
             lay.addWidget(d)
         return box
+
+    # -- the pickers ----------------------------------------------------------------
+
+    def _node_params(self, name: str) -> dict:
+        graph = self._ctx[0] if self._ctx else None
+        if graph is None or name not in graph.nodes:
+            return {}
+        return dict(graph.node(name).params)
+
+    def _versions_of(self, name: str) -> list:
+        """Every publish the Import node *name* could use, newest first."""
+        _g, _n, _r, entity, project = self._ctx
+        p = self._node_params(name)
+        target = session.node_entity(project, entity, p.get("entity", ""))
+        return session.import_versions(target, p.get("product", ""))
+
+    def _live_version(self, button: VersionButton, name: str) -> None:
+        def refresh(report, b=button, n=name):
+            b.set_resolved(session.imported_version(report, n))
+        refresh(self._ctx[2])
+        self._live.append(refresh)
+
+    def _write_version(self, name: str) -> QWidget:
+        """The Write node's version readout, kept current after each cook."""
+        line = label("", "small")
+        line.setWordWrap(True)
+        line.setTextFormat(Qt.TextFormat.RichText)
+
+        def refresh(report, w=line, n=name):
+            w.setText(self._write_version_text(report, n))
+        refresh(self._ctx[2])
+        self._live.append(refresh)
+        return line
+
+    def _write_version_text(self, report, name: str) -> str:
+        plan = report.plans.get(name) if report is not None else None
+        if plan is None:
+            why = (report.errors.get(name) if report is not None else "") or "not cooked yet"
+            return f'<span style="color:{theme.MUTE};">Version: {why}</span>'
+        if plan.mode != "publish" or plan.version is None:
+            return (f'<span style="color:{theme.MUTE};">File mode: writes '
+                    f'{plan.target.name} (no version)</span>')
+        infos = session.import_versions(plan.entity, plan.product)
+        tagged = next((i for i in infos if i.published), None)
+        text = (f'<span style="color:{theme.MUTE};">Publishes</span> '
+                f'<b style="font-family:\'{theme.MONO}\';">{plan.version.text}</b>')
+        if infos:
+            text += (f'<span style="color:{theme.MUTE};"> · after {infos[0].version.text}'
+                     + (f" · PUBLISH tag on {tagged.version.text}" if tagged else "")
+                     + "</span>")
+        else:
+            text += f'<span style="color:{theme.MUTE};"> · the first version</span>'
+        return text
+
+    def _pick_product(self, name: str) -> None:
+        graph, _n, _r, entity, project = self._ctx
+        if graph is None or name not in graph.nodes or project is None:
+            return
+        node = graph.node(name)
+        p = dict(node.params)
+        for_write = node.type == "write"
+        current = session.node_entity(project, entity, p.get("entity", ""))
+        dlg = ProductPicker(self, project, entity, current, p.get("product", ""), for_write)
+        if not dlg.exec() or dlg.entity is None:
+            return
+        values = {"product": dlg.product,
+                  "entity": entity_param(dlg.entity, entity, project)}
+        if not for_write:
+            pinned = str(p.get("version") or "publish") not in ("publish", "latest")
+            moved = values["product"] != p.get("product", "") or \
+                values["entity"] != p.get("entity", "")
+            if pinned and moved:
+                values["version"] = "publish"     # a pinned version belongs to the old product
+        if all(p.get(k, "") == v for k, v in values.items()):
+            return
+        QTimer.singleShot(0, lambda: self.params_changed.emit(name, values))
 
     def _browse(self, edit, param, node, project, done) -> None:
         root = str(project.root) if project is not None else str(Path.home())
@@ -521,7 +623,7 @@ class ParamPanel(QWidget):
             if plan.entity is not None:
                 what += f" of {plan.entity.full_name}"
         else:
-            what = "Writes " + plan.target.name + (" (overwrite)" if plan.overwrite else "")
+            what = "Writes " + plan.target.name + (" (replaces it)" if plan.target.exists() else "")
         w = label(what, "small")
         w.setWordWrap(True)
         lay.addWidget(w)

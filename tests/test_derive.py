@@ -14,9 +14,9 @@ from pxr import Sdf, Usd, UsdGeom  # noqa: E402
 from escale.core.entity import Asset, Shot  # noqa: E402
 from escale.core.project import Project  # noqa: E402
 from escale.core.publish import list_publishes, publish, set_published  # noqa: E402
-from escale.plugins.derive import paths  # noqa: E402
+from escale.plugins.derive import paths, session  # noqa: E402
 from escale.plugins.derive.cook import Cooker  # noqa: E402
-from escale.plugins.derive.errors import CookError, WriteError  # noqa: E402
+from escale.plugins.derive.errors import CookError  # noqa: E402
 from escale.plugins.derive.graph import Graph  # noqa: E402
 from escale.plugins.derive.scene import format_tree, prim_rows  # noqa: E402
 from escale.plugins.derive.write import execute  # noqa: E402
@@ -230,8 +230,12 @@ def test_dry_run_and_file_mode(hero, tmp_path):
     execute(Cooker(g, project=hero.project))
     assert (tmp_path / "out" / "hero.usda").exists()
     assert (tmp_path / "out" / "hero_textures.usda").exists()
-    with pytest.raises(WriteError, match="exists"):
-        execute(Cooker(g, project=hero.project))
+    # file mode replaces what is there: no Overwrite switch any more, and an
+    # older graph that still stores one opens without a warning
+    g.node("out").params["overwrite"] = False
+    cooker = Cooker(g, project=hero.project)
+    execute(cooker)
+    assert not [m for m in cooker.messages if m.level == "warning" and m.node == "out"]
 
 
 def test_shot_package_with_animation_and_abc(hero, project, tmp_path):
@@ -428,3 +432,74 @@ def test_tab_search_matches_like_houdini():
     assert labels("ep")[0] == "Edit prim"
     assert labels("prim")[:3] == ["Create prim", "Edit prim", "Move prim"]
     assert labels("xyz") == []
+
+
+# -- pickers, versions and dropped files (session) -----------------------------------
+
+def test_import_versions_and_resolve(hero, tmp_path):
+    publish(hero, "usdModeling", [_usd(tmp_path / "src" / "hero_model.usd", _model)],
+            comment="second")
+    infos = session.import_versions(hero, "usdModeling")
+    assert [i.version.text for i in infos] == ["v01.002", "v01.001"]     # newest first
+    assert session.resolve_version(infos, "publish").version.text == "v01.002"  # no tag: latest
+    set_published(hero, "usdModeling", infos[1].version, True)
+    infos = session.import_versions(hero, "usdModeling")
+    assert session.resolve_version(infos, "publish").version.text == "v01.001"
+    assert session.resolve_version(infos, "latest").version.text == "v01.002"
+    assert session.resolve_version(infos, "v01.002").version.text == "v01.002"
+    assert session.resolve_version(infos, "v09.001") is None
+    assert session.import_versions(hero, "") == []
+    # the node card shows what publish resolved to
+    g = _asset_graph(hero)
+    report = session.cook_graph(g, project=hero.project)
+    assert session.summary(g, "model", report) == "usdModeling v01.001 · publish"
+    assert session.summary(g, "out", report) == "usdAssetPackage · v01.001"
+
+
+def test_product_rows_for_import_and_write(hero, project):
+    rows = session.product_rows(hero)
+    assert [r.name for r in rows] == ["usdLookdev", "usdModeling"]
+    assert rows[1].latest.version.text == "v01.001" and rows[1].tagged is None
+    write = session.product_rows(hero, for_write=True)
+    assert write[0].name == "usdAssetPackage"                  # the default comes first
+    assert write[0].next_version.text == "v01.001"
+    assert all(r.name.startswith("usd") for r in write)
+    model = next(r for r in write if r.name == "usdModeling")
+    assert model.next_version.text == "v01.002"
+    shot = Shot.create(project, "sq0010", "sh0010")
+    ents = session.browse_entities(project, shot)
+    assert ents[0] is shot and HERO in [e.full_name for e in ents]
+    assert session.node_entity(project, shot, "") is shot
+    assert session.node_entity(project, shot, paths.contract(hero.path, project.root)).full_name == HERO
+    assert session.node_entity(project, shot, "$ESCALE_PROJECT/nowhere") is None
+
+
+def test_write_product_defaults_to_the_package(hero, project):
+    g = _asset_graph(hero)
+    del g.node("out").params["product"]
+    cooker = Cooker(g, project=hero.project)
+    cooker.cook("out")
+    assert cooker.plans["out"].product == "usdAssetPackage"
+    shot = Shot.create(project, "sq0010", "sh0010")
+    assert session.default_write_product(shot) == "usdShotPackage"
+
+
+def test_dropped_files_become_import_nodes(hero, project, tmp_path):
+    shot = Shot.create(project, "sq0010", "sh0010")
+    model = list_publishes(hero, "usdModeling")[0].files[0]
+    loose = _usd(tmp_path / "src" / "my set.v2.usda", _model)
+    junk = tmp_path / "src" / "notes.txt"
+    junk.write_text("x")
+    assert session.publish_at(project, loose) is None
+    ent, product, info = session.publish_at(project, model)
+    assert ent.full_name == HERO and product == "usdModeling" and info.version.text == "v01.001"
+    specs, skipped = session.drop_specs(project, shot, [model, loose, junk])
+    assert skipped == ["notes.txt"]
+    assert specs[0] == ("import_publish", "usdModeling",
+                        {"product": "usdModeling", "version": "v01.001",
+                         "entity": paths.contract(hero.path, project.root)})
+    assert specs[1][0] == "import_file" and specs[1][1] == "my_set"
+    assert specs[1][2]["file"] == loose.as_posix()                      # outside the project
+    # dropped on its own asset's graph: no entity parameter
+    (spec,), _ = session.drop_specs(project, hero, [model])
+    assert "entity" not in spec[2]
