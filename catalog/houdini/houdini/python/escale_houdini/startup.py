@@ -1,0 +1,229 @@
+"""Run by Houdini when it starts (see ``houdini_package.py``).
+
+Houdini calls :func:`run` three times: very early (``pythonrc``), once
+everything is loaded (``ready``) and once its interface is up (``uiready``).
+They do the same, safely repeatable, work:
+
+1. make ESCALE's code importable (PyYAML included — ESCALE lends its own
+   copy to a Houdini that has none);
+2. load the ESCALE nodes — a small ``.hda`` kept in ESCALE's cache folder,
+   built on the spot the first time (see ``build.py``);
+3. keep ``$ESCALE_PROJECT`` pointing at the project of the open scene, so
+   the paths the Importer stores (``$ESCALE_PROJECT/...``) resolve.
+
+Nothing here may stop Houdini from starting: every step is allowed to fail
+with one printed line. And because a hard crash cannot be caught, the two
+risky steps (loading and building the nodes) are first written down in a
+small file (``startup.state`` in ESCALE's cache):
+if Houdini died inside one, the next start finds the note, **skips ESCALE
+entirely** and says which step it was — Houdini opens again, and the note
+names the culprit. Delete the file (or switch the plugin off and on) to let
+ESCALE try again. ``ESCALE_HOUDINI_OFF=1`` in the environment skips
+everything too.
+
+The nodes are never built *while* Houdini is starting: the build waits for
+``uiready`` and one more turn of the interface loop.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+
+_state = {"callback": False, "said": set()}
+
+
+def _say(text: str) -> None:
+    if text not in _state["said"]:          # pythonrc and ready repeat themselves
+        _state["said"].add(text)
+        print(f"ESCALE: {text}")
+
+
+def ensure_yaml() -> bool:
+    """PyYAML, from Houdini's own Python or from ESCALE's copy."""
+    try:
+        import yaml  # noqa: F401
+        return True
+    except ImportError:
+        pass
+    folder = os.environ.get("ESCALE_YAML", "")
+    init = os.path.join(folder, "__init__.py")
+    if not os.path.isfile(init):
+        return False
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "yaml", init, submodule_search_locations=[folder])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["yaml"] = module
+        spec.loader.exec_module(module)
+        return True
+    except Exception:
+        sys.modules.pop("yaml", None)
+        return False
+
+
+def hda_file():
+    """Where this Houdini's copy of the ESCALE nodes lives: one file per
+    Houdini version and license (an Apprentice-made file must not be handed
+    to a commercial session), renamed whenever the nodes change."""
+    import hou
+
+    from escale.core.osutil import user_cache_dir
+
+    from . import BUILD, NODE_VERSION
+
+    major, minor = hou.applicationVersion()[:2]
+    try:
+        license_name = hou.licenseCategory().name()
+    except Exception:
+        license_name = "unknown"
+    name = f"escale_nodes_h{major}.{minor}_{license_name}_{NODE_VERSION}b{BUILD}.hda"
+    return user_cache_dir() / "houdini" / "otls" / name
+
+
+def load_nodes(may_build: bool) -> bool:
+    import hou
+
+    path = hda_file()
+    if not path.is_file():
+        if not may_build:
+            return False
+        from . import build
+        build.build(path)
+        for note in build.NOTES:                 # what this Houdini could not do
+            _say(note)
+    name = path.as_posix()
+    if name not in hou.hda.loadedFiles():        # never register it twice
+        # this session only: nothing is written in Houdini's own OPlibraries
+        hou.hda.installFile(name, change_oplibraries_file=False)
+    return True
+
+
+def sync_project(event_type=None) -> None:
+    """Point ``$ESCALE_PROJECT`` at the project of the open scene (when the
+    scene is inside one). Called at start-up and after every scene load."""
+    import hou
+
+    if event_type is not None and event_type != hou.hipFileEventType.AfterLoad:
+        return
+    from . import library
+
+    try:
+        root = library.project_root_of(hou.hipFile.path())
+    except Exception:
+        root = None
+    if root is None and not hou.getenv(library.VARIABLE):
+        project = library.find_project()
+        root = project.root if project is not None else None
+    if root is None:
+        return
+    value = str(root).replace("\\", "/")
+    if hou.getenv(library.VARIABLE) != value:
+        hou.putenv(library.VARIABLE, value)
+        os.environ[library.VARIABLE] = value
+        try:
+            hou.hscript(f"varchange {library.VARIABLE}")
+        except Exception:
+            pass
+
+
+def state_file():
+    """The note of the step in progress (see the module text)."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(
+            os.path.expanduser("~"), "AppData", "Local")
+        folder = os.path.join(base, "ESCALE")
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+            os.path.expanduser("~"), ".cache")
+        folder = os.path.join(base, "escale")
+    return os.path.join(folder, "houdini", "startup.state")
+
+
+def _mark(step: str) -> None:
+    """Write down the step about to run ("" = all done: remove the note)."""
+    path = state_file()
+    try:
+        if not step:
+            if os.path.isfile(path):
+                os.remove(path)
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(step)
+    except OSError:
+        pass
+
+
+def interrupted() -> str:
+    """The step a previous start died in, or ""."""
+    try:
+        with open(state_file(), encoding="utf-8") as handle:
+            return handle.read().strip() or "an unknown step"
+    except OSError:
+        return ""
+
+
+def _build_later() -> None:
+    """Build the nodes once Houdini's interface is up — never during
+    start-up (creating a node type before the interface exists is what
+    crashed Houdini 21 on the first try)."""
+    def job():
+        import hou
+        if interrupted():
+            return
+        if hou.isUIAvailable() and hou.qt.mainWindow() is None:
+            return                              # still no window: next start
+        _mark("building the ESCALE nodes")
+        try:
+            load_nodes(may_build=True)
+        except Exception as exc:
+            _say(f"nodes not built - {type(exc).__name__}: {exc}")
+        _mark("")
+
+    import hou
+    if hou.isUIAvailable():
+        import hdefereval
+        hdefereval.executeDeferred(job)         # one turn of the interface loop
+    else:
+        job()                                   # hython: nothing to wait for
+
+
+def run(stage: str = "ready") -> None:
+    """*stage* is the start-up file calling: ``pythonrc`` (very early),
+    ``ready`` (everything loaded, no interface yet) or ``uiready`` (the
+    interface is up — never called in hython)."""
+    if os.environ.get("ESCALE_HOUDINI_OFF"):
+        return
+    died_in = interrupted()
+    if died_in:
+        _say(f"the last Houdini start stopped while {died_in}. ESCALE is off "
+             f"in Houdini until this file is deleted: {state_file()}")
+        return
+    if not ensure_yaml():
+        _say("PyYAML is missing from this Houdini - the ESCALE nodes are off. "
+             "Switch the Houdini plugin off and on again in ESCALE.")
+        return
+    try:
+        import hou
+        _mark(f"loading the ESCALE nodes ({stage})")
+        loaded = load_nodes(may_build=False)
+        _mark("")
+        # the build needs the interface: from uiready in Houdini, at once in hython
+        if not loaded and (stage == "uiready"
+                           or (stage == "ready" and not hou.isUIAvailable())):
+            _build_later()
+    except Exception as exc:
+        _mark("")
+        _say(f"nodes not loaded - {type(exc).__name__}: {exc}")
+    if stage == "pythonrc":
+        return                                  # too early for the scene
+    try:
+        import hou
+        sync_project()
+        if not _state["callback"]:
+            hou.hipFile.addEventCallback(sync_project)
+            _state["callback"] = True
+    except Exception as exc:
+        _say(f"$ESCALE_PROJECT not set - {type(exc).__name__}: {exc}")

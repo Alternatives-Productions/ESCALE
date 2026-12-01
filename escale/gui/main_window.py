@@ -219,12 +219,15 @@ class MainWindow(QMainWindow):
         recorded in ``plugin_errors`` (shown in Settings and the popover) and
         skipped, so one bad plugin never blocks the window. A plugin without
         ``create_page`` gets no sidebar entry — only its ``activate`` hooks.
+        A plugin that was on and no longer is gets its optional
+        ``deactivate(window)`` called, to undo what it did outside ESCALE.
         """
         for info in self.plugins:
             widget = self.pages.pop(info.id, None)
             if widget is not None:
                 self.stack.removeWidget(widget)
                 widget.deleteLater()
+        previous = dict(getattr(self, "plugin_modules", {}))
         self.plugins = []
         self.plugin_modules = {}
         self.plugin_errors = {}
@@ -256,6 +259,14 @@ class MainWindow(QMainWindow):
                 mounted.append((info.id, info.icon, info.name))
             self.plugins.append(info)
             self.plugin_modules[info.id] = module
+        for plugin_id, module in previous.items():
+            # switched off just now: let it undo what activate() did outside ESCALE
+            if plugin_id not in self.plugin_modules and callable(
+                    getattr(module, "deactivate", None)):
+                try:
+                    module.deactivate(self)
+                except Exception:
+                    log.exception("plugin %s crashed while switching off", plugin_id)
         log.info("plugins on: %s (pages: %s)",
                  ", ".join(p.id for p in self.plugins) or "none",
                  ", ".join(m[0] for m in mounted) or "none")
@@ -884,7 +895,40 @@ class MainWindow(QMainWindow):
         self.render()
         return d["name"]
 
+    def _new_prism_entity(self, kind: str) -> None:
+        """New asset / shot in a Prism project: names are free, so one line
+        is asked — ``Props/Weapons/axe`` (folders then the asset) or
+        ``sq02/sh010`` (sequence then the shot)."""
+        asset = kind == "asset"
+        dlg = SimplePrompt(
+            self, "New asset" if asset else "New shot",
+            f"{self.pvm.name} · Prism project",
+            "Props/Weapons/axe" if asset else "sq02/sh010", "Create",
+            field_label="Folders / name" if asset else "Sequence / shot",
+            field_hint="as in Prism")
+        if not dlg.exec() or dlg.result_data is None:
+            return
+        parts = [p.strip() for p in dlg.result_data["comment"].replace("\\", "/").split("/")
+                 if p.strip()]
+        try:
+            if not parts or (not asset and len(parts) != 2):
+                raise EscaleError("Type Props/axe for an asset, sq02/sh010 for a shot")
+            entity = (Asset.create(self.pvm.project, "/".join(parts[:-1]), parts[-1])
+                      if asset else Shot.create(self.pvm.project, parts[0], parts[1]))
+        except EscaleError as exc:
+            log.warning("new %s failed: %s", kind, exc)
+            QMessageBox.warning(self, dlg.windowTitle() or "New", str(exc))
+            return
+        self.pvm.reload()
+        self.sidebar.pvm = self.pvm
+        pool = self.pvm.assets if asset else self.pvm.shots
+        vm = next((e for e in pool if e.path == entity.path), None)
+        self.toast(f"Created {kind} · {entity.full_name}")
+        self.select_entity(vm)
+
     def new_asset(self) -> None:
+        if self.pvm.project.is_prism:
+            return self._new_prism_entity("asset")
         dlg = CreateAssetDialog(self, self.pvm)
         if not dlg.exec() or dlg.result_data is None:
             return
@@ -907,6 +951,8 @@ class MainWindow(QMainWindow):
         self.select_entity(vm)
 
     def new_shot(self) -> None:
+        if self.pvm.project.is_prism:
+            return self._new_prism_entity("shot")
         dlg = CreateShotDialog(self, self.pvm)
         if not dlg.exec() or dlg.result_data is None:
             return

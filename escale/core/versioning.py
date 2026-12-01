@@ -91,6 +91,10 @@ def list_versions(entity, department: str, task: str) -> list[VersionInfo]:
     directory = entity.scenefiles_path(department, task)
     if not directory.exists():
         return []
+    if _prism(entity):
+        return [VersionInfo(version=i.version, filename=i.filename, path=i.path,
+                            date=i.date, size=i.size, user=i.user, comment=i.comment)
+                for i in _prism_files(directory, known_only=True) if i.version is not None]
 
     versions_meta = _read_versions_meta(directory)
     results: list[VersionInfo] = []
@@ -136,6 +140,8 @@ def list_files(entity, department: str, task: str,
     directory = entity.scenefiles_path(department, task)
     if not directory.exists():
         return []
+    if _prism(entity):
+        return _prism_files(directory, known_only)
     versions_meta = _read_versions_meta(directory)
     results: list[FileInfo] = []
     for f in directory.iterdir():
@@ -162,6 +168,37 @@ def list_files(entity, department: str, task: str,
             user=str(sidecar.get("user", "") or ""),
             comment=str(sidecar.get("comment", "") or ""),
         ))
+    results.sort(key=lambda i: (i.version is None, i.version or 0, i.date, i.filename))
+    return results
+
+
+def _prism(entity) -> bool:
+    return bool(getattr(getattr(entity, "project", None), "is_prism", False))
+
+
+def _prism_files(directory: Path, known_only: bool) -> list[FileInfo]:
+    """A Prism task folder: every software file carrying a version is a
+    version (whatever its name pattern); comment and user come from ESCALE's
+    sidecar, else from the ``versioninfo`` file Prism wrote beside it."""
+    from escale.core import prism
+
+    versions_meta = _read_versions_meta(directory)
+    results: list[FileInfo] = []
+    for f, version in prism.scene_files(directory):
+        kind = filetypes.detect(f)
+        if known_only and not kind.known:
+            continue
+        stat = f.stat()
+        sidecar = _sidecar_for(versions_meta, version) if version is not None else {}
+        if not sidecar and version is not None:
+            sidecar = prism._prism_info(f)
+        results.append(FileInfo(
+            filename=f.name, path=f,
+            date=prism.resolve_date(sidecar, datetime.fromtimestamp(stat.st_mtime)),
+            size=stat.st_size, dcc=kind.id, dcc_label=kind.label,
+            version=version, conforms=version is not None,
+            user=str(sidecar.get("user", "") or ""),
+            comment=str(sidecar.get("comment", "") or "")))
     results.sort(key=lambda i: (i.version is None, i.version or 0, i.date, i.filename))
     return results
 
@@ -194,6 +231,9 @@ def get_next_version(entity, department: str, task: str,
     latest bumped on *bump* (``minor`` — the default everyday save — or
     ``major``, a new take)."""
     latest = get_latest_version(entity, department, task)
+    if _prism(entity):
+        from escale.core import prism
+        return prism.FIRST_VERSION if latest is None else latest.bump(bump)
     return FIRST_VERSION if latest is None else latest.bump(bump)
 
 
@@ -214,7 +254,12 @@ def save_version(
     file. Stores comment/user/date in the directory's sidecar.
     """
     version = get_next_version(entity, department, task, bump)
-    filename = naming.build_scene_filename(entity.full_name, department, task, version, extension)
+    if _prism(entity):
+        from escale.core import prism
+        filename = prism.scene_filename(entity, department, task, version, extension)
+    else:
+        filename = naming.build_scene_filename(
+            entity.full_name, department, task, version, extension)
     directory = entity.scenefiles_path(department, task)
     directory.mkdir(parents=True, exist_ok=True)
     dest = directory / filename

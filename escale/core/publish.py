@@ -250,7 +250,10 @@ def create_product(entity, product_type: str) -> Path:
     accepted (the catalog is a guide, not a fence). Raises
     :class:`PublishError` on a bad name or an existing folder."""
     name = (product_type or "").strip()
-    if not is_valid_product_name(name):
+    if _prism(entity):                           # Prism: free product names
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_\-]*$", name):
+            raise PublishError(f"Invalid product name '{name}': letters, digits, - and _")
+    elif not is_valid_product_name(name):
         raise PublishError(
             f"Invalid product type '{name}': camelCase, start lowercase (usdModeling)")
     folder = _product_dir(entity, name)
@@ -331,6 +334,9 @@ def next_version(entity, product_type: str, bump: str = "minor") -> Version:
     else the latest bumped on *bump* — ``minor`` (files added to the current
     major folder) or ``major`` (a new folder, back to ``_v001``)."""
     latest = latest_version(entity, product_type)
+    if _prism(entity):
+        from escale.core import prism
+        return prism.FIRST_VERSION if latest is None else latest.bump(bump)
     return FIRST_VERSION if latest is None else latest.bump(bump)
 
 
@@ -372,6 +378,8 @@ def publish(entity, product_type: str, source_files, comment: str = "",
         raise PublishError(f"The main file {Path(main).name} is not one of the files to publish")
     product_dir = _product_dir(entity, product_type)
     version = next_version(entity, product_type, bump)
+    if _prism(entity):
+        return _publish_prism(entity, product_type, sources, version, comment, user, main)
     names = [publish_filename(s.name, version.minor) for s in sources]
     if len(set(names)) != len(names):
         dupes = sorted({n for n in names if names.count(n) > 1})
@@ -425,6 +433,33 @@ def publish(entity, product_type: str, source_files, comment: str = "",
     )
 
 
+def _prism(entity) -> bool:
+    return bool(getattr(getattr(entity, "project", None), "is_prism", False))
+
+
+def _publish_prism(entity, product_type, sources, version, comment, user, main) -> PublishInfo:
+    """A publish in a Prism project: one new ``v0003`` folder holding
+    ``<entity>_<product>_v0003.ext`` (see ``core/prism.py``). ESCALE's
+    sidecar records comment, author and date under minor ``0``."""
+    from escale.core import prism
+
+    version_dir, copied = prism.write_publish(entity, product_type, sources, version)
+    version = prism.PrismVersion(version.major)
+    date = datetime.now()
+    entry = {"comment": comment, "user": user, "date": date.isoformat(),
+             "files": [f.name for f in copied], "sources": [s.name for s in sources]}
+    main_path = copied[sources.index(Path(main))] if main is not None else None
+    if main_path is not None:
+        entry["main"] = main_path.name
+    Config.set_entity_metadata(version_dir, {
+        "product_type": product_type, "major": version.major,
+        PUBLISHES_KEY: {_minor_key(0): entry}})
+    log.info("published %s %s for %s (Prism naming): %d file(s) -> %s",
+             product_type, version.text, entity.full_name, len(copied), version_dir)
+    return PublishInfo(product_type=product_type, version=version, path=version_dir,
+                       files=copied, date=date, comment=comment, user=user, main=main_path)
+
+
 def _minor_key(minor: int) -> str:
     """The sidecar key of a minor: ``v003``."""
     return f"v{int(minor):0{MINOR_PAD}d}"
@@ -469,6 +504,9 @@ def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]
         product_dirs = [d for d in sorted(export_root.iterdir(), key=lambda p: p.name) if d.is_dir()]
 
     results: list[PublishInfo] = []
+    if _prism(entity):
+        results = _list_publishes_prism(product_dirs)
+        product_dirs = []
     for product_dir in product_dirs:
         ptype = product_dir.name
         for major, version_dir in _major_dirs(product_dir).items():
@@ -496,6 +534,32 @@ def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]
                 )
 
     results.sort(key=lambda p: (p.product_type, p.version))
+    return results
+
+
+def _list_publishes_prism(product_dirs) -> list[PublishInfo]:
+    """Prism's layout: every ``v0003`` folder of a product is one publish,
+    all its files included. Comment / author come from ESCALE's sidecar,
+    else from Prism's ``versioninfo`` file."""
+    from escale.core import prism
+
+    results: list[PublishInfo] = []
+    for product_dir in product_dirs:
+        for number, version_dir in prism.version_dirs(product_dir).items():
+            files = prism.publish_files(version_dir)
+            if not files:
+                continue
+            entry = _minor_entry(Config.get_entity_metadata(version_dir), 0)
+            info = entry if (entry.get("date") or entry.get("comment") or entry.get("user")) \
+                else prism._prism_info(version_dir)
+            newest = datetime.fromtimestamp(max(f.stat().st_mtime for f in files))
+            results.append(PublishInfo(
+                product_type=product_dir.name, version=prism.PrismVersion(number),
+                path=version_dir, files=files, date=prism.resolve_date(info, newest),
+                comment=str(info.get("comment", "") or ""),
+                user=str(info.get("user", "") or ""),
+                published=bool(entry.get(PUBLISHED_KEY, False)),
+                main=next((f for f in files if f.name == entry.get("main")), None)))
     return results
 
 

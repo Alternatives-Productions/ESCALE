@@ -3,8 +3,8 @@ id: houdini
 name: Houdini
 icon: flame
 color: "#F08A4B"        # the icon tile on the Plugins page
-description: Right-click in a task folder to create an empty Houdini scene (.hip / .hipnc / .hiplc) as a PROTOCOL version; double-click one to open it in Houdini — whatever version is installed. No page of its own.
-version: 0.1.0
+description: Right-click in a task folder to create an empty Houdini scene (.hip / .hipnc / .hiplc) as a PROTOCOL version; double-click one to open it in Houdini — whatever version is installed. Also gives Houdini the ESCALE Importer node (SOP and Solaris) to browse the project's publishes. No page of its own.
+version: 0.2.0
 author: Alternatives Productions
 order: 5
 enabled: true

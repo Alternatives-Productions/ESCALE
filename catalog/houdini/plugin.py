@@ -10,6 +10,11 @@ into the shell:
   scenes ▸ <category> ▸ <scene>…*, listing the project's
   ``00_pipeline/presetScenes/``. Scenes are opened by double-click only.
 
+Switching the plugin on also hands Houdini the **ESCALE nodes** (the ESCALE
+Importer, in SOPs and in Solaris): ``activate`` writes one small package
+file in Houdini's preferences (``houdini_package.py``), ``deactivate``
+removes it. The code Houdini then runs is the ``houdini/`` folder.
+
 ``status(window)`` tells the plugin popover which Houdini is in use. All
 Houdini logic is in ``houdini_app.py`` (no Qt); scenes are made by the
 user's own ``hython`` and opened with their own ``houdini``, so any version
@@ -29,7 +34,7 @@ from escale.core.exceptions import EscaleError
 from escale.gui.dialogs import SimplePrompt
 from escale.gui.widgets import vstr
 
-from . import houdini_app
+from . import houdini_app, houdini_package
 
 log = logging.getLogger(__name__)
 
@@ -134,6 +139,15 @@ def preset_items(window, dept: str, task: str) -> list:
     return items
 
 
+def _project_env(window) -> dict:
+    """``ESCALE_PROJECT`` for the Houdini being opened: the ESCALE Importer
+    browses that project and stores its files as ``$ESCALE_PROJECT/...``."""
+    try:
+        return {"ESCALE_PROJECT": Path(window.pvm.project.root).as_posix()}
+    except AttributeError:
+        return {}
+
+
 def open_in_houdini(window, path) -> bool:
     """The opener registered for .hip files: launch the chosen Houdini."""
     inst = _current(window)
@@ -141,7 +155,7 @@ def open_in_houdini(window, path) -> bool:
         window.toast(_NO_HOUDINI)
         return False
     try:
-        houdini_app.open_scene(inst, path)
+        houdini_app.open_scene(inst, path, env=_project_env(window))
     except RuntimeError as exc:
         window.toast(f"Houdini: {exc}")
         return False
@@ -159,11 +173,34 @@ def status(window) -> str:
     where = {"setting": "from Settings", "env": "from $HFS"}.get(inst.source, "found")
     if not inst.ok:
         return f"{inst.label} ({where}) — no houdini executable in {inst.root}"
-    return f"{inst.label} ({where}) · {inst.root}"
+    nodes = len(houdini_package.installed(_versions(window)))
+    return (f"{inst.label} ({where}) · {inst.root} · ESCALE nodes "
+            + (f"in {nodes} Houdini preference folder{'s' if nodes != 1 else ''}"
+               if nodes else "not installed"))
+
+
+def _versions(window) -> list:
+    return [inst.version for inst in _installs(window)]
+
+
+def install_nodes(window) -> list:
+    """Write the package file that gives Houdini the ESCALE nodes."""
+    try:
+        return houdini_package.install(_versions(window))
+    except OSError as exc:
+        log.warning("houdini package not installed: %s", exc)
+        return []
+
+
+def deactivate(window) -> None:
+    """Plugin switched off: take the ESCALE nodes back out of Houdini."""
+    houdini_package.uninstall(_versions(window))
 
 
 def activate(window) -> None:
-    """Claim the Houdini file types and add the files-level menu entries."""
+    """Claim the Houdini file types, add the files-level menu entries and
+    give Houdini the ESCALE nodes."""
+    install_nodes(window)
     window.register_opener(houdini_app.SCENE_EXTENSIONS,
                            lambda path: open_in_houdini(window, path), "Houdini")
     window.register_file_action(

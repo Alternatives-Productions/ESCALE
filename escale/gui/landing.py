@@ -28,6 +28,7 @@ from qtpy.QtWidgets import (
 
 import escale
 from escale.core import layout as core_layout
+from escale.core import prism as core_prism
 from escale.core import user_settings as core_user
 from escale.core.exceptions import EscaleError, ProjectNotFoundError
 from escale.core.config import Config
@@ -339,10 +340,42 @@ class Landing(QWidget):
             b.clicked.connect(lambda _=False, root=r.get("root"): self._open_root(root))
             self._recent_row.addWidget(b)
 
+    def _adopt_prism(self, root: str):
+        """*root* is a Prism project ESCALE never opened: say what would be
+        added (one file) and, on Yes, adopt it. Returns the project or None."""
+        try:
+            found = core_prism.describe(root)
+        except (EscaleError, OSError) as exc:
+            QMessageBox.warning(self, "Open project", str(exc))
+            return None
+        target = f"{found['folders']['pipeline']}/project_config.yaml"
+        answer = QMessageBox.question(
+            self, "Prism project",
+            f"\"{found['name']}\" is a Prism project "
+            f"({found['assets']} assets, {found['shots']} shots found).\n\n"
+            f"To open it, ESCALE adds one file: {target}\n"
+            "Nothing of Prism's is moved, renamed or edited, and Prism keeps "
+            "working on the project. ESCALE then reads and saves with Prism's "
+            "own names.\n\nAdd the file and open the project?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return None
+        try:
+            return core_prism.adopt(root)
+        except (EscaleError, OSError) as exc:
+            QMessageBox.warning(self, "Open project", str(exc))
+            return None
+
     def _open_root(self, root: str) -> None:
         try:
             project = Project.load(Path(root))
-        except (ProjectNotFoundError, EscaleError, OSError) as exc:
+        except ProjectNotFoundError as exc:
+            if not core_prism.is_prism_project(root):
+                QMessageBox.warning(self, "Open project", str(exc))
+                return
+            project = self._adopt_prism(root)
+            if project is None:
+                return
+        except (EscaleError, OSError) as exc:
             QMessageBox.warning(self, "Open project", str(exc))
             return
         core_user.remember_project(project.name, project.abbreviation, project.root)
