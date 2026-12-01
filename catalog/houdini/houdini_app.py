@@ -227,15 +227,18 @@ def new_scene_in_temp(install: Install) -> Path:
     return create_empty_scene(install, folder / "untitled.hip")
 
 
-def open_scene(install: Install, path: Path | str, extra_args: list[str] | None = None):
-    """Launch Houdini on *path* (non-blocking). Returns the Popen."""
+def open_scene(install: Install, path: Path | str, extra_args: list[str] | None = None,
+               env: dict | None = None):
+    """Launch Houdini on *path* (non-blocking). Returns the Popen. *env* adds
+    variables for that Houdini (``ESCALE_PROJECT``)."""
     exe = install.houdini
     if exe is None:
         raise RuntimeError(f"{install.label}: no houdini executable in {install.bin}")
     cmd = [str(exe), *(extra_args or []), str(path)]
     log.info("opening in %s: %s", install.label, path)
     try:
-        return subprocess.Popen(cmd, env=_env(install), cwd=str(Path(path).parent),
+        return subprocess.Popen(cmd, env={**_env(install), **(env or {})},
+                                cwd=str(Path(path).parent),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 **detached())
     except OSError as exc:

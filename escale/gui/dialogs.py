@@ -662,12 +662,15 @@ class NewProjectDialog(Modal):
 
 
 class SimplePrompt(Modal):
-    """Save-version / Publish prompt: optional pill options + a comment."""
+    """Save-version / Publish prompt: optional pill options + a comment.
+    *field_label* / *field_hint* rename the text field when it is not a
+    comment (the New asset / New shot prompt of a Prism project)."""
 
     def __init__(self, parent, title: str, eyebrow: str, placeholder: str,
                  submit_label: str, options: list[str] | None = None,
                  options_label: str = "", option_text: dict | None = None,
-                 option_hints: dict | None = None):
+                 option_hints: dict | None = None,
+                 field_label: str = "Comment", field_hint: str = "optional"):
         super().__init__(parent, title, eyebrow)
         self.result_data = None
         self.options = None
@@ -685,7 +688,7 @@ class SimplePrompt(Modal):
                 self.options.changed.connect(
                     lambda v: self.hint.setText(self._hints.get(v, "")))
         self.comment = line_edit(placeholder)
-        self.body.addWidget(field("Comment", self.comment, "optional"))
+        self.body.addWidget(field(field_label, self.comment, field_hint))
         cancel = btn("Cancel", ghost=True)
         cancel.clicked.connect(self.reject)
         self.foot.addWidget(cancel)

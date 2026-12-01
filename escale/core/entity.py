@@ -17,6 +17,13 @@ _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 DEFAULT_TASK = "main"   # the task every department starts with
 
 
+def _prism_style(project) -> bool:
+    """True when the project follows Prism's naming (``core/prism.py``): the
+    asset, shot and task names are then free, not PROTOCOL's."""
+    config = getattr(project, "config", None) or {}
+    return str(config.get("naming_style", "") or "").lower() == "prism"
+
+
 def _list_subdirs(path: Path) -> list[str]:
     """Return sorted names of immediate subdirectories of *path* (skipping dotdirs)."""
     if not path.exists():
@@ -107,7 +114,10 @@ class _EntityBase:
         an existing task raises :class:`EntityExistsError`.
         """
         task = task.strip()
-        if not naming.validate_camel_case(task):
+        if _prism_style(self.project):               # Prism: free task names
+            from escale.core import prism
+            task = prism.validate_task(task)
+        elif not naming.validate_camel_case(task):
             raise NamingError(
                 f"Task name '{task}' must be camelCase (start lowercase, "
                 f"no spaces/special chars)")
@@ -179,6 +189,9 @@ class Asset(_EntityBase):
 
     @classmethod
     def create(cls, project, category: str, name: str, variant: dict | None = None) -> "Asset":
+        if cls is Asset and _prism_style(project):
+            from escale.core import prism
+            return prism.PrismAsset.create(project, category, name)
         asset = cls(project, category, name, variant)
         if asset.path.exists():
             raise EntityExistsError(f"Asset already exists: {asset.full_name}")
@@ -189,6 +202,9 @@ class Asset(_EntityBase):
     @classmethod
     def from_path(cls, project, path: Path | str) -> "Asset":
         """Reconstruct an :class:`Asset` from a folder path by parsing its name."""
+        if cls is Asset and _prism_style(project):
+            from escale.core import prism
+            return prism.PrismAsset.from_path(project, path)
         p = Path(path)
         parsed = naming.parse_asset_name(p.name)
         return cls(
@@ -228,6 +244,9 @@ class Shot(_EntityBase):
 
     @classmethod
     def create(cls, project, sequence, shot) -> "Shot":
+        if cls is Shot and _prism_style(project):
+            from escale.core import prism
+            return prism.PrismShot.create(project, sequence, shot)
         shot_obj = cls(project, sequence, shot)
         if shot_obj.path.exists():
             raise EntityExistsError(f"Shot already exists: {shot_obj.full_name}")
@@ -238,6 +257,9 @@ class Shot(_EntityBase):
     @classmethod
     def from_path(cls, project, path: Path | str) -> "Shot":
         """Reconstruct a :class:`Shot` from a folder path (``<seq>_<shot>``)."""
+        if cls is Shot and _prism_style(project):
+            from escale.core import prism
+            return prism.PrismShot.from_path(project, path)
         p = Path(path)
         parsed = naming.parse_shot_name(p.name)
         return cls(project, parsed["sequence"], parsed["shot"])

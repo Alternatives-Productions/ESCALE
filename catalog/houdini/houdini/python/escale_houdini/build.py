@@ -1,0 +1,635 @@
+"""Make the ESCALE nodes — run inside Houdini, by the user's own Houdini.
+
+No ``.hda`` file ships with ESCALE: a binary made by one Houdini does not
+suit every version or every license. Like the empty scenes
+(``make_scene.py``), the nodes are built by the Houdini that will use them,
+the first time it starts with the plugin on, and kept in ESCALE's cache
+folder (``startup.hda_file``).
+
+Two nodes, one name — ``escale::importer`` — one for geometry (SOP), one for
+Solaris (LOP). Each is a locked subnet whose inside reads the *File*
+parameter:
+
+    SOP   File / Alembic / USD Import, chosen by the file's extension,
+          then: no polygon soups, unit scale
+    LOP   Reference (under *Primitive path*), Sublayer, or a Volume for a
+          .vdb; then: unit scale, instanceable, load as class
+
+Houdini's own parameters are **not retyped here**: the Alembic options, the
+Reference options and the whole Volume interface are *copied* from the
+inside nodes at build time (``_promote``), so they are the ones of the
+Houdini that builds the node, whatever its version. A parameter that
+Houdini does not have is simply left out; if the richer interface cannot be
+applied at all, the node falls back to its basic one and says so.
+
+The buttons call ``escale_houdini.importer``. Change anything here → raise
+``BUILD`` in ``__init__.py`` so every Houdini rebuilds its copy.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import hou
+
+from . import NODE_VERSION
+
+TYPE_NAME = f"escale::importer::{NODE_VERSION}"
+LABEL = "ESCALE Importer"
+ICON = "SOP_file"                 # the fallback when the ESCALE logo cannot be embedded
+ICON_SIZE = 128
+NOTES: list = []                  # what this Houdini could not do, said once after the build
+SUBMENU = "ESCALE"
+
+_MODULE = '''\
+def _importer():
+    from escale_houdini import importer
+    return importer
+
+
+def browse(kwargs):
+    _importer().browse(kwargs["node"])
+
+
+def update(kwargs):
+    _importer().update(kwargs["node"])
+'''
+
+_TOOLS = '''\
+<?xml version="1.0" encoding="UTF-8"?>
+<shelfDocument>
+  <tool name="$HDA_DEFAULT_TOOL" label="$HDA_LABEL" icon="$HDA_ICON">
+    <toolMenuContext name="viewer">
+      <contextNetType>{net}</contextNetType>
+    </toolMenuContext>
+    <toolMenuContext name="network">
+      <contextOpType>$HDA_TABLE_AND_NAME</contextOpType>
+    </toolMenuContext>
+    <toolSubmenu>{submenu}</toolSubmenu>
+    <script scriptType="python"><![CDATA[import {utils}
+{utils}.genericTool(kwargs, '$HDA_NAME')]]></script>
+  </tool>
+</shelfDocument>
+'''
+
+# what the file is, from its extension: 0 other, 1 Alembic, 2 USD, 3 VDB
+_FILE_KIND = ('if(strmatch("*.abc", tolower(chs("file"))), 1, '
+              'if(strmatch("*.usd*", tolower(chs("file"))), 2, '
+              'if(strmatch("*.vdb", tolower(chs("file"))), 3, 0)))')
+# which loader the SOP uses: 3 = nothing chosen, 1 = Alembic, 2 = USD, 0 = File
+_SOP_SWITCH = ('if(strlen(chs("../file"))==0, 3, '
+               'if(ch("../filekind")==1, 1, if(ch("../filekind")==2, 2, 0)))')
+_FILE_REF = '`chs("../file")`'
+_PRIM_REF = '`chs("../primpath")`'
+
+_ALEMBIC_OPTIONS = ("loadmode", "viewportlod", "frame", "fps", "objectPath",
+                    "objectExclude", "addpath", "pathattrib", "addfile", "fileattrib")
+_REFERENCE_OPTIONS = ("filerefprim1", "filerefprimpath1", "reftype", "primkind",
+                      "parentprimtype", "timeoffset1", "timescale1")
+
+_PREFIXES = ("abc_", "ref_", "vol_")       # the copied parameters, by inside node
+
+_SET_INSTANCEABLE = """\
+node = hou.pwd()
+prim = node.editableStage().GetPrimAtPath(node.parent().evalParm("primpath"))
+if prim and prim.IsValid():
+    prim.SetInstanceable(True)
+"""
+_SET_CLASS = """\
+from pxr import Sdf
+node = hou.pwd()
+prim = node.editableStage().GetPrimAtPath(node.parent().evalParm("primpath"))
+if prim and prim.IsValid():
+    prim.SetSpecifier(Sdf.SpecifierClass)
+"""
+
+
+def _note(text: str) -> None:
+    if text not in NOTES:
+        NOTES.append(text)
+
+
+def _follow(node, names, text) -> bool:
+    """Make the first parameter of *names* that this Houdini has follow a
+    parameter of the importer (names changed between Houdini versions)."""
+    for name in names:
+        parm = node.parm(name)
+        if parm is not None:
+            parm.set(text)
+            return True
+    return False
+
+
+def _expr(node, name, expression) -> bool:
+    parm = node.parm(name)
+    if parm is not None:
+        parm.setExpression(expression)
+    return parm is not None
+
+
+def _make(parent, type_name: str, name: str):
+    """A node of *type_name*, or None when this Houdini has no such node."""
+    try:
+        return parent.createNode(type_name, name)
+    except hou.Error:
+        _note(f"no '{type_name}' node in this Houdini: that option is left out")
+        return None
+
+
+def _bypass_unless(parent, name: str, straight, changed, expression: str):
+    """A switch: *straight* while *expression* is 0, *changed* when it is 1."""
+    switch = parent.createNode("switch", name)
+    switch.setInput(0, straight)
+    switch.setInput(1, changed)
+    _expr(switch, "input", expression)
+    return switch
+
+
+# -- copying Houdini's own parameters onto the importer -----------------------
+
+_SIMPLE = None
+
+
+def _simple_types():
+    global _SIMPLE
+    if _SIMPLE is None:
+        t = hou.parmTemplateType
+        _SIMPLE = (t.Int, t.Float, t.String, t.Toggle, t.Menu)
+    return _SIMPLE
+
+
+def _promote_tuple(tup, prefix: str, hide_when: str):
+    """Copy one parameter of an inside node: returns its template, renamed
+    ``<prefix><name>``, and makes the inside parameter follow the copy."""
+    template = tup.parmTemplate()
+    if template.type() not in _simple_types() or template.isHidden():
+        return None
+    new_name = prefix + tup.name()
+    template.setName(new_name)
+    template.setJoinWithNext(False)
+    for kind in (hou.parmCondType.DisableWhen, hou.parmCondType.HideWhen):
+        try:
+            template.setConditional(kind, "")       # they name inside parameters
+        except hou.Error:
+            pass
+    if hide_when:
+        template.setConditional(hou.parmCondType.HideWhen, hide_when)
+    try:
+        template.setScriptCallback("")
+    except (hou.Error, AttributeError):
+        pass
+    is_string = template.type() == hou.parmTemplateType.String
+    for parm in tup:
+        suffix = parm.name()[len(tup.name()):]
+        target = f"../{new_name}{suffix}"
+        parm.deleteAllKeyframes()
+        if is_string:
+            parm.set(f'`chs("{target}")`')
+        else:
+            parm.setExpression(f'ch("{target}")')
+    return template
+
+
+def _unlink(tup) -> None:
+    """Give an inside parameter back its own default (it followed a copy
+    that will not exist)."""
+    try:
+        for parm in tup:
+            parm.deleteAllKeyframes()
+        tup.revertToDefaults()
+    except hou.Error:
+        pass
+
+
+def _unlink_all(asset, definition) -> None:
+    """The basic interface was kept: no inside parameter may go on following
+    one of the copies (``../abc_…``, ``../ref_…``, ``../vol_…``)."""
+    marks = tuple(f'"../{prefix}' for prefix in _PREFIXES)
+    asset.allowEditingOfContents()
+    for child in asset.children():
+        for tup in child.parmTuples():
+            texts = []
+            for parm in tup:
+                try:
+                    texts.append(parm.expression())
+                except hou.Error:
+                    try:
+                        texts.append(parm.unexpandedString())
+                    except hou.Error:
+                        pass
+            if any(mark in text for text in texts for mark in marks):
+                _unlink(tup)
+    definition.updateFromNode(asset)
+
+
+def _promote(node, names, prefix: str, hide_when: str = "") -> list:
+    """Templates for the parameters *names* of *node* that this Houdini has."""
+    out = []
+    for name in names:
+        tup = node.parmTuple(name)
+        if tup is None:
+            continue
+        try:
+            template = _promote_tuple(tup, prefix, hide_when)
+        except hou.Error as exc:
+            _note(f"{node.type().name()}.{name} not offered: {exc}")
+            _unlink(tup)
+            continue
+        if template is not None:
+            out.append(template)
+    return out
+
+
+def _promote_all(node, prefix: str, skip=(), hide_when: str = "") -> list:
+    """Templates for every plain parameter of *node* (lists of repeated
+    parameters — multiparms — aside), in the order of its own interface."""
+    blocks = tuple(getattr(hou.folderType, n) for n in (
+        "MultiparmBlock", "ScrollingMultiparmBlock", "TabbedMultiparmBlock")
+        if hasattr(hou.folderType, n))
+    names: list = []
+
+    def walk(entries):
+        for entry in entries:
+            if entry.type() == hou.parmTemplateType.Folder:
+                if entry.folderType() not in blocks:
+                    walk(entry.parmTemplates())
+            elif entry.name() not in skip:
+                names.append(entry.name())
+
+    walk(node.parmTemplateGroup().entries())
+    return _promote(node, names, prefix, hide_when)
+
+
+def _folder(name: str, label: str, templates: list, hide_when: str = ""):
+    if not templates:
+        return None
+    folder = hou.FolderParmTemplate(name, label, parm_templates=templates,
+                                    folder_type=hou.folderType.Simple)
+    if hide_when:
+        folder.setConditional(hou.parmCondType.HideWhen, hide_when)
+    return folder
+
+
+# -- the parameters -----------------------------------------------------------
+
+def _common_parms() -> list:
+    always_off = '{ file != "" } { file == "" }'      # a read-only line
+    status = hou.StringParmTemplate(
+        "status", "Imported", 1, default_value=("nothing yet - press Browse",),
+        help="What this node reads now. Written by Browse and Update.")
+    status.setConditional(hou.parmCondType.DisableWhen, always_off)
+    return [
+        hou.ButtonParmTemplate(
+            "browse", "Browse ESCALE...", join_with_next=True,
+            script_callback="hou.phm().browse(kwargs)",
+            script_callback_language=hou.scriptLanguage.Python,
+            help="Open the ESCALE browser and pick an asset or shot, a product "
+                 "and a version."),
+        hou.ButtonParmTemplate(
+            "update", "Update",
+            script_callback="hou.phm().update(kwargs)",
+            script_callback_language=hou.scriptLanguage.Python,
+            help="Look again for the version the rule points at (a new "
+                 "PUBLISH tag, a newer version) and read it."),
+        status,
+        hou.SeparatorParmTemplate("sep_pick"),
+        hou.StringParmTemplate(
+            "entity", "Entity", 1,
+            help="The asset or shot: its folder, from the project root."),
+        hou.StringParmTemplate(
+            "product", "Product", 1,
+            help="The publish to read: usdModeling, abcModeling, usdAssetPackage..."),
+        hou.StringParmTemplate(
+            "version", "Version", 1, default_value=("publish",),
+            menu_items=("publish", "latest"),
+            menu_labels=("publish - the PUBLISH tag, else the latest", "latest"),
+            menu_type=hou.menuType.StringReplace,
+            help="publish, latest, or one exact version such as v02.003."),
+        hou.StringParmTemplate(
+            "file", "File", 1, string_type=hou.stringParmType.FileReference,
+            help="The file read. Filled by Browse and Update; "
+                 "$ESCALE_PROJECT is the project folder."),
+        hou.IntParmTemplate(
+            "filekind", "File kind", 1, default_value=(0,),
+            default_expression=(_FILE_KIND,),
+            default_expression_language=(hou.scriptLanguage.Hscript,),
+            is_hidden=True,
+            help="0 other, 1 Alembic, 2 USD, 3 VDB - read from the file's extension."),
+        hou.SeparatorParmTemplate("sep_opts"),
+    ]
+
+
+def _scale_parm(disable_when: str = ""):
+    scale = hou.FloatParmTemplate(
+        "scale", "Unit Scale", 1, default_value=(1.0,), min=0.001, max=100.0,
+        help="Scale applied to what is imported, to change units: 0.01 brings "
+             "centimetres to metres, 100 the other way. 1 changes nothing.")
+    if disable_when:
+        scale.setConditional(hou.parmCondType.DisableWhen, disable_when)
+    return scale
+
+
+def _group(templates: list):
+    group = hou.ParmTemplateGroup()
+    for template in templates:
+        if template is not None:
+            group.append(template)
+    return group
+
+
+def _sop_parms(extra: dict) -> list:
+    return _common_parms() + [
+        hou.ToggleParmTemplate(
+            "unpack", "Unpack to polygons", default_value=True,
+            help="Alembic and USD arrive packed; unpack them into editable geometry."),
+        hou.ToggleParmTemplate(
+            "nosoup", "No Polygon Soups", default_value=True,
+            help="Turn polygon soups (what an unpacked Alembic gives) into "
+                 "ordinary polygons, which every SOP can edit."),
+        _scale_parm(),
+        _folder("fd_alembic", "Alembic", extra.get("alembic", []), "{ filekind != 1 }"),
+    ]
+
+
+def _lop_parms(extra: dict) -> list:
+    not_ref = "{ mode != reference filekind != 3 }"
+    prim = hou.StringParmTemplate(
+        "primpath", "Primitive path", 1, default_value=("/$OS",),
+        help="Where the import lands in the scene graph, as on Houdini's "
+             "Reference node. Browse fills it with /<asset name>.")
+    prim.setConditional(hou.parmCondType.DisableWhen, not_ref)
+    mode = hou.MenuParmTemplate(
+        "mode", "Import as", ("reference", "sublayer"), ("Reference", "Sublayer"),
+        default_value=0,
+        help="Reference: the file is brought under Primitive path (an asset). "
+             "Sublayer: the file is stacked as a layer (a shot layer). "
+             "A .vdb is always brought in as a volume, under Primitive path.")
+    mode.setConditional(hou.parmCondType.DisableWhen, "{ filekind == 3 }")
+    instanceable = hou.ToggleParmTemplate(
+        "instanceable", "Make Instanceable", default_value=False,
+        help="Mark the imported primitive instanceable: copies of it share "
+             "one prototype (lighter scenes, no per-copy edits inside).")
+    asclass = hou.ToggleParmTemplate(
+        "asclass", "Load as Class (not shown in the viewer)", default_value=False,
+        help="Bring the asset in as a class: it is in the scene graph, ready "
+             "to be inherited or instanced, but is not drawn or rendered.")
+    for template in (instanceable, asclass):
+        template.setConditional(hou.parmCondType.DisableWhen, not_ref)
+    return _common_parms() + [
+        mode, prim, _scale_parm(not_ref), instanceable, asclass,
+        _folder("fd_reference", "Reference", extra.get("reference", []),
+                "{ mode != reference } { filekind == 3 }"),
+        _folder("fd_volume", "Volume", extra.get("volume", []), "{ filekind != 3 }"),
+    ]
+
+
+# -- the insides --------------------------------------------------------------
+
+def _soup_token(convert) -> str:
+    """The *From Type* entry of the Convert node that means polygon soups."""
+    parm = convert.parm("fromtype")
+    if parm is None:
+        return ""
+    for token, label in zip(parm.menuItems(), parm.menuLabels()):
+        if "soup" in label.lower() or "soup" in token.lower():
+            return token
+    return ""
+
+
+def _sop_contents(sub) -> dict:
+    for child in sub.children():
+        child.destroy()
+    file_sop = sub.createNode("file", "read_file")
+    _follow(file_sop, ("file",), _FILE_REF)
+
+    abc = sub.createNode("alembic", "read_alembic")
+    _follow(abc, ("fileName",), _FILE_REF)
+    abc_unpack = sub.createNode("unpack", "unpack_alembic")
+    abc_unpack.setInput(0, abc)
+    abc_pick = _bypass_unless(sub, "alembic_packed_or_not", abc, abc_unpack,
+                              'ch("../unpack")')
+
+    usd = sub.createNode("usdimport", "read_usd")
+    _follow(usd, ("filepath1",), _FILE_REF)
+    _expr(usd, "input_unpack", 'ch("../unpack")')
+    geomtype = usd.parm("unpack_geomtype")
+    if geomtype is not None:
+        try:
+            geomtype.set(1)                            # polygons
+        except hou.Error:
+            pass
+
+    empty = sub.createNode("null", "nothing_chosen")
+    pick = sub.createNode("switch", "by_file_type")
+    for index, source in enumerate((file_sop, abc_pick, usd, empty)):
+        pick.setInput(index, source)
+    _expr(pick, "input", _SOP_SWITCH)
+    last = pick
+
+    convert = _make(sub, "convert", "soups_to_polygons")
+    token = _soup_token(convert) if convert is not None else ""
+    if token:
+        convert.setInput(0, last)
+        convert.parm("fromtype").set(token)
+        last = _bypass_unless(sub, "soups_or_not", last, convert, 'ch("../nosoup")')
+    else:
+        if convert is not None:
+            convert.destroy()
+        _note("No Polygon Soups has no effect in this Houdini (Convert has no soup type)")
+
+    xform = _make(sub, "xform", "unit_scale")
+    if xform is not None and _expr(xform, "scale", 'ch("../scale")'):
+        xform.setInput(0, last)
+        last = _bypass_unless(sub, "scaled_or_not", last, xform, 'ch("../scale") != 1')
+
+    out = sub.createNode("output", "output0")
+    out.setInput(0, last)
+    out.setDisplayFlag(True)
+    out.setRenderFlag(True)
+    sub.layoutChildren()
+    return {"alembic": _promote(abc, _ALEMBIC_OPTIONS, "abc_")}
+
+
+def _python_lop(sub, name: str, code: str, source):
+    node = _make(sub, "pythonscript", name)
+    if node is None or node.parm("python") is None:
+        return None
+    node.parm("python").set(code)
+    node.setInput(0, source)
+    return node
+
+
+def _lop_contents(sub) -> dict:
+    for child in sub.children():
+        child.destroy()
+    extra: dict = {}
+    source = sub.indirectInputs()[0]
+
+    ref = sub.createNode("reference", "as_reference")
+    ref.setInput(0, source)
+    _follow(ref, ("filepath1",), _FILE_REF)
+    if not _follow(ref, ("primpath1", "primpath"), _PRIM_REF):
+        _note("the Reference node has no primitive path parameter this build knows")
+    extra["reference"] = _promote(ref, _REFERENCE_OPTIONS, "ref_")
+    placed = ref
+
+    volume = _make(sub, "volume", "as_volume")
+    if volume is not None:
+        volume.setInput(0, source)
+        file_parm = next((p for p in volume.parms()
+                          if p.parmTemplate().type() == hou.parmTemplateType.String
+                          and p.parmTemplate().stringType() == hou.stringParmType.FileReference),
+                         None)
+        prim_parm = next((p for p in volume.parms() if p.name() in ("primpath", "primpath1")),
+                         None)
+        if file_parm is None:
+            volume.destroy()
+            _note("the Volume node has no file parameter this build knows: "
+                  "a .vdb is brought in as a reference")
+        else:
+            file_parm.set(_FILE_REF)
+            skip = [file_parm.tuple().name()]
+            if prim_parm is not None:
+                prim_parm.set(_PRIM_REF)
+                skip.append(prim_parm.tuple().name())
+            extra["volume"] = _promote_all(volume, "vol_", skip)
+            placed = sub.createNode("switch", "reference_or_volume")
+            placed.setInput(0, ref)
+            placed.setInput(1, volume)
+            _expr(placed, "input", 'ch("../filekind") == 3')
+
+    xform = _make(sub, "xform", "unit_scale")
+    if xform is not None and _expr(xform, "scale", 'ch("../scale")') \
+            and _follow(xform, ("primpattern",), _PRIM_REF):
+        xform.setInput(0, placed)
+        placed = _bypass_unless(sub, "scaled_or_not", placed, xform, 'ch("../scale") != 1')
+    elif xform is not None:
+        xform.destroy()
+        _note("Unit Scale has no effect in Solaris in this Houdini")
+
+    for name, code, toggle in (("make_instanceable", _SET_INSTANCEABLE, "instanceable"),
+                               ("make_class", _SET_CLASS, "asclass")):
+        node = _python_lop(sub, name, code, placed)
+        if node is not None:
+            placed = _bypass_unless(sub, f"{toggle}_or_not", placed, node,
+                                    f'ch("../{toggle}")')
+
+    layer = sub.createNode("sublayer", "as_sublayer")
+    layer.setInput(0, source)
+    _follow(layer, ("filepath1",), _FILE_REF)
+
+    empty = sub.createNode("null", "nothing_chosen")
+    empty.setInput(0, source)
+
+    pick = sub.createNode("switch", "by_mode")
+    for index, node in enumerate((placed, layer, empty)):
+        pick.setInput(index, node)
+    _expr(pick, "input", 'if(strlen(chs("../file"))==0, 2, '
+                         'if(ch("../filekind")==3, 0, ch("../mode")))')
+
+    out = sub.createNode("output", "output0")
+    out.setInput(0, pick)
+    out.setDisplayFlag(True)
+    sub.layoutChildren()
+    return extra
+
+
+# -- the build ----------------------------------------------------------------
+
+def _logo_bytes():
+    """ESCALE's logo as a small PNG (None when it cannot be read)."""
+    try:
+        import escale
+        logo = Path(escale.__file__).resolve().parent / "gui" / "assets" / "logo.png"
+        data = logo.read_bytes()
+    except Exception:
+        return None
+    try:                                    # smaller, when Houdini's Qt is there
+        from hutil.Qt import QtCore, QtGui
+        image = QtGui.QImage.fromData(data)
+        if not image.isNull():
+            image = image.scaled(ICON_SIZE, ICON_SIZE, QtCore.Qt.KeepAspectRatio,
+                                 QtCore.Qt.SmoothTransformation)
+            buffer = QtCore.QBuffer()
+            buffer.open(QtCore.QIODevice.WriteOnly)
+            if image.save(buffer, "PNG"):
+                data = bytes(buffer.data())
+    except Exception:
+        pass
+    return data
+
+
+def _set_icon(definition) -> None:
+    """The ESCALE logo, kept inside the .hda so it shows on any machine."""
+    data = _logo_bytes()
+    if data:
+        try:
+            definition.addSection("IconImage", data)
+            definition.setIcon(f"opdef:{definition.nodeType().nameWithCategory()}?IconImage")
+            return
+        except Exception as exc:
+            _note(f"ESCALE icon not embedded ({type(exc).__name__}: {exc})")
+    definition.setIcon(ICON)
+
+
+def _define(sub, path: Path, parms, extra: dict, net: str, utils: str,
+            max_inputs: int) -> None:
+    asset = sub.createDigitalAsset(
+        name=TYPE_NAME, hda_file_name=path.as_posix(), description=LABEL,
+        min_num_inputs=0, max_num_inputs=max_inputs,
+        ignore_external_references=True)
+    definition = asset.type().definition()
+    try:
+        definition.setParmTemplateGroup(_group(parms(extra)))
+    except hou.Error as exc:
+        # the copied Houdini parameters did not fit: keep the basic interface
+        _note(f"{net}: extra options left out ({exc})")
+        definition.setParmTemplateGroup(_group(parms({})))
+        try:
+            _unlink_all(asset, definition)
+        except hou.Error as exc2:
+            _note(f"{net}: inside parameters not reset ({exc2})")
+    definition.addSection("PythonModule", _MODULE)
+    definition.setExtraFileOption("PythonModule/IsPython", True)
+    definition.addSection("Tools.shelf",
+                          _TOOLS.format(net=net, utils=utils, submenu=SUBMENU))
+    _set_icon(definition)
+    definition.setComment("ESCALE - import a publish of the project")
+
+
+def build(path) -> Path:
+    """Write the ESCALE nodes into the ``.hda`` file *path*."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.stem + ".building.hda")
+    if partial.exists():
+        partial.unlink()
+    obj = hou.node("/obj")
+    if obj is None:
+        raise RuntimeError("Houdini is not ready yet (/obj is missing)")
+    del NOTES[:]
+    geo = lopnet = None
+    try:
+        with hou.undos.disabler():
+            geo = obj.createNode("geo", "escale_build_sop")
+            sop = geo.createNode("subnet", "escale_importer")
+            extra = _sop_contents(sop)
+            _define(sop, partial, _sop_parms, extra, "SOP", "soptoolutils", 0)
+
+            lopnet = obj.createNode("lopnet", "escale_build_lop")
+            lop = lopnet.createNode("subnet", "escale_importer")
+            extra = _lop_contents(lop)
+            _define(lop, partial, _lop_parms, extra, "LOP", "loptoolutils", 1)
+    finally:
+        for node in (geo, lopnet):
+            if node is not None:
+                try:
+                    node.destroy()
+                except Exception:
+                    pass
+        try:
+            hou.hda.uninstallFile(partial.as_posix())
+        except Exception:
+            pass
+    partial.replace(path)
+    return path

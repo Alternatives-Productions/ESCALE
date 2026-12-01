@@ -120,4 +120,9 @@ def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
         flow.open_project(project)
     else:
         flow.show_landing()
+        if project_path:
+            from escale.core import prism
+
+            if prism.is_prism_project(project_path):     # offer to adopt it
+                flow.landing._open_root(str(project_path))
     return app.exec()

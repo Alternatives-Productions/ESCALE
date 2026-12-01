@@ -95,6 +95,12 @@ class Project:
         return folder_name(self.config, role)
 
     @property
+    def is_prism(self) -> bool:
+        """True for an adopted Prism project (``naming_style: prism`` in its
+        config): names are read and written Prism's way — ``core/prism.py``."""
+        return str(self.config.get("naming_style", "") or "").lower() == "prism"
+
+    @property
     def pipeline_dir(self) -> Path:
         return self.root / self.folder("pipeline")
 
@@ -126,6 +132,9 @@ class Project:
 
     def list_sequences(self) -> list[str]:
         """Return sorted ``sqXXXX`` sequence directory names under Shots."""
+        if self.is_prism:
+            from escale.core import prism
+            return prism.list_sequences(self)
         shots_root = self.shots_root
         if not shots_root.exists():
             return []
@@ -144,6 +153,9 @@ class Project:
         """
         from escale.core.entity import Asset
 
+        if self.is_prism:
+            from escale.core import prism
+            return prism.list_assets(self, category)
         assets_root = self.assets_root
         if not assets_root.exists():
             return []
@@ -173,6 +185,9 @@ class Project:
         """Return :class:`Shot` instances found on disk, optionally for one *sequence*."""
         from escale.core.entity import Shot
 
+        if self.is_prism:
+            from escale.core import prism
+            return prism.list_shots(self, sequence)
         shots_root = self.shots_root
         if not shots_root.exists():
             return []

@@ -107,6 +107,9 @@ class EntityVM:
         self.kind = "asset" if isinstance(entity, Asset) else "shot"
         self.full_name = entity.full_name
         self.id = f"{self.kind}:{self.full_name}"
+        if project_vm.project.is_prism and self.kind == "asset":
+            # Prism names are free: two categories may each hold a "hero"
+            self.id = f"asset:{entity.category}/{self.full_name}"
         self.path: Path = entity.path
         if self.kind == "asset":
             self.category = entity.category
@@ -263,7 +266,14 @@ class ProjectVM:
              "hue": theme.category_hue(code, i)}
             for i, code in enumerate(cfg.get("asset_categories", list(folders)))
         ]
-        self.assets = [self._vm(a) for a in self.project.list_assets()]
+        found = self.project.list_assets()
+        if self.project.is_prism:
+            # a Prism project has no category list: the folders in use are it
+            codes = list(dict.fromkeys(a.category for a in found))
+            self.categories = [{"code": code, "label": code or "Assets",
+                                "hue": theme.category_hue(code, i)}
+                               for i, code in enumerate(codes)]
+        self.assets = [self._vm(a) for a in found]
         self.shots = [self._vm(s) for s in self.project.list_shots()]
         labels = cfg.get("sequence_labels", {})
         self.sequences = [
