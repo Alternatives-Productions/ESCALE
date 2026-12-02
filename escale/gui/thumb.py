@@ -8,6 +8,7 @@ that image is drawn instead, cover-fitted.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from qtpy.QtCore import QPointF, QRectF, Qt
@@ -34,6 +35,7 @@ class ThumbWidget(QWidget):
         self._big = big
         self._radius = 0
         self._pixmap = None
+        self._seen: list = []          # recent widths (see resizeEvent)
         if image is not None and Path(image).exists():
             pm = QPixmap(str(image))
             if not pm.isNull():
@@ -62,7 +64,29 @@ class ThumbWidget(QWidget):
         return round(width / self._ratio)
 
     def resizeEvent(self, event) -> None:
-        self.setFixedHeight(self.heightForWidth(self.width()))
+        """Keep the picture's shape: the height follows the width.
+
+        Inside a scrolling panel this can chase its own tail: taller →
+        the panel needs a scroll bar → the bar takes width → shorter → the
+        bar goes → wider → taller… At the window heights where the content
+        just fits, that loop never ended and took the application down. So
+        a width that flips straight back to the one before, within a
+        moment, is the scroll bar talking, not the user: the height is left
+        where it is and everything settles."""
+        width = self.width()
+        seen = self._seen                       # [(width, when), …] the last two widths
+        if seen and seen[-1][0] == width:
+            super().resizeEvent(event)          # only the height moved (our own doing)
+            return
+        now = time.monotonic()
+        flipping = (len(seen) == 2 and seen[0][0] == width
+                    and now - seen[0][1] < 0.25)
+        seen.append((width, now))
+        del seen[:-2]
+        if not flipping:
+            height = self.heightForWidth(width)
+            if height != self.height():
+                self.setFixedHeight(height)
         super().resizeEvent(event)
 
     def paintEvent(self, event) -> None:

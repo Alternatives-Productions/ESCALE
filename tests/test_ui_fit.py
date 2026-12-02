@@ -258,3 +258,28 @@ def test_a_protocol_asset_shows_only_created_departments_and_proposes_the_plan(a
     asset.entity.create_department(plan[1])
     asset.invalidate()
     assert asset.dept_order == [plan[1]] and plan[1] not in asset.dept_planned
+
+
+def test_the_thumbnail_and_the_scroll_bar_do_not_chase_each_other(app, tmp_path):
+    """At window heights where the inspector's content just fits, the
+    thumbnail (height follows width) and the panel's scroll bar (takes
+    width) used to flip for ever: 1300 x 760 took the application down."""
+    from escale.core.entity import Asset
+    from escale.gui.main_window import MainWindow
+
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    Asset.create(project, "char", "hero")
+    window = MainWindow(project, core_user.load())
+    window.show()
+    _pump(app)
+    for width, height in [(1300, 760)] + [(1300, h) for h in range(700, 861, 8)]:
+        window.nav, window.entity = {}, None
+        window.render()
+        window.resize(width, height)
+        _pump(app, 3)
+        window.select_entity(window.pvm.assets[0])        # crashed here
+        _pump(app, 3)
+    for height in range(700, 861, 8):                     # and while resizing a shown panel
+        window.resize(1300, height)
+        _pump(app, 3)
+    window.close()
