@@ -13,7 +13,7 @@ parameter:
     SOP   File / Alembic / USD Import, chosen by the file's extension,
           then: no polygon soups, unit scale
     LOP   Reference (under *Primitive path*), Sublayer, or a Volume for a
-          .vdb; then: unit scale, instanceable, load as class
+          .vdb; then: unit scale (all three), instanceable, load as class
 
 Houdini's own parameters are **not retyped here**: the Alembic options, the
 Reference options and the whole Volume interface are *copied* from the
@@ -89,18 +89,47 @@ _REFERENCE_OPTIONS = ("filerefprim1", "filerefprimpath1", "reftype", "primkind",
 
 _PREFIXES = ("abc_", "ref_", "vol_")       # the copied parameters, by inside node
 
+# The small Python nodes read the importer's values through parameters of
+# their own (added by ``_python_lop``), so Houdini knows when to recook them.
 _SET_INSTANCEABLE = """\
 node = hou.pwd()
-prim = node.editableStage().GetPrimAtPath(node.parent().evalParm("primpath"))
+prim = node.editableStage().GetPrimAtPath(node.evalParm("primpath"))
 if prim and prim.IsValid():
     prim.SetInstanceable(True)
 """
 _SET_CLASS = """\
 from pxr import Sdf
 node = hou.pwd()
-prim = node.editableStage().GetPrimAtPath(node.parent().evalParm("primpath"))
+prim = node.editableStage().GetPrimAtPath(node.evalParm("primpath"))
 if prim and prim.IsValid():
     prim.SetSpecifier(Sdf.SpecifierClass)
+"""
+# Sublayer mode: there is no single primitive to scale, so every top
+# primitive the file brings (the first transformable one down each branch)
+# gets one scale, placed first so that positions are scaled too.
+_SCALE_SUBLAYER = """\
+from pxr import Gf, Sdf, UsdGeom
+node = hou.pwd()
+scale = node.evalParm("scale")
+layer = Sdf.Layer.FindOrOpen(node.evalParm("file")) if node.evalParm("file") else None
+stage = node.editableStage()
+
+def apply(prim):
+    if not prim or not prim.IsValid():
+        return
+    if not prim.IsA(UsdGeom.Xformable):
+        for child in prim.GetChildren():
+            apply(child)
+        return
+    xform = UsdGeom.Xformable(prim)
+    ops = [op for op in xform.GetOrderedXformOps() if not op.GetOpName().endswith(":escaleUnit")]
+    op = xform.AddScaleOp(UsdGeom.XformOp.PrecisionFloat, "escaleUnit")
+    op.Set(Gf.Vec3f(scale, scale, scale))
+    xform.SetXformOpOrder([op] + ops, xform.GetResetXformStack())
+
+if layer is not None and scale != 1:
+    for spec in layer.rootPrims:
+        apply(stage.GetPrimAtPath(spec.path))
 """
 
 
@@ -323,7 +352,9 @@ def _scale_parm(disable_when: str = ""):
     scale = hou.FloatParmTemplate(
         "scale", "Unit Scale", 1, default_value=(1.0,), min=0.001, max=100.0,
         help="Scale applied to what is imported, to change units: 0.01 brings "
-             "centimetres to metres, 100 the other way. 1 changes nothing.")
+             "centimetres to metres, 100 the other way. 1 changes nothing. "
+             "In Solaris' Sublayer mode it is set on every top primitive the "
+             "file brings.")
     if disable_when:
         scale.setConditional(hou.parmCondType.DisableWhen, disable_when)
     return scale
@@ -376,7 +407,7 @@ def _lop_parms(extra: dict) -> list:
     for template in (instanceable, asclass):
         template.setConditional(hou.parmCondType.DisableWhen, not_ref)
     return _common_parms() + [
-        mode, prim, _scale_parm(not_ref), instanceable, asclass,
+        mode, prim, _scale_parm(), instanceable, asclass,
         _folder("fd_reference", "Reference", extra.get("reference", []),
                 "{ mode != reference } { filekind == 3 }"),
         _folder("fd_volume", "Volume", extra.get("volume", []), "{ filekind != 3 }"),
@@ -450,9 +481,23 @@ def _sop_contents(sub) -> dict:
     return {"alembic": _promote(abc, _ALEMBIC_OPTIONS, "abc_")}
 
 
-def _python_lop(sub, name: str, code: str, source):
+def _python_lop(sub, name: str, code: str, source, strings=(), floats=()):
+    """A Python Script node running *code*. *strings* / *floats* name
+    parameters of the importer the code reads: each is added to the node
+    itself, following the importer's, so a change recooks the node."""
     node = _make(sub, "pythonscript", name)
     if node is None or node.parm("python") is None:
+        return None
+    try:
+        for parm in strings:
+            node.addSpareParmTuple(hou.StringParmTemplate(parm, parm, 1))
+            node.parm(parm).set(f'`chs("../{parm}")`')
+        for parm in floats:
+            node.addSpareParmTuple(hou.FloatParmTemplate(parm, parm, 1, default_value=(1.0,)))
+            node.parm(parm).setExpression(f'ch("../{parm}")')
+    except hou.Error as exc:
+        node.destroy()
+        _note(f"{name}: not available in this Houdini ({exc})")
         return None
     node.parm("python").set(code)
     node.setInput(0, source)
@@ -509,7 +554,7 @@ def _lop_contents(sub) -> dict:
 
     for name, code, toggle in (("make_instanceable", _SET_INSTANCEABLE, "instanceable"),
                                ("make_class", _SET_CLASS, "asclass")):
-        node = _python_lop(sub, name, code, placed)
+        node = _python_lop(sub, name, code, placed, strings=("primpath",))
         if node is not None:
             placed = _bypass_unless(sub, f"{toggle}_or_not", placed, node,
                                     f'ch("../{toggle}")')
@@ -517,6 +562,13 @@ def _lop_contents(sub) -> dict:
     layer = sub.createNode("sublayer", "as_sublayer")
     layer.setInput(0, source)
     _follow(layer, ("filepath1",), _FILE_REF)
+    scaled = _python_lop(sub, "unit_scale_sublayer", _SCALE_SUBLAYER, layer,
+                         strings=("file",), floats=("scale",))
+    if scaled is not None:
+        layer = _bypass_unless(sub, "sublayer_scaled_or_not", layer, scaled,
+                               'ch("../scale") != 1')
+    else:
+        _note("Unit Scale has no effect in Sublayer mode in this Houdini")
 
     empty = sub.createNode("null", "nothing_chosen")
     empty.setInput(0, source)

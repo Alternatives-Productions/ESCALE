@@ -56,6 +56,7 @@ class FolderRow(QWidget):
 
     clicked = Signal()
     toggled = Signal()
+    menu_requested = Signal(object)      # right-click: the screen position
 
     def __init__(self, text: str, hue: str | None = None, count: int | None = None,
                  depth: int = 0, leaf: bool = False, open_: bool = False,
@@ -123,6 +124,13 @@ class FolderRow(QWidget):
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
         # emit last: the handler may rebuild the view and delete us
+        if event.button() == Qt.MouseButton.RightButton:
+            try:
+                pos = event.globalPosition().toPoint()
+            except AttributeError:  # pragma: no cover - Qt5 bindings
+                pos = event.globalPos()
+            self.menu_requested.emit(pos)
+            return
         if self._leaf:
             self.clicked.emit()
         else:
@@ -170,6 +178,7 @@ class Sidebar(QWidget):
 
     page_selected = Signal(str)
     entity_selected = Signal(object)
+    folder_menu = Signal(str, object)    # right-click on an asset folder: its path, where
     new_project = Signal()
     settings_clicked = Signal()
     plugins_clicked = Signal()
@@ -307,7 +316,10 @@ class Sidebar(QWidget):
         self.selected = entity_vm
         if entity_vm is not None:
             if entity_vm.kind == "asset":
-                self._open_cats[entity_vm.category] = True
+                path = ""                   # open every folder above the asset
+                for part in str(getattr(entity_vm, "folder", entity_vm.category) or "").split("/"):
+                    path = f"{path}/{part}" if path else part
+                    self._open_cats[path] = True
             else:
                 self._open_seqs[entity_vm.sequence] = True
         self.rebuild_tree()
@@ -323,23 +335,7 @@ class Sidebar(QWidget):
         sec.toggled.connect(lambda: self._toggle_section("assets"))
         self._tree.addWidget(sec)
         if self._sections["assets"]:
-            for cat in pvm.categories:
-                items = pvm.assets_in(cat["code"])
-                if not items:
-                    continue
-                open_ = self._open_cats.get(cat["code"], False)
-                row = FolderRow(cat["label"], hue=cat["hue"], count=len(items),
-                                open_=open_)
-                row.toggled.connect(lambda c=cat["code"]: self._toggle_cat(c))
-                self._tree.addWidget(row)
-                if open_:
-                    for vm in items:
-                        leaf = FolderRow(vm.name, depth=1, leaf=True, kind="asset",
-                                         hue=cat["hue"] if vm.id == sel_id else None)
-                        leaf.set_on(vm.id == sel_id)
-                        leaf.clicked.connect(
-                            lambda v=vm: self.entity_selected.emit(v))
-                        self._tree.addWidget(leaf)
+            self._add_asset_folder(pvm.asset_tree(), -1, sel_id)
 
         sec2 = SectionTitle("Shots", len(pvm.shots), self._sections["shots"])
         sec2.toggled.connect(lambda: self._toggle_section("shots"))
@@ -367,8 +363,41 @@ class Sidebar(QWidget):
                         self._tree.addWidget(leaf)
         self._tree.addStretch(1)
 
+    def _add_asset_folder(self, node: dict, depth: int, sel_id) -> None:
+        """One folder of the asset tree (``ProjectVM.asset_tree``) and, when
+        it is open, what it holds: its folders first, then its assets. The
+        root (*depth* -1) has no row of its own."""
+        open_ = True
+        if depth >= 0:
+            open_ = self._open_cats.get(node["path"], False)
+            row = FolderRow(node["label"], hue=node["hue"], count=node["count"],
+                            depth=depth, open_=open_)
+            row.toggled.connect(lambda c=node["path"]: self._toggle_cat(c))
+            row.menu_requested.connect(
+                lambda pos, c=node["path"]: self.folder_menu.emit(c, pos))
+            self._tree.addWidget(row)
+        if not open_:
+            return
+        for child in node["folders"]:
+            self._add_asset_folder(child, depth + 1, sel_id)
+        for vm in node["assets"]:
+            leaf = FolderRow(vm.name, depth=depth + 1, leaf=True, kind="asset",
+                             hue=node["hue"] if vm.id == sel_id else None)
+            leaf.set_on(vm.id == sel_id)
+            leaf.clicked.connect(lambda v=vm: self.entity_selected.emit(v))
+            self._tree.addWidget(leaf)
+
     def _toggle_section(self, key: str) -> None:
         self._sections[key] = not self._sections[key]
+        self.rebuild_tree()
+
+    def open_folder(self, path: str) -> None:
+        """Open an asset folder and every folder above it (after one was
+        made, so it is seen)."""
+        walked = ""
+        for part in [p for p in path.split("/") if p]:
+            walked = f"{walked}/{part}" if walked else part
+            self._open_cats[walked] = True
         self.rebuild_tree()
 
     def _toggle_cat(self, code: str) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -159,13 +160,21 @@ class _EntityBase:
 
 
 class Asset(_EntityBase):
-    """An asset (character, prop, environment, cluster, or library item)."""
+    """An asset (character, prop, environment, cluster, or library item).
 
-    def __init__(self, project, category: str, name: str, variant: dict | None = None):
+    *subfolder* is where it is filed inside its category folder
+    (``"crowd/elite"`` → ``assets/character/crowd/elite/ADP_char_soldier``);
+    empty for an asset sitting directly in the category, as most do. It only
+    places the asset on disk — the asset's name does not change."""
+
+    def __init__(self, project, category: str, name: str, variant: dict | None = None,
+                 subfolder: str = ""):
         self.project = project
         self.category = category
         self.name = name
         self.variant = variant
+        self.subfolder = "/".join(
+            p for p in str(subfolder or "").replace("\\", "/").split("/") if p)
 
     # -- identity ----------------------------------------------------------
 
@@ -182,19 +191,38 @@ class Asset(_EntityBase):
         return folders.get(self.category, self.category)
 
     @property
+    def folder(self) -> str:
+        """Where the asset sits in the asset tree: its category, then its
+        sub-folders — ``char`` or ``char/crowd/elite``."""
+        return f"{self.category}/{self.subfolder}" if self.subfolder else self.category
+
+    @property
     def path(self) -> Path:
-        return self.project.assets_root / self.display_category / self.full_name
+        base = self.project.assets_root / self.display_category
+        return base / self.subfolder / self.full_name if self.subfolder \
+            else base / self.full_name
 
     # -- construction ------------------------------------------------------
 
     @classmethod
-    def create(cls, project, category: str, name: str, variant: dict | None = None) -> "Asset":
+    def create(cls, project, category: str, name: str, variant: dict | None = None,
+               subfolder: str = "") -> "Asset":
+        """Create the asset's folders. *subfolder* files it in a sub-folder
+        of its category (created on the way, each name checked). An asset
+        name is unique in the project, whatever folder it is in."""
         if cls is Asset and _prism_style(project):
             from escale.core import prism
-            return prism.PrismAsset.create(project, category, name)
-        asset = cls(project, category, name, variant)
+            folder = "/".join(p for p in (category, subfolder) if p)
+            return prism.PrismAsset.create(project, folder, name)
+        asset = cls(project, category, name, variant,
+                    "/".join(naming.split_folder(subfolder)))
         if asset.path.exists():
             raise EntityExistsError(f"Asset already exists: {asset.full_name}")
+        twin = next((a for a in project.list_assets()
+                     if a.full_name == asset.full_name), None)
+        if twin is not None:
+            raise EntityExistsError(
+                f"Asset already exists: {asset.full_name} (in {twin.folder})")
         asset._scaffold()
         log.info("created asset %s at %s", asset.full_name, asset.path)
         return asset
@@ -207,11 +235,19 @@ class Asset(_EntityBase):
             return prism.PrismAsset.from_path(project, path)
         p = Path(path)
         parsed = naming.parse_asset_name(p.name)
+        subfolder = ""
+        try:    # assets/<category folder>/<sub-folders…>/<asset>
+            rel = Path(os.path.relpath(p.parent, project.assets_root)).parts
+            if rel and rel[0] not in (os.pardir, os.curdir):
+                subfolder = "/".join(rel[1:])
+        except (ValueError, AttributeError, TypeError):
+            pass
         return cls(
             project,
             category=parsed["category"],
             name=parsed["name"],
             variant=parsed["variant"],
+            subfolder=subfolder,
         )
 
     # -- asset-specific paths ---------------------------------------------

@@ -113,9 +113,12 @@ class EntityVM:
         self.path: Path = entity.path
         if self.kind == "asset":
             self.category = entity.category
+            self.folder = entity.folder          # its place in the asset tree
             self.name = entity.name + (
                 f"_{entity.variant['lod']}{entity.variant['geo']}" if entity.variant else "")
             self.sub = project_vm.category_label(entity.category).rstrip("s")
+            if project_vm.project.is_prism:      # a folder path, shown as it is
+                self.sub = entity.category.replace("/", " / ") or "Assets"
             self.hue = project_vm.category_hue(entity.category)
             self.sequence = None
         else:
@@ -319,6 +322,50 @@ class ProjectVM:
 
     def assets_in(self, code: str) -> list[EntityVM]:
         return [a for a in self.assets if a.category == code]
+
+    def asset_tree(self) -> dict:
+        """The assets as the folder tree they live in: a category, then the
+        sub-folders made inside it (``char`` ▸ ``crowd`` ▸ ``elite``; in a
+        Prism project, Prism's own asset folders). Folders with nothing in
+        them yet are there too, so one made for later can be filled. Each
+        node is ``{"path", "label", "hue", "count", "folders": [node, ...],
+        "assets": [EntityVM, ...]}``; the root node (path ``""``) holds the
+        top folders and any asset filed under no folder. ``count`` includes
+        everything below. A category with no asset and no folder is left out."""
+        root = {"path": "", "label": "", "hue": None, "count": 0,
+                "folders": [], "assets": []}
+        index = {"": root}
+        by_folder: dict = {}
+        for vm in self.assets:
+            by_folder.setdefault(vm.folder, []).append(vm)
+        try:
+            empty = self.project.list_asset_folders()
+        except OSError:
+            empty = []
+        rank = {c["code"]: i for i, c in enumerate(self.categories)}
+
+        def order(path: str):
+            top = path.split("/")[0]
+            return (rank.get(top, len(rank)), top.lower(), path.lower())
+
+        for path in sorted(set(by_folder) | set(empty), key=order):
+            items = by_folder.get(path, [])
+            node, walked = root, ""
+            for part in [p for p in path.split("/") if p]:
+                top = not walked
+                walked = f"{walked}/{part}" if walked else part
+                child = index.get(walked)
+                if child is None:
+                    child = {"path": walked, "hue": self.category_hue(walked.split("/")[0]),
+                             "label": self.category_label(part) if top else part,
+                             "count": 0, "folders": [], "assets": []}
+                    index[walked] = child
+                    node["folders"].append(child)
+                node["count"] += len(items)
+                node = child
+            node["count"] += len(items)
+            node["assets"] = node["assets"] + items
+        return root
 
     def shots_in(self, seq: str) -> list[EntityVM]:
         return [s for s in self.shots if s.sequence == seq]

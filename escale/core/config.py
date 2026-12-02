@@ -195,15 +195,22 @@ class Config:
         folder can be renamed per project)."""
         root = Path(project_root)
         default = root / PIPELINE_DIR / CONFIG_FILENAME
-        if default.is_file():
-            return default
-        if not root.is_dir():
+        try:
+            if default.is_file():
+                return default
+            if not root.is_dir():
+                return None
+            children = sorted(root.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
             return None
-        for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-            if child.is_dir() and not child.name.startswith("."):
-                candidate = child / CONFIG_FILENAME
-                if candidate.is_file():
-                    return candidate
+        for child in children:
+            try:                      # a folder we may not read is not the one
+                if child.is_dir() and not child.name.startswith("."):
+                    candidate = child / CONFIG_FILENAME
+                    if candidate.is_file():
+                        return candidate
+            except OSError:
+                continue
         return None
 
     @staticmethod

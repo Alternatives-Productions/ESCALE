@@ -12,12 +12,13 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from qtpy.QtCore import QUrl, Signal
+from qtpy.QtCore import Qt, QUrl, Signal
 from qtpy.QtGui import QDesktopServices, QKeySequence, QShortcut
 from qtpy.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QStackedWidget,
     QVBoxLayout,
@@ -103,6 +104,7 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar(self.pvm, user_settings.get("login", ""))
         self.sidebar.page_selected.connect(self.set_page)
         self.sidebar.entity_selected.connect(self.select_entity)
+        self.sidebar.folder_menu.connect(self._asset_folder_menu)
         self.sidebar.new_project.connect(self.home_requested.emit)
         self.sidebar.settings_clicked.connect(lambda: self.set_page("settings"))
         self.sidebar.plugins_clicked.connect(self.show_plugin_menu)
@@ -895,7 +897,7 @@ class MainWindow(QMainWindow):
         self.render()
         return d["name"]
 
-    def _new_prism_entity(self, kind: str) -> None:
+    def _new_prism_entity(self, kind: str, folder: str = "") -> None:
         """New asset / shot in a Prism project: names are free, so one line
         is asked — ``Props/Weapons/axe`` (folders then the asset) or
         ``sq02/sh010`` (sequence then the shot)."""
@@ -906,6 +908,8 @@ class MainWindow(QMainWindow):
             "Props/Weapons/axe" if asset else "sq02/sh010", "Create",
             field_label="Folders / name" if asset else "Sequence / shot",
             field_hint="as in Prism")
+        if folder:
+            dlg.comment.setText(folder + "/")
         if not dlg.exec() or dlg.result_data is None:
             return
         parts = [p.strip() for p in dlg.result_data["comment"].replace("\\", "/").split("/")
@@ -926,10 +930,44 @@ class MainWindow(QMainWindow):
         self.toast(f"Created {kind} · {entity.full_name}")
         self.select_entity(vm)
 
-    def new_asset(self) -> None:
+    def _asset_folder_menu(self, folder: str, pos) -> None:
+        """Right-click on a folder of the sidebar's asset tree."""
+        menu = QMenu(self)
+        menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        menu.addAction("New sub-folder…", lambda: self.new_asset_folder(folder))
+        menu.addAction("New asset here…", lambda: self.new_asset(folder))
+        menu.addSeparator()
+        menu.addAction("Open folder", lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(self.pvm.project.asset_folder_path(folder)))))
+        menu.exec(pos)
+
+    def new_asset_folder(self, parent: str) -> None:
+        """Make an empty folder inside *parent* (a place of the asset tree:
+        ``char``, ``char/crowd``) — to file assets in later."""
+        label_ = " ▸ ".join([self.pvm.category_label(parent.split("/")[0]),
+                              *parent.split("/")[1:]])
+        dlg = SimplePrompt(self, "New sub-folder", f"in {label_}", "crowd", "Create folder",
+                           field_label="Folder name", field_hint="letters, digits, - and _")
+        if not dlg.exec() or dlg.result_data is None:
+            return
+        name = dlg.result_data["comment"].strip()
+        path = f"{parent}/{name}" if parent else name
+        try:
+            self.pvm.project.create_asset_folder(path)
+        except (EscaleError, OSError) as exc:
+            log.warning("new asset folder failed: %s", exc)
+            QMessageBox.warning(self, "New sub-folder", str(exc))
+            return
+        self.pvm.reload()
+        self.sidebar.pvm = self.pvm
+        self.sidebar.open_folder(path)
+        self.toast(f"Created folder · {path}")
+
+    def new_asset(self, folder: str = "") -> None:
+        folder = folder if isinstance(folder, str) else ""     # a button passes a bool
         if self.pvm.project.is_prism:
-            return self._new_prism_entity("asset")
-        dlg = CreateAssetDialog(self, self.pvm)
+            return self._new_prism_entity("asset", folder)
+        dlg = CreateAssetDialog(self, self.pvm, folder)
         if not dlg.exec() or dlg.result_data is None:
             return
         d = dlg.result_data
@@ -938,7 +976,7 @@ class MainWindow(QMainWindow):
             variant = {"lod": int(d["variant"][0]), "geo": d["variant"][1:] or "A"}
         try:
             asset = Asset.create(self.pvm.project, d["category"], d["name"],
-                                 variant=variant)
+                                 variant=variant, subfolder=d.get("subfolder", ""))
         except EscaleError as exc:
             log.warning("new asset failed: %s", exc)
             QMessageBox.warning(self, "New asset", str(exc))

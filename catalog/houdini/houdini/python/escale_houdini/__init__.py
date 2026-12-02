@@ -14,4 +14,4 @@ switched on (see ``houdini_package.py`` next to ``plugin.py``):
 """
 
 NODE_VERSION = "1.0"          # the ::1.0 of escale::importer::1.0
-BUILD = 2                     # raise it whenever build.py changes the nodes
+BUILD = 3                     # raise it whenever build.py changes the nodes

@@ -35,6 +35,10 @@ SOP_EXTENSIONS = (".bgeo.sc", ".bgeo", ".abc", ".usd", ".usdc", ".usda", ".usdz"
                   ".obj", ".fbx", ".ply", ".vdb")
 LOP_EXTENSIONS = (".usd", ".usdc", ".usda", ".usdz", ".abc", ".vdb")
 
+# caches written one file per frame: such a publish is read as a sequence
+SEQUENCE_EXTENSIONS = (".vdb", ".bgeo.sc", ".bgeo", ".ply", ".obj")
+_DIGITS_RE = re.compile(r"(\d+)")
+
 _TOKEN_RE = re.compile(r"^\$(?:ESCALE_PROJECT|\{ESCALE_PROJECT\})(?=[/\\]|$)")
 
 
@@ -130,7 +134,9 @@ def entities(project, kind: str = "asset") -> list:
             groups.setdefault(shot.sequence, []).append(shot)
     else:
         for asset in project.list_assets():
-            groups.setdefault(asset.display_category, []).append(asset)
+            sub = getattr(asset, "subfolder", "")
+            group = f"{asset.display_category}/{sub}" if sub else asset.display_category
+            groups.setdefault(group, []).append(asset)
     return sorted(groups.items(), key=lambda kv: str(kv[0]).lower())
 
 
@@ -201,19 +207,64 @@ def pick_file(info, extensions) -> Path:
         f"({', '.join(f.name for f in info.files) or 'empty'})")
 
 
+def sequence_of(path, files) -> dict | None:
+    """When *path* is one frame of a file-per-frame cache among *files*
+    (``smoke.0101.vdb``, ``smoke.0102.vdb``…), how Houdini should read the
+    whole of it: ``{"name": "smoke.$F4.vdb", "first": 101, "last": 140,
+    "count": 40}``. ``None`` for a single file.
+
+    The frame is the one number that changes from file to file — wherever it
+    sits in the name (ESCALE publishes ``smoke.0101_v003.vdb``: the version
+    is the same in every file, so it is never mistaken for the frame)."""
+    path = Path(path)
+    if _ext(path) not in SEQUENCE_EXTENSIONS:
+        return None
+    mine = _DIGITS_RE.split(path.name)             # text, digits, text, digits…
+    frames: dict = {}
+    for other in files:
+        other = Path(other)
+        if other.parent != path.parent:
+            continue
+        parts = _DIGITS_RE.split(other.name)
+        if len(parts) != len(mine) or parts[0::2] != mine[0::2]:
+            continue
+        differ = [i for i in range(1, len(parts), 2) if parts[i] != mine[i]]
+        if len(differ) > 1:
+            continue
+        frames[other] = (differ[0] if differ else None, parts)
+    slots = {slot for slot, _parts in frames.values() if slot is not None}
+    if len(slots) != 1:
+        return None                                # alone, or not one varying number
+    slot = slots.pop()
+    numbers = sorted(parts[slot] for _slot, parts in frames.values())
+    widths = {len(n) for n in numbers}
+    token = f"$F{widths.pop()}" if len(widths) == 1 and len(numbers[0]) > 1 else "$F"
+    values = sorted(int(n) for n in numbers)
+    return {"name": "".join(mine[:slot] + [token] + mine[slot + 1:]),
+            "first": values[0], "last": values[-1], "count": len(values)}
+
+
 def resolve(project, ident: str, product: str, rule: str, extensions) -> dict:
-    """Everything the node needs after a pick or an Update."""
+    """Everything the node needs after a pick or an Update. A publish that
+    is a file-per-frame cache gives a ``$F`` path (``sequence`` says which
+    frames exist)."""
     entity = entity_from_id(project, ident)
     info, note = pick_publish(entity, product, rule)
     path = pick_file(info, extensions)
+    sequence = sequence_of(path, info.files)
+    target = path.with_name(sequence["name"]) if sequence else path
+    label = describe(entity, info, note)
+    if sequence:
+        label += f" · frames {sequence['first']}-{sequence['last']}"
     return {
         "entity": entity,
         "info": info,
         "path": path,
-        "file": contract(path, project.root),
+        "sequence": sequence,
+        "file": contract(target, project.root),
         "version": info.version.text,
         "note": note,
-        "label": describe(entity, info, note),
+        "label": label,
     }
 
 

@@ -53,7 +53,7 @@ STYLE_KEY = "naming_style"
 STYLE_PROTOCOL = "protocol"
 STYLE_PRISM = "prism"
 
-PRISM_CONFIGS = ("pipeline.json", "pipeline.yml", "pipeline.yaml")
+PRISM_CONFIGS = ("pipeline.json", "pipeline.yml", "pipeline.yaml", "pipeline.ini")
 VERSION_PAD = 4                              # v0003
 MAX_ASSET_DEPTH = 6                          # Assets/a/b/c/d/e/<asset>
 
@@ -136,21 +136,53 @@ def with_version(name: str, version) -> str:
 # Finding and adopting a Prism project
 # ---------------------------------------------------------------------------
 
-def find_prism_config(root) -> Path | None:
-    """Prism's own config file (``<root>/00_Pipeline/pipeline.json``), in
-    whichever first-level folder holds one."""
-    root = Path(root)
-    if not root.is_dir():
-        return None
+def _config_in(folder: Path) -> Path | None:
+    """Prism's config file sitting directly in *folder* (unreadable folders
+    answer no)."""
+    for name in PRISM_CONFIGS:
+        try:
+            if (folder / name).is_file():
+                return folder / name
+        except OSError:
+            return None
+    return None
+
+
+def _subfolders(folder: Path) -> list:
     try:
-        children = sorted((c for c in root.iterdir() if c.is_dir()),
-                          key=lambda p: p.name.lower())
+        return sorted((c for c in folder.iterdir()
+                       if c.is_dir() and not c.name.startswith((".", "$"))),
+                      key=lambda p: p.name.lower())
+    except OSError:
+        return []
+
+
+def find_prism_config(root) -> Path | None:
+    """Prism's own config file for the project at *root*: normally
+    ``<root>/00_Pipeline/pipeline.json`` (``pipeline.yml`` / ``pipeline.ini``
+    in older Prism projects). The pipeline folder may have another name, the
+    file may sit one folder deeper, or at the root itself."""
+    root = Path(root)
+    try:
+        if not root.is_dir():
+            return None
     except OSError:
         return None
-    for child in children:
-        for name in PRISM_CONFIGS:
-            if (child / name).is_file():
-                return child / name
+    children = _subfolders(root)
+    for child in children:                           # the usual place first
+        found = _config_in(child)
+        if found is not None:
+            return found
+    found = _config_in(root)
+    if found is not None:
+        return found
+    if not _production(root):         # the folder *of* projects is not a project
+        return None
+    for child in children:                           # one folder deeper
+        for grandchild in _subfolders(child):
+            found = _config_in(grandchild)
+            if found is not None:
+                return found
     return None
 
 
@@ -159,13 +191,49 @@ def is_prism_project(root) -> bool:
     return find_prism_config(root) is not None and Config.find(root) is None
 
 
+def _production(root: Path) -> str:
+    """The name of the folder of *root* that holds Assets and/or Shots."""
+    for child in _subfolders(root):
+        if _child(child, ("assets",)) or _child(child, ("shots",)):
+            return child.name
+    return ""
+
+
+def locate(picked) -> Path | None:
+    """The Prism project a picked folder stands for: the folder itself, or
+    its parent when the artist picked the pipeline folder
+    (``…/MyShow/00_Pipeline``). ``None`` when there is no Prism project."""
+    picked = Path(picked)
+    inside = _config_in(picked)
+    if inside is not None and not _production(picked) and (
+            "pipeline" in picked.name.lower() or _production(picked.parent)):
+        return picked.parent
+    return picked if find_prism_config(picked) is not None else None
+
+
+def _escale_config_dir(root: Path, prism_config: Path) -> Path:
+    """Where ESCALE's own config goes: the first-level folder of the project
+    that holds Prism's (ESCALE looks for its config one folder down). With
+    Prism's config at the root itself: the project's pipeline folder."""
+    rel = prism_config.relative_to(root).parts
+    if len(rel) > 1:
+        return root / rel[0]
+    named = next((c for c in _subfolders(root) if "pipeline" in c.name.lower()), None)
+    return named if named is not None else root / _PRISM_FOLDERS["pipeline"]
+
+
 def read_prism_config(path) -> dict:
     """Prism's config as a dict ({} when it cannot be read)."""
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        if path.suffix == ".ini":                    # the oldest Prism projects
+            import configparser
+            parser = configparser.ConfigParser(interpolation=None, strict=False)
+            parser.read_string(text)
+            return {section: dict(parser[section]) for section in parser.sections()}
         data = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
-    except (OSError, ValueError, yaml.YAMLError):
+    except (OSError, ValueError, yaml.YAMLError, Exception):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -212,16 +280,12 @@ def describe(root) -> dict:
         raise PrismError(f"Not a Prism project: no {PRISM_CONFIGS[0]} in a folder of {root}")
     data = read_prism_config(prism_config)
     globals_ = data.get("globals") if isinstance(data.get("globals"), dict) else {}
-    name = str(globals_.get("project_name") or data.get("project_name") or root.name).strip()
+    name = globals_.get("project_name") or data.get("project_name")
+    name = name.strip() if isinstance(name, str) and name.strip() else root.name
 
     folders = dict(_PRISM_FOLDERS)
-    folders["pipeline"] = prism_config.parent.name
-    production = ""
-    for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-        if child.is_dir() and child != prism_config.parent and (
-                _child(child, ("assets",)) or _child(child, ("shots",))):
-            production = child.name
-            break
+    folders["pipeline"] = _escale_config_dir(root, prism_config).name
+    production = _production(root)
     if production:
         folders["production"] = production
         folders["assets"] = _child(root / production, ("assets",)) or folders["assets"]
@@ -288,8 +352,9 @@ def adopt(root):
         raise PrismError(f"{root.name} already is an ESCALE project")
     found = describe(root)
     config = _config(found["name"], found["folders"], found["departments"])
-    target = found["prism_config"].parent / CONFIG_FILENAME
+    target = _escale_config_dir(root, found["prism_config"]) / CONFIG_FILENAME
     try:
+        target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "w", encoding="utf-8") as handle:
             handle.write("# Written by ESCALE when it adopted this Prism project.\n"
                          "# Deleting this file undoes it; Prism does not read it.\n")
@@ -328,8 +393,10 @@ class PrismAsset(Asset):
     depth of category folders (``Assets/Props/Weapons/sword`` → category
     ``Props/Weapons``, name ``sword``)."""
 
-    def __init__(self, project, category: str, name: str, variant: dict | None = None):
+    def __init__(self, project, category: str, name: str, variant: dict | None = None,
+                 subfolder: str = ""):
         self.project = project
+        self.subfolder = ""                      # the category is the whole path
         self.category = "/".join(p for p in str(category or "").replace("\\", "/").split("/") if p)
         self.name = name
         self.variant = None
@@ -340,6 +407,10 @@ class PrismAsset(Asset):
 
     @property
     def display_category(self) -> str:
+        return self.category
+
+    @property
+    def folder(self) -> str:
         return self.category
 
     @property
@@ -433,6 +504,24 @@ def list_assets(project, category: str | None = None) -> list:
         walk(project.assets_root, ())
     if category is not None:
         found = [a for a in found if a.category == category]
+    return found
+
+
+def list_asset_folders(project) -> list:
+    """Every folder under the assets folder that is not an asset (the empty
+    ones included), as paths: ``["LOOKDEV", "LOOKDEV/Stylized", …]``."""
+    roles = _role_names(project)
+    found: list = []
+
+    def walk(folder: Path, parts: tuple) -> None:
+        for child in _subfolders(folder):
+            if _is_entity_dir(child, roles) or len(parts) + 1 >= MAX_ASSET_DEPTH:
+                continue
+            found.append("/".join(parts + (child.name,)))
+            walk(child, parts + (child.name,))
+
+    if project.assets_root.is_dir():
+        walk(project.assets_root, ())
     return found
 
 

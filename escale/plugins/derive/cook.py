@@ -160,6 +160,17 @@ def entity_at(project: Project, path: Path | str):
         if len(rel.parts) < depth:
             break
         folder = root.joinpath(*rel.parts[:depth])
+        if cls is _entity.Asset:
+            # assets may be filed in sub-folders: the asset is the first
+            # folder down the path that reads as one
+            for deeper in range(depth, len(rel.parts) + 1):
+                candidate = root.joinpath(*rel.parts[:deeper])
+                try:
+                    found = cls.from_path(project, candidate)
+                except Exception:
+                    continue
+                if Path(found.path).absolute() == candidate:
+                    return found
         try:
             return cls.from_path(project, folder)
         except DeriveError:

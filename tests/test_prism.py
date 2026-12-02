@@ -207,3 +207,68 @@ def test_prism_version_behaves_like_a_version():
     assert prism.version_in("hero_Modeling_v0012_note_tsp.hip") == 12
     assert prism.version_in("hero_final.hip") is None
     assert prism.with_version("a_v0001_x.hip", 7) == "a_v0007_x.hip"
+
+
+def test_real_world_layouts_are_recognised(tmp_path):
+    """Layouts the first version missed (found by reading Prism's source)."""
+    # the oldest Prism: pipeline.ini
+    ini = tmp_path / "Old"
+    (ini / "00_Pipeline").mkdir(parents=True)
+    (ini / "00_Pipeline" / "pipeline.ini").write_text("[globals]\nproject_name = Old Show\n")
+    (ini / "03_Workflow" / "Assets" / "tree" / "Scenefiles").mkdir(parents=True)
+    assert prism.is_prism_project(ini) and prism.describe(ini)["name"] == "Old Show"
+    assert prism.adopt(ini).name == "Old Show"
+
+    # Prism's config at the project root: ESCALE's goes in a pipeline folder
+    flat = tmp_path / "Flat"
+    (flat / "03_Production" / "Assets" / "a" / "Export").mkdir(parents=True)
+    (flat / "pipeline.json").write_text(json.dumps({"globals": {"project_name": 240727}}))
+    project = prism.adopt(flat)
+    assert project.name == "Flat"                          # a number is not a name
+    assert Config.find(flat) == flat / "00_Pipeline" / CONFIG_FILENAME
+    assert [a.name for a in project.list_assets()] == ["a"]
+
+    # a pipeline folder one level down
+    deep = tmp_path / "Deep"
+    (deep / "_pipe" / "00_Pipeline").mkdir(parents=True)
+    (deep / "_pipe" / "00_Pipeline" / "pipeline.json").write_text("{}")
+    (deep / "03_Production" / "Shots" / "sq01" / "sh010" / "Scenefiles").mkdir(parents=True)
+    project = prism.adopt(deep)
+    assert Config.find(deep) == deep / "_pipe" / CONFIG_FILENAME
+    assert [s.full_name for s in project.list_shots()] == ["sq01-sh010"]
+
+    # a config with a byte-order mark, as Windows editors write it
+    bom = _tree(tmp_path / "240727_VisionGT", PRISM2)
+    (bom / "00_Pipeline" / "pipeline.json").write_bytes(
+        b"\xef\xbb\xbf" + json.dumps({"globals": {"project_name": "VisionGT"}}).encode())
+    found = prism.describe(bom)
+    assert (found["name"], found["abbreviation"]) == ("VisionGT", "VIS")
+
+
+def test_picking_the_pipeline_folder_finds_the_project(tmp_path):
+    root = _tree(tmp_path / "MyShow", PRISM2)
+    assert prism.locate(root) == root
+    assert prism.locate(root / "00_Pipeline") == root      # picked one folder too deep
+    assert prism.locate(tmp_path) is None                  # the folder of projects
+    assert prism.locate(root / "03_Production") is None
+    prism.adopt(root)
+    assert prism.locate(root) == root and not prism.is_prism_project(root)
+
+
+def test_an_unreadable_folder_does_not_stop_the_search(tmp_path, monkeypatch):
+    import pathlib
+
+    root = _tree(tmp_path / "MyShow", PRISM2)
+    (root / "$RECYCLE.BIN").mkdir()
+    (root / "000_locked").mkdir()
+    real = pathlib.Path.is_file
+
+    def is_file(self):
+        if "000_locked" in self.parts:
+            raise PermissionError(13, "Access is denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(pathlib.Path, "is_file", is_file)
+    assert Config.find(root) is None
+    assert prism.is_prism_project(root)
+    assert prism.adopt(root).is_prism

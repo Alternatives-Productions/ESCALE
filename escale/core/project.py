@@ -8,8 +8,19 @@ from pathlib import Path
 from escale.core import folder_ops
 from escale.core.config import CONFIG_FILENAME, Config, folder_name, normalize_layout
 from escale.core.exceptions import ProjectNotFoundError
+from escale.core.naming import MAX_FOLDER_DEPTH
 
 _SEQUENCE_RE = re.compile(r"^sq\d{4}$")
+
+
+def _subdirs(folder: Path) -> list:
+    """The sub-folders of *folder*, hidden ones aside, sorted without case."""
+    try:
+        return sorted((c for c in folder.iterdir()
+                       if c.is_dir() and not c.name.startswith(".")),
+                      key=lambda p: p.name.lower())
+    except OSError:
+        return []
 
 
 class Project:
@@ -165,21 +176,87 @@ class Project:
         folder_to_code = {v: k for k, v in category_folders.items()}
 
         results: list = []
-        for category_dir in sorted(assets_root.iterdir(), key=lambda p: p.name.lower()):
-            if not category_dir.is_dir():
-                continue
+
+        def walk(folder: Path, depth: int) -> None:
+            for child in _subdirs(folder):
+                try:
+                    results.append(Asset.from_path(self, child))
+                except Exception:
+                    # not an asset name: a sub-folder that groups assets
+                    if depth < MAX_FOLDER_DEPTH:
+                        walk(child, depth + 1)
+
+        for category_dir in _subdirs(assets_root):
             dir_code = folder_to_code.get(category_dir.name)
             if category is not None and dir_code != category:
                 continue
-            for asset_dir in sorted(category_dir.iterdir(), key=lambda p: p.name.lower()):
-                if not asset_dir.is_dir() or asset_dir.name.startswith("."):
-                    continue
-                try:
-                    results.append(Asset.from_path(self, asset_dir))
-                except Exception:
-                    # Skip directories that don't parse as valid asset names.
-                    continue
+            walk(category_dir, 0)
         return results
+
+    # -- asset folders -------------------------------------------------------
+
+    def asset_folder_path(self, folder: str) -> Path:
+        """The directory of a place in the asset tree: ``char`` → the
+        category folder, ``char/crowd`` → its sub-folder ``crowd``. (In a
+        Prism project the tree is the folders themselves.)"""
+        parts = [p for p in str(folder or "").replace("\\", "/").split("/") if p]
+        if not parts:
+            return self.assets_root
+        if not self.is_prism:
+            names = self.config.get("asset_category_folders", {})
+            parts[0] = names.get(parts[0], parts[0])
+        return self.assets_root.joinpath(*parts)
+
+    def list_asset_folders(self) -> list[str]:
+        """Every sub-folder of the asset tree that is not an asset — the
+        empty ones included, so a folder made for later shows up: ``["char/
+        crowd", "char/crowd/elite", …]``. Category folders themselves are
+        not listed (a Prism project has no categories: all its folders are)."""
+        if self.is_prism:
+            from escale.core import prism
+            return prism.list_asset_folders(self)
+        from escale.core.naming import validate_asset_name
+
+        found: list[str] = []
+        code_of = {v: k for k, v in self.config.get("asset_category_folders", {}).items()}
+
+        def walk(folder: Path, path: str, depth: int) -> None:
+            for child in _subdirs(folder):
+                if validate_asset_name(child.name)[0] or depth >= MAX_FOLDER_DEPTH:
+                    continue
+                found.append(f"{path}/{child.name}")
+                walk(child, f"{path}/{child.name}", depth + 1)
+
+        for category_dir in _subdirs(self.assets_root):
+            walk(category_dir, code_of.get(category_dir.name, category_dir.name), 0)
+        return found
+
+    def create_asset_folder(self, folder: str) -> Path:
+        """Create an (empty) sub-folder in the asset tree and return it:
+        ``char/crowd`` makes ``crowd`` in the character category, ``char/
+        crowd/elite`` a folder inside it. Raises :class:`NamingError` on a
+        bad name, :class:`EntityExistsError` when it is already there."""
+        from escale.core import naming
+        from escale.core.exceptions import EntityExistsError, NamingError
+
+        parts = [p.strip() for p in str(folder or "").replace("\\", "/").split("/")
+                 if p.strip()]
+        if self.is_prism:
+            from escale.core import prism
+            for part in parts:
+                prism.validate_task(part)            # the same free-name rule
+            if not parts:
+                raise NamingError("Give the folder a name")
+        else:
+            if len(parts) < 2:
+                raise NamingError(
+                    "A sub-folder lives inside a category: character/crowd")
+            naming.split_folder("/".join(parts[1:]))
+        target = self.asset_folder_path("/".join(parts))
+        if target.exists():
+            raise EntityExistsError(f"Folder already exists: {'/'.join(parts)}")
+        folder_ops.create_directory(target)
+        return target
 
     def list_shots(self, sequence: str | None = None) -> list:
         """Return :class:`Shot` instances found on disk, optionally for one *sequence*."""
