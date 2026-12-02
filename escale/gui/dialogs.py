@@ -423,12 +423,21 @@ _DEPT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 
 class NewDepartmentDialog(Modal):
     """Name a new department for an entity — this one only, or for every
-    asset / shot of the project (added to the project config)."""
+    asset / shot of the project (added to the project config). *planned*
+    are the project's departments this entity does not have yet: one click
+    on one fills the name."""
 
-    def __init__(self, parent, entity_name: str, kind: str, existing: list[str]):
+    def __init__(self, parent, entity_name: str, kind: str, existing: list[str],
+                 planned: list[str] | None = None):
         super().__init__(parent, "New department", entity_name)
         self.result_data = None
         self._existing = {e.lower() for e in existing}
+        self._planned = [p for p in (planned or []) if p.lower() not in self._existing]
+        if self._planned:
+            self.plan = PillRow([(p, p, None) for p in self._planned], "", wrap=True)
+            self.plan.changed.connect(self._pick)
+            self.body.addWidget(field("From the project's plan", self.plan,
+                                      "not created on this one yet"))
         self.name = line_edit("Groom", mono=True)
         self.name.textChanged.connect(lambda _: self._sync())
         self.body.addWidget(field("Department", self.name,
@@ -441,7 +450,7 @@ class NewDepartmentDialog(Modal):
                               ("project", f"All {plural} of the project", None)],
                              "entity")
         self.body.addWidget(field("Applies to", self.scope,
-                                  "project-wide = added to the default departments"))
+                                  "project-wide = added to the project's plan"))
         cancel = btn("Cancel", ghost=True)
         cancel.clicked.connect(self.reject)
         self.foot.addWidget(cancel)
@@ -450,6 +459,12 @@ class NewDepartmentDialog(Modal):
         self.foot.addWidget(self.create)
         self.name.setFocus()
         self._sync()
+
+    def _pick(self, name: str) -> None:
+        """A department of the plan was clicked: it is the name. It is in
+        the project's list already, so it applies to this entity only."""
+        self.name.setText(name)
+        self.scope.set_value("entity")
 
     def _sync(self) -> None:
         name = self.name.text().strip()

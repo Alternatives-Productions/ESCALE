@@ -29,6 +29,7 @@ from escale.core.status import INACTIVE
 from escale.gui import icons, theme
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
+    edge,
     Avatar,
     ColumnGrip,
     DragOut,
@@ -618,7 +619,27 @@ class BrowserPage(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lay.addWidget(self.scroll, 1)
 
+        # the page's actions (Add department, Add task, All files) live in a
+        # bar pinned at the bottom: the same height as the inspector's, so
+        # the buttons of both sit on one line and the hairline runs across
+        self._footer = QWidget()
+        self._footer.setFixedHeight(theme.FOOTER_H)
+        edge(self._footer, "top")
+        self._footer_lay = QHBoxLayout(self._footer)
+        self._footer_lay.setContentsMargins(theme.GUTTER, 0, theme.GUTTER, 0)
+        self._footer_lay.setSpacing(theme.SPACE)
+        self._footer_lay.addStretch(1)
+        lay.addWidget(self._footer)
+
     # -- rendering -----------------------------------------------------
+
+    def _footer_clear(self) -> None:
+        clear_layout(self._footer_lay)
+        self._footer_lay.addStretch(1)
+
+    def _footer_add(self, widget: QWidget) -> None:
+        """Put an action at the right of the page's footer bar."""
+        self._footer_lay.addWidget(widget)
 
     def _toggle_all(self, on: bool) -> None:
         self.show_all = bool(on)
@@ -633,22 +654,20 @@ class BrowserPage(QWidget):
     def _set_name_width(self, px: int) -> None:
         self._name_width = px
 
-    def _all_files_switch(self) -> QHBoxLayout:
-        """Bottom-right of the files level: the 'All files' checker."""
+    def _all_files_switch(self) -> None:
+        """The 'All files' checker of the files level, in the footer bar."""
         box = QCheckBox("All files")
         box.setCursor(Qt.CursorShape.PointingHandCursor)
         box.setToolTip("Show every file in the task folder, whatever its type — "
                        "by default only the studio's software files are listed")
         box.setChecked(self.show_all)
         box.toggled.connect(self._toggle_all)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        row.addWidget(box)
-        return row
+        self._footer_add(box)
 
     def render(self) -> None:
         win = self.win
         vm = win.entity
+        self._footer_clear()
         at_files = bool(vm and win.nav.get("task"))
         if at_files:
             key = (vm.id, win.nav.get("dept"), win.nav.get("task"))
@@ -702,6 +721,19 @@ class BrowserPage(QWidget):
     def _entity_level(self, vm) -> QWidget:
         host = LevelHost()
         started = sum(1 for s in vm.dept_status.values() if s not in INACTIVE)
+        if not vm.dept_order:
+            # nothing created yet: say so, and point at the one thing to do
+            planned = ", ".join(cap(d) for d in vm.dept_planned)
+            host.header("Departments", "none yet")
+            host.lay.addWidget(EmptyState(
+                "folder",
+                "A department appears here once it is created."
+                + (f" This project plans: {planned}." if planned else ""),
+                title="No department yet", pill_text="Add department, bottom right"))
+            host.lay.addStretch(1)
+            self._add_row("Add department", self._request_dept)
+            self._level_menu(host, [("Add department…", self._request_dept)])
+            return host
         host.header("Departments",
                     f"{started} of {len(vm.dept_order)} started · double-click to "
                     f"open · arrow to expand · click a status to change it · "
@@ -741,18 +773,15 @@ class BrowserPage(QWidget):
                                                  depth=1))
         host.lay.addWidget(table)
         host.lay.addStretch(1)
-        host.lay.addLayout(self._add_row("Add department", self._request_dept))
+        self._add_row("Add department", self._request_dept)
         self._level_menu(host, [("Add department…", self._request_dept)])
         return host
 
-    def _add_row(self, text: str, handler) -> QHBoxLayout:
-        """A bottom-right 'Add …' button under a level."""
-        row = QHBoxLayout()
-        row.addStretch(1)
+    def _add_row(self, text: str, handler) -> None:
+        """An 'Add …' button of a level, in the footer bar."""
         add = btn(text, "plus")
         add.clicked.connect(lambda *_: handler())
-        row.addWidget(add)
-        return row
+        self._footer_add(add)
 
     def _request_dept(self) -> None:
         log.debug("menu: add department")
@@ -1006,7 +1035,7 @@ class BrowserPage(QWidget):
             table.add_row(self._task_row(vm, dept, task, versions, pad))
         host.lay.addWidget(table)
         host.lay.addStretch(1)
-        host.lay.addLayout(self._add_row("Add task", lambda: self._request_task(dept)))
+        self._add_row("Add task", lambda: self._request_task(dept))
         return host
 
     # -- level: files ------------------------------------------------------
@@ -1019,7 +1048,7 @@ class BrowserPage(QWidget):
         versions = [f for f in files if f.conforms]
         if self.win.view == "grid":
             host = self._file_grid(vm, dept, task, files)
-            host.lay.addLayout(self._all_files_switch())
+            self._all_files_switch()
             self._level_menu(host, self._files_items(vm, dept, task))
             return host
         host = LevelHost()
@@ -1034,7 +1063,7 @@ class BrowserPage(QWidget):
                 text = f"The {task} folder is empty."
             host.lay.addWidget(EmptyState("file", text))
             host.lay.addStretch(1)
-            host.lay.addLayout(self._all_files_switch())
+            self._all_files_switch()
             return host
         odd = len(files) - len(versions)
         host.header(f"{len(files)} file{'s' if len(files) != 1 else ''}",
@@ -1088,7 +1117,7 @@ class BrowserPage(QWidget):
                 table.add_row(row)
         host.lay.addWidget(table)
         host.lay.addStretch(1)
-        host.lay.addLayout(self._all_files_switch())
+        self._all_files_switch()
         return host
 
     def _file_grid(self, vm, dept: str, task: str, files) -> QWidget:

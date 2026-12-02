@@ -66,7 +66,7 @@ from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import SHOW_PROTOCOL, Sidebar
 from escale.gui.viewmodel import ProjectVM, product_format
 from escale.gui import theme
-from escale.gui.widgets import (Toast, btn, fit_to_screen, hline, label,
+from escale.gui.widgets import (PanelGrip, Toast, btn, fit_to_screen, hline, label,
                                 restore_geometry, saved_geometry, vstr)
 
 log = logging.getLogger(__name__)
@@ -114,6 +114,17 @@ class MainWindow(QMainWindow):
         self.sidebar.settings_clicked.connect(lambda: self.set_page("settings"))
         self.sidebar.plugins_clicked.connect(self.show_plugin_menu)
         root_lay.addWidget(self.sidebar)
+        try:
+            side_w = int(ui.get("sidebar_w") or theme.SIDEBAR_W)
+        except (TypeError, ValueError):
+            side_w = theme.SIDEBAR_W
+        side_w = max(theme.SIDEBAR_MIN, min(theme.SIDEBAR_MAX, side_w))
+        self.sidebar.setFixedWidth(side_w)
+        grip = PanelGrip(side_w, theme.SIDEBAR_MIN, theme.SIDEBAR_MAX, theme.SIDEBAR_W,
+                         theme.SIDE)
+        grip.resized.connect(self.sidebar.setFixedWidth)
+        grip.released.connect(self._remember_sidebar)
+        root_lay.addWidget(grip)
 
         frame = QVBoxLayout()
         frame.setContentsMargins(0, 0, 0, 0)     # bars and panels reach the edges
@@ -213,6 +224,18 @@ class MainWindow(QMainWindow):
 
         self._toast = Toast(self)
         self.render()
+
+    def _remember_sidebar(self, width: int) -> None:
+        """The folder panel was resized: keep its width for the next start."""
+        ui = self.user_settings.get("ui")
+        if not isinstance(ui, dict):
+            ui = self.user_settings["ui"] = {}
+        if ui.get("sidebar_w") != width:
+            ui["sidebar_w"] = width
+            try:
+                core_user.save(self.user_settings)
+            except OSError:
+                log.debug("sidebar width not saved", exc_info=True)
 
     def closeEvent(self, event) -> None:
         """Remember where the window is, for the next start."""
@@ -700,7 +723,8 @@ class MainWindow(QMainWindow):
             return
         log.debug("new department dialog for %s (existing: %s)", vm.full_name,
                   ", ".join(vm.dept_order) or "none")
-        dlg = NewDepartmentDialog(self, vm.full_name, vm.kind, list(vm.dept_order))
+        dlg = NewDepartmentDialog(self, vm.full_name, vm.kind, list(vm.dept_order),
+                                  planned=list(vm.dept_planned))
         if not dlg.exec() or dlg.result_data is None:
             log.debug("new department cancelled")
             return
@@ -719,11 +743,11 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "New department",
                                     f"Created on {vm.full_name}, but the project "
                                     f"config could not be saved: {exc}")
-            self.pvm.reload()            # every entity now lists it
+            self.pvm.reload()            # it is in the plan of every entity now
             self.sidebar.pvm = self.pvm
             self.entity = next((e for e in self.pvm.assets + self.pvm.shots
                                 if e.id == vm.id), vm)
-            self.toast(f"Created department · {dept} (all {vm.kind}s)")
+            self.toast(f"Created department · {dept} (added to the plan of all {vm.kind}s)")
         else:
             vm.invalidate()
             self.toast(f"Created department · {dept}")

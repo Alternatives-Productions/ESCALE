@@ -81,7 +81,7 @@ class FolderRow(QWidget):
         self._ico.setFixedSize(16, 16)
         self._ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self._ico)
-        self._label = label(text)
+        self._label = ElidedLabel(text)       # a long name shortens, the count stays in view
         if mono:
             self._label.setStyleSheet(
                 f'font-family: "{theme.MONO}"; font-size: 12.5px;')
@@ -192,10 +192,8 @@ class Sidebar(QWidget):
         self._open_seqs: dict[str, bool] = {}
         self._sections = {"assets": True, "shots": True}
 
-        self.setFixedWidth(248)
-        self.setStyleSheet(
-            f"Sidebar {{ background: {theme.SIDE};"
-            f"border-right: 1px solid {theme.LINE}; }}")
+        self.setFixedWidth(theme.SIDEBAR_W)       # the main window's grip changes it
+        self.setStyleSheet(f"Sidebar {{ background: {theme.SIDE}; }}")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         outer = QVBoxLayout(self)

@@ -22,7 +22,7 @@ from escale.gui import theme
 log = logging.getLogger(__name__)
 
 # attributes EntityVM computes from disk on first access (see __getattr__)
-_LAZY = ("dept_order", "depts", "files", "dept_status", "dept_overrides",
+_LAZY = ("dept_order", "dept_planned", "depts", "files", "dept_status", "dept_overrides",
          "task_status", "task_overrides", "completion", "total_versions",
          "products", "media", "identifiers", "loose_media", "frames")
 
@@ -146,10 +146,10 @@ class EntityVM:
         if self._loaded:
             return
         entity = self.entity
-        kind_key = "asset" if self.kind == "asset" else "shot"
-        configured = self.pvm.project.config.get("departments", {}).get(kind_key, [])
-        on_disk = entity.list_departments()
-        self.dept_order = list(configured) + [d for d in on_disk if d not in configured]
+        # only the departments that exist in this entity's folder; the ones
+        # of the project's plan not created yet are proposed by Add department
+        self.dept_order = core_status.existing_departments(entity)
+        self.dept_planned = core_status.missing_departments(entity)
 
         self.depts: dict[str, dict[str, list]] = {}     # strict PROTOCOL versions
         self.files: dict[str, dict[str, list]] = {}     # every file, any name
