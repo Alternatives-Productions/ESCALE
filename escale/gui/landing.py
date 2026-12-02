@@ -35,7 +35,7 @@ from escale.core.config import Config
 from escale.core.project import Project
 from escale.gui import icons, theme
 from escale.gui.dialogs import Modal, NewProjectDialog, PillRow, field, line_edit
-from escale.gui.widgets import btn, label
+from escale.gui.widgets import btn, label, fit_to_screen
 
 BG = "#0B0B0F"
 CARD_BG = "rgba(16,16,20,0.62)"
@@ -146,8 +146,8 @@ class Landing(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("ESCALE")
-        self.resize(1280, 800)
         self.setMinimumSize(760, 560)
+        fit_to_screen(self, *theme.LANDING_SIZE)
         self.setStyleSheet(f"background: {BG};")
 
         self._video = None      # QVideoSink while footage is active

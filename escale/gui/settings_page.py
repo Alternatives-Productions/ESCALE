@@ -26,6 +26,8 @@ from escale.gui.dialogs import PillRow, line_edit
 from escale.gui.sidebar import NavItem
 from escale.gui.layout_editor import LayoutEditor
 from escale.gui.widgets import (
+    edge,
+    ElidedLabel,
     Avatar,
     btn,
     clear_layout,
@@ -62,9 +64,12 @@ def _field(text: str, widget: QWidget, hint: str = "") -> QWidget:
     row.setSpacing(8)
     lab = label(text)
     lab.setStyleSheet(f"color: {theme.MUTE}; font-weight: 600;")
+    lab.setFixedHeight(20)               # the same with or without a hint beside it
     row.addWidget(lab)
     if hint:
-        row.addWidget(label(hint, "faint small"))
+        hint_lab = label(hint, "faint small")
+        hint_lab.setFixedHeight(20)
+        row.addWidget(hint_lab)
     row.addStretch(1)
     lay.addLayout(row)
     lay.addWidget(widget)
@@ -106,7 +111,7 @@ class SettingsPage(QWidget):
         body.setSpacing(0)
         nav_host = QWidget()
         nav_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        nav_host.setStyleSheet(f"border-right: 1px solid {theme.LINE};")
+        edge(nav_host, "right")
         nav_host.setFixedWidth(200)
         self._nav = QVBoxLayout(nav_host)
         self._nav.setContentsMargins(12, 14, 12, 14)
@@ -360,7 +365,7 @@ class SettingsPage(QWidget):
         for key, spec in self._naming.items():
             row = QWidget()
             row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            row.setStyleSheet(f"border-bottom: 1px solid {theme.LINE};")
+            edge(row, "bottom")
             rl = QHBoxLayout(row)
             rl.setContentsMargins(16, 8, 16, 8)
             rl.setSpacing(12)
@@ -370,8 +375,10 @@ class SettingsPage(QWidget):
             icon_name = ("folder" if "Folder" in key
                          else "tag" if "Name" in key else "file")
             ico.setPixmap(icons.icon_pixmap(icon_name, theme.FAINT, 15))
+            ico.setFixedSize(16, 16)
             name_wrap.addWidget(ico)
             name_wrap.addWidget(label(spec["label"]))
+            name_wrap.addStretch(1)              # the name starts beside its icon
             name_host = QWidget()
             name_host.setLayout(name_wrap)
             name_host.setFixedWidth(150)
@@ -381,7 +388,7 @@ class SettingsPage(QWidget):
             edit.textChanged.connect(
                 lambda t, k=key: self._tpl_changed(k, t))
             rl.addWidget(edit, 15)
-            example = label("", "faint small")
+            example = ElidedLabel("", "faint small")   # takes its column, never pushes it
             example.setStyleSheet(
                 f'font-family: "{theme.MONO}"; font-size: 11px; color: {theme.FAINT};')
             self._tpl_examples[key] = example

@@ -31,7 +31,7 @@ from qtpy.QtWidgets import (
 from escale.core import layout as core_layout
 from escale.core.config import ROLE_HINT, ROLE_PLACE
 from escale.gui import icons, theme
-from escale.gui.widgets import IconButton, Tag, clear_layout, label, set_cls
+from escale.gui.widgets import ElidedLabel, IconButton, Tag, clear_layout, label, set_cls
 
 log = logging.getLogger(__name__)
 
@@ -161,9 +161,11 @@ class LayoutEditor(QFrame):
         head = QHBoxLayout()
         head.setContentsMargins(6, 0, 6, 4)
         head.addWidget(self._root_label)
-        head.addStretch(1)
-        legend = label("blue tag = a folder ESCALE relies on (rename it, keep it)", "faint small")
-        head.addWidget(legend)
+        head.addSpacing(12)
+        legend = ElidedLabel("blue tag = a folder ESCALE relies on (rename it, keep it)",
+                             "faint small")
+        legend.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        head.addWidget(legend, 1)
         self._lay.addLayout(head)
 
         role_of = {v: k for k, v in folders.items()}

@@ -65,7 +65,9 @@ from escale.gui.protocol_page import ProtocolPage
 from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import SHOW_PROTOCOL, Sidebar
 from escale.gui.viewmodel import ProjectVM, product_format
-from escale.gui.widgets import Toast, btn, hline, label, vstr
+from escale.gui import theme
+from escale.gui.widgets import (Toast, btn, fit_to_screen, hline, label,
+                                restore_geometry, saved_geometry, vstr)
 
 log = logging.getLogger(__name__)
 
@@ -93,7 +95,10 @@ class MainWindow(QMainWindow):
         self.view = str(user_settings.get("preferences", {})
                         .get("default_view", "list"))
         self.setWindowTitle("ESCALE")
-        self.resize(1500, 940)
+        self.setMinimumSize(*theme.WINDOW_MIN)
+        ui = user_settings.get("ui") if isinstance(user_settings.get("ui"), dict) else {}
+        if not restore_geometry(self, ui.get("main_window")):
+            fit_to_screen(self, *theme.WINDOW_SIZE)
 
         root = QWidget()
         root_lay = QHBoxLayout(root)
@@ -111,11 +116,12 @@ class MainWindow(QMainWindow):
         root_lay.addWidget(self.sidebar)
 
         frame = QVBoxLayout()
+        frame.setContentsMargins(0, 0, 0, 0)     # bars and panels reach the edges
         frame.setSpacing(0)
         topbar = QWidget()
         topbar.setFixedHeight(52)
         tb = QHBoxLayout(topbar)
-        tb.setContentsMargins(20, 0, 9, 0)
+        tb.setContentsMargins(theme.GUTTER, 0, theme.GUTTER, 0)
         tb.setSpacing(8)
         self._title = label("Production", "tb-title")
         tb.addWidget(self._title)
@@ -207,6 +213,20 @@ class MainWindow(QMainWindow):
 
         self._toast = Toast(self)
         self.render()
+
+    def closeEvent(self, event) -> None:
+        """Remember where the window is, for the next start."""
+        try:
+            ui = self.user_settings.get("ui")
+            if not isinstance(ui, dict):
+                ui = self.user_settings["ui"] = {}
+            where = saved_geometry(self)
+            if ui.get("main_window") != where:
+                ui["main_window"] = where
+                core_user.save(self.user_settings)
+        except Exception:
+            log.debug("window geometry not saved", exc_info=True)
+        super().closeEvent(event)
 
     # -- pages / plugins ---------------------------------------------------
 

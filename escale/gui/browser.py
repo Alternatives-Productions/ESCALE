@@ -81,7 +81,8 @@ _COLS = [("Version", 72, 0), ("Modified by", -1, 520),
          ("Date", DATE_W, 760), ("Size", 70, 760)]
 NAME_MIN = 160          # the name column can be dragged wider, never narrower
 # departments and tasks
-_FOLDER_COLS = [("Status", 122, 520), ("Versions", 80, 0), ("Modified by", -1, 520),
+VERSIONS_W = 150        # "12 · latest v01.012"
+_FOLDER_COLS = [("Status", 122, 520), ("Versions", VERSIONS_W, 0), ("Modified by", -1, 520),
                 ("Date", DATE_W, 760)]
 
 
@@ -470,7 +471,7 @@ class FolderLine(QFrame):
         self._cols.append(stat)
 
         ver = label(versions_text, "mono")
-        ver.setFixedWidth(80)
+        ver.setFixedWidth(VERSIONS_W)
         lay.addWidget(ver)
         self._cols.append(ver)
 

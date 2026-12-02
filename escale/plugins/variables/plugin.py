@@ -19,6 +19,7 @@ from escale.gui import icons, theme
 from escale.gui.browser import cap
 from escale.gui.dialogs import NewVariableDialog, line_edit
 from escale.gui.widgets import (
+    edge,
     btn,
     ChipRow,
     clear_layout,
@@ -115,7 +116,7 @@ class VariablesPage(QWidget):
         line.setStyleSheet(f"background: {theme.LINE};")
         wl.addWidget(line)
         self.insp = QWidget()
-        self.insp.setFixedWidth(340)
+        self.insp.setFixedWidth(theme.INSPECTOR_W)
         self.insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.insp.setObjectName("insp")
         self.insp.setStyleSheet(f"#insp {{ background: {theme.PANEL}; }}")
@@ -290,7 +291,7 @@ class VariablesPage(QWidget):
 
         actions = QWidget()
         actions.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        actions.setStyleSheet(f"border-top: 1px solid {theme.LINE};")
+        edge(actions, "top")
         al = QHBoxLayout(actions)
         al.setContentsMargins(16, 12, 16, 12)
         al.setSpacing(8)

@@ -45,7 +45,7 @@ class PluginPage(QWidget):
         self.side: QVBoxLayout | None = None
         if inspector:
             insp = QWidget()
-            insp.setFixedWidth(340)
+            insp.setFixedWidth(theme.INSPECTOR_W)
             insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             insp.setObjectName("insp")
             insp.setStyleSheet(

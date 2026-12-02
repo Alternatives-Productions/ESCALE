@@ -31,6 +31,7 @@ from escale.gui import icons, theme
 from escale.gui.browser import DATE_FMT, _global_pos
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
+    edge,
     Avatar,
     btn,
     ChipRow,
@@ -269,7 +270,7 @@ class MediaPage(QWidget):
         line.setStyleSheet(f"background: {theme.LINE};")
         wl.addWidget(line)
         self.insp = QWidget()
-        self.insp.setFixedWidth(340)
+        self.insp.setFixedWidth(theme.INSPECTOR_W)
         self.insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.insp.setObjectName("insp")
         self.insp.setStyleSheet(f"#insp {{ background: {theme.PANEL}; }}")
@@ -781,7 +782,7 @@ class MediaPage(QWidget):
 
         actions = QWidget()
         actions.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        actions.setStyleSheet(f"border-top: 1px solid {theme.LINE};")
+        edge(actions, "top")
         al = QHBoxLayout(actions)
         al.setContentsMargins(16, 12, 16, 12)
         al.setSpacing(8)

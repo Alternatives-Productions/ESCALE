@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtCore import QSize, Qt, Signal
 from qtpy.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -19,16 +19,46 @@ from qtpy.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
+    QScrollArea,
 )
 
 from escale.core import layout as core_layout
 from escale.core import user_settings as core_user
 from escale.core import naming as core_naming
 from escale.gui import icons, theme
-from escale.gui.widgets import btn, FlowGridLayout, label, set_cls, vstr
+from escale.gui.widgets import (ElidedLabel, FlowGridLayout, btn, label, screen_area,
+                                set_cls, vstr)
 
 _CAMEL_RE = re.compile(r"^[a-z][a-zA-Z0-9]*$")
 _VARIANT_RE = re.compile(r"^[0-9]+[A-Z]?$")
+
+
+class _FitScroll(QScrollArea):
+    """A scroll area as tall as what it holds — until the dialog reaches its
+    maximum height; only then does it scroll."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.viewport().setAutoFillBackground(False)
+
+    cap = 16777215      # the tallest it may ask for (set by the dialog from the screen)
+
+    def sizeHint(self) -> QSize:
+        inner = self.widget()
+        if inner is None:
+            return super().sizeHint()
+        hint = inner.sizeHint()
+        return QSize(hint.width(), min(hint.height(), self.cap))
+
+    def minimumSizeHint(self) -> QSize:
+        # the dialog still grows with what it holds (a row added, a hint
+        # shown) — up to the cap; past it, the body scrolls
+        inner = self.widget()
+        needed = inner.minimumSizeHint().height() if inner is not None else 80
+        return QSize(0, min(needed, self.cap))
 
 
 class Modal(QDialog):
@@ -75,10 +105,14 @@ class Modal(QDialog):
         head.addWidget(x, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(head)
 
-        self.body = QVBoxLayout()
+        # the body scrolls when the dialog would be taller than the screen
+        body_host = QWidget()
+        self.body = QVBoxLayout(body_host)
         self.body.setContentsMargins(22, 18, 22, 4)
         self.body.setSpacing(16)
-        lay.addLayout(self.body)
+        self._scroll = _FitScroll()
+        self._scroll.setWidget(body_host)
+        lay.addWidget(self._scroll, 1)
 
         self.foot = QHBoxLayout()
         self.foot.setContentsMargins(22, 16, 22, 20)
@@ -87,11 +121,33 @@ class Modal(QDialog):
         lay.addLayout(self.foot)
 
     def showEvent(self, event) -> None:
+        """Centred on the parent window, never larger than the screen and
+        never off it (a small laptop, Windows' display scaling)."""
+        area = screen_area(self)
+        limit = int(area.height() * theme.SCREEN_SHARE)
+        self.setMaximumHeight(limit)
+        self._scroll.cap = 16777215
+        body = self._scroll.sizeHint().height()
+        chrome = self.sizeHint().height() - body          # header + footer
+        self._scroll.cap = max(120, limit - chrome)
+        self._scroll.updateGeometry()
+        self.layout().invalidate()       # the window's minimum height follows at once
+        self.layout().activate()
+        if body > self._scroll.cap and not getattr(self, "_widened", False):
+            # the body will scroll: its scroll bar must not eat into the fields
+            self._widened = True
+            bar = self._scroll.verticalScrollBar().sizeHint().width()
+            self.setFixedWidth(self.width() + bar)
+        self.layout().activate()
+        # (not adjustSize(): Qt caps that at two thirds of the screen)
+        self.resize(self.width(), min(self.sizeHint().height(), limit))
         parent = self.parentWidget()
-        if parent is not None:
-            geo = parent.window().geometry()
-            self.move(geo.center().x() - self.width() // 2,
-                      geo.center().y() - self.height() // 2)
+        centre = parent.window().geometry().center() if parent is not None else area.center()
+        x = centre.x() - self.width() // 2
+        y = centre.y() - self.height() // 2
+        x = max(area.left() + 8, min(x, area.right() - self.width() - 8))
+        y = max(area.top() + 8, min(y, area.bottom() - self.height() - 8))
+        self.move(x, y)
         super().showEvent(event)
 
 
@@ -104,9 +160,12 @@ def field(label_text: str, widget: QWidget, hint: str = "") -> QWidget:
     row.setSpacing(8)
     lab = label(label_text)
     lab.setStyleSheet(f"color: {theme.MUTE}; font-weight: 600;")
+    lab.setFixedHeight(20)               # the same with or without a hint beside it
     row.addWidget(lab)
     if hint:
-        row.addWidget(label(hint, "faint small"))
+        hint_lab = label(hint, "faint small")
+        hint_lab.setFixedHeight(20)
+        row.addWidget(hint_lab)
     row.addStretch(1)
     box_l = QWidget()
     box_l.setLayout(row)
@@ -161,9 +220,11 @@ class PillRow(QWidget):
             lay = QHBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(6)
+            self.setFixedHeight(theme.CONTROL_H)     # sits level with an input beside it
         self._buttons = {}
         for oid, text, hue in options:
             b = QPushButton(text)
+            b.setFixedHeight(theme.CONTROL_H)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False, i=oid: self.set_value(i, emit=True))
             self._buttons[oid] = (b, hue)
@@ -203,7 +264,7 @@ class PillRow(QWidget):
                 b.setStyleSheet(
                     f"QPushButton {{ background: {bg}; color: {theme.INK};"
                     f"border: 1px solid {accent}; border-radius: 8px;"
-                    f"padding: 6px 12px; font-weight: 600; {font} }}")
+                    f"padding: 0 12px; font-weight: 600; {font} }}")
             else:
                 b.setStyleSheet(
                     f"QPushButton {{ background: {theme.PANEL2}; color: {theme.MUTE};"
@@ -604,8 +665,8 @@ class NewProjectDialog(Modal):
         head = QHBoxLayout()
         head.setSpacing(8)
         head.addWidget(label("FOLDERS", "insp-kind"))
-        head.addWidget(label("rename, add or remove — created with the project", "faint small"))
-        head.addStretch(1)
+        hint = ElidedLabel("rename, add or remove — created with the project", "faint small")
+        head.addWidget(hint, 1)              # gives way to the buttons, never pushes them
         reset = btn("PROTOCOL layout", "refresh", sm=True, ghost=True)
         reset.setToolTip("Back to THE PROTOCOL's default folders")
         reset.clicked.connect(lambda *_: self.editor.set_layout(core_layout.default_layout()))
