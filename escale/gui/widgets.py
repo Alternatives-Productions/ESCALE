@@ -29,6 +29,68 @@ from escale.core.status import STATUS_LABELS, STATUS_MEANING, STATUSES
 from escale.gui import icons, theme
 
 # ---------------------------------------------------------------------------
+# Windows that fit the screen
+# ---------------------------------------------------------------------------
+
+def screen_area(widget: QWidget | None = None) -> QRect:
+    """The usable area (task bar aside) of the screen a window should open
+    on: the one its parent is on, else the one under the mouse, else the
+    main one."""
+    from qtpy.QtGui import QCursor, QGuiApplication
+    screen = None
+    anchor = widget.parentWidget() if widget is not None else None
+    if anchor is not None:
+        try:
+            if anchor.window().isVisible():
+                screen = anchor.window().screen()
+        except RuntimeError:
+            screen = None
+    if screen is None:
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+    return screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1080)
+
+
+def fit_to_screen(window: QWidget, width: int, height: int) -> None:
+    """Give *window* its wished size — or less, when the screen is smaller
+    (a laptop, Windows' display scaling) — and centre it. A window that
+    opens larger than the screen cannot be moved or closed comfortably."""
+    area = screen_area(window)
+    w = min(width, int(area.width() * theme.SCREEN_SHARE))
+    h = min(height, int(area.height() * theme.SCREEN_SHARE))
+    window.resize(w, h)
+    window.move(area.x() + (area.width() - w) // 2, area.y() + (area.height() - h) // 2)
+
+
+def restore_geometry(window: QWidget, saved) -> bool:
+    """Put *window* back where it was closed (*saved* = ``[x, y, w, h,
+    maximized]`` from the user settings). False — and nothing done — when
+    that place is no longer on a screen (another monitor setup)."""
+    from qtpy.QtGui import QGuiApplication
+    try:
+        x, y, w, h = (int(v) for v in saved[:4])
+        maximized = bool(saved[4]) if len(saved) > 4 else False
+    except (TypeError, ValueError, IndexError):
+        return False
+    rect = QRect(x, y, w, h)
+    for screen in QGuiApplication.screens():
+        area = screen.availableGeometry()
+        seen = area.intersected(rect)
+        if seen.width() >= min(w, 400) and seen.height() >= min(h, 300) \
+                and w <= area.width() and h <= area.height():
+            window.setGeometry(rect)
+            if maximized:
+                window.setWindowState(window.windowState() | Qt.WindowState.WindowMaximized)
+            return True
+    return False
+
+
+def saved_geometry(window: QWidget) -> list:
+    """``[x, y, w, h, maximized]`` to remember where *window* is."""
+    geo = window.normalGeometry() if window.isMaximized() else window.geometry()
+    return [geo.x(), geo.y(), geo.width(), geo.height(), bool(window.isMaximized())]
+
+
+# ---------------------------------------------------------------------------
 # Formatting helpers
 # ---------------------------------------------------------------------------
 
@@ -229,6 +291,35 @@ def label(text: str = "", cls: str = "", parent=None) -> QLabel:
     return lab
 
 
+_edges = 0
+
+
+def edge(widget: QWidget, side: str = "top", color: str | None = None) -> QWidget:
+    """A hairline on one side of a container — and only on the container.
+    (A bare ``border-top: …`` stylesheet is inherited by every child: each
+    label inside drew its own line.)"""
+    global _edges
+    if not widget.objectName():
+        _edges += 1
+        widget.setObjectName(f"edge{_edges}")
+    widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    widget.setStyleSheet(
+        f"#{widget.objectName()} {{ border-{side}: 1px solid {color or theme.LINE}; }}")
+    return widget
+
+
+def breakable(text: str) -> str:
+    """*text* with invisible break points after ``_ / \\ . -``, so a long
+    file name or path wraps inside a narrow panel instead of pushing it
+    wider than the window (Qt only wraps at spaces)."""
+    out = []
+    for ch in str(text):
+        out.append(ch)
+        if ch in "_/\\.-":
+            out.append("\u200b")
+    return "".join(out)
+
+
 def hline() -> QFrame:
     line = QFrame()
     line.setFixedHeight(1)
@@ -283,7 +374,9 @@ class ElidedLabel(QLabel):
         painter = QPainter(self)
         painter.setPen(QColor(self.palette().color(self.foregroundRole())))
         painter.setFont(self.font())
-        painter.drawText(self.rect(), int(Qt.AlignmentFlag.AlignVCenter), elided)
+        side = Qt.AlignmentFlag.AlignRight if (
+            self.alignment() & Qt.AlignmentFlag.AlignRight) else Qt.AlignmentFlag.AlignLeft
+        painter.drawText(self.rect(), int(Qt.AlignmentFlag.AlignVCenter | side), elided)
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +388,14 @@ _PILL_COLORS = {"ok": theme.OK, "warn": theme.WARN, "faint": theme.MUTE,
 _PILL_QUIET = ("faint",) + theme.STATUS_QUIET   # no tint behind the text
 
 
+def _chip(widget: QLabel, height: int) -> None:
+    """A chip keeps its own small height and width: left alone, a label in a
+    table row stretches to the row's height and the tint becomes a slab."""
+    widget.setFixedHeight(height)
+    widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    widget.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+
 class Pill(QLabel):
     """Status pill with a leading dot: Approved / In progress / Not started."""
 
@@ -304,9 +405,10 @@ class Pill(QLabel):
         bg = theme.hexa(color, 0.14) if kind not in _PILL_QUIET else theme.PANEL2
         self.setText(f"● {text}")
         self.setStyleSheet(
-            f"color: {color}; background: {bg}; border-radius: 10px;"
-            f"padding: 2px 9px; font-weight: 700; font-size: 11px;"
+            f"color: {color}; background: {bg}; border-radius: {theme.PILL_H // 2}px;"
+            f"padding: 0 9px; font-weight: 700; font-size: 11px;"
         )
+        _chip(self, theme.PILL_H)
 
 
 class StatusPill(Pill):
@@ -369,9 +471,10 @@ class Tag(QLabel):
         font = f'font-family: "{theme.MONO}";' if mono else ""
         self.setStyleSheet(
             f"color: {color}; background: {theme.hexa(color, 0.14)};"
-            f"border-radius: 6px; padding: 2px 8px; font-weight: 700;"
+            f"border-radius: {theme.RADIUS_SM}px; padding: 0 8px; font-weight: 700;"
             f"font-size: 11px; {font}"
         )
+        _chip(self, theme.TAG_H)
 
 
 class FmtTag(Tag):
@@ -379,7 +482,8 @@ class FmtTag(Tag):
         color = theme.FMT_COLORS.get(fmt, theme.MUTE)
         super().__init__(fmt.upper(), color, parent, mono=True)
         if lg:
-            self.setStyleSheet(self.styleSheet() + "font-size: 12.5px; padding: 4px 10px;")
+            self.setStyleSheet(self.styleSheet() + "font-size: 12.5px; padding: 0 10px;")
+            _chip(self, theme.TAG_H + 6)
 
 
 class LatestTag(QLabel):
@@ -387,8 +491,9 @@ class LatestTag(QLabel):
         super().__init__("LATEST", parent)
         self.setStyleSheet(
             f"color: white; background: {theme.RED}; border-radius: 5px;"
-            f"padding: 1px 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
+            f"padding: 0 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
         )
+        _chip(self, theme.TAG_H - 2)
 
 
 class PublishedTag(QLabel):
@@ -399,8 +504,9 @@ class PublishedTag(QLabel):
         super().__init__("PUBLISH", parent)
         self.setStyleSheet(
             f"color: white; background: {theme.OK}; border-radius: 5px;"
-            f"padding: 1px 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
+            f"padding: 0 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
         )
+        _chip(self, theme.TAG_H - 2)
 
 
 class Avatar(QLabel):
@@ -442,7 +548,7 @@ def btn(text: str = "", icon_name: str = "", primary: bool = False,
     if sm:
         cls.append("sm")
     if ghost:
-        cls = ["ghost"]
+        cls = ["ghost"] + (["sm"] if sm else [])
     if accent:
         cls = ["accent"]
     if good:
@@ -483,12 +589,18 @@ class IconButton(QPushButton):
         )
 
 
+SEARCH_MIN, SEARCH_MAX = 120, 220
+
+
 class SearchBox(QLineEdit):
     def __init__(self, placeholder: str = "Search", parent=None):
         super().__init__(parent)
         self.setPlaceholderText(placeholder)
-        self.setFixedWidth(200)
-        self.setFixedHeight(32)
+        # wide when there is room, the first to give way when there is not
+        self.setMinimumWidth(SEARCH_MIN)
+        self.setMaximumWidth(SEARCH_MAX)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(theme.CONTROL_H)
         self.addAction(icons.icon("search", theme.FAINT, 15),
                        QLineEdit.ActionPosition.LeadingPosition)
         self.setStyleSheet(
@@ -519,9 +631,11 @@ class ChipRow(QWidget):
             text = olabel if count is None else f"{olabel}  {count}"
             b = QPushButton(text)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             b.clicked.connect(lambda _=False, i=oid: self.set_value(i, emit=True))
             self._buttons[oid] = b
             lay.addWidget(b)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._sync()
 
     def set_value(self, value: str, emit: bool = False) -> None:
@@ -608,10 +722,11 @@ class KVRow(QWidget):
         if isinstance(value, QWidget):
             row.addWidget(value, 1)
         else:
-            v = QLabel(str(value))
+            v = QLabel(breakable(value) if mono else str(value))
             v.setWordWrap(True)
             if mono:
                 set_cls(v, "mono")
+                v.setToolTip(str(value))
             row.addWidget(v, 1)
         outer.addLayout(row)
         if not last:
@@ -867,8 +982,8 @@ class PathBar(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        row = QHBoxLayout()
-        row.setContentsMargins(20, 10, 9, 10)
+        row = self._row = QHBoxLayout()
+        row.setContentsMargins(theme.GUTTER - 8, 10, theme.GUTTER, 10)   # crumbs pad 8 themselves
         row.setSpacing(14)
         self._crumbs = QHBoxLayout()
         self._crumbs.setSpacing(2)
@@ -885,16 +1000,69 @@ class PathBar(QWidget):
 
     def add_right(self, widget: QWidget) -> None:
         self._right.addWidget(widget)
+        self._fit_crumbs()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_crumbs()
+
+    def _fit_crumbs(self) -> None:
+        """When the bar is too narrow for the whole path, fold the middle of
+        it into "…" — the first crumb and the last two always stay whole. A
+        squeezed crumb showing half a word reads as a bug."""
+        parts = getattr(self, "_parts", [])
+        if not parts:
+            return
+        for sep, button in parts:
+            button.setVisible(True)
+            if sep is not None:
+                sep.setVisible(True)
+        self._more.setVisible(False)
+        margins = self._row.contentsMargins()
+        # the search box gives way first: count the right side at its narrowest
+        right = self._right.sizeHint().width() - max(
+            0, self.search.sizeHint().width() - SEARCH_MIN)
+        room = (self.width() - margins.left() - margins.right()
+                - right - self._row.spacing() - 8)
+
+        def needed() -> int:
+            total = 0 if self._more.isHidden() else self._more.sizeHint().width() + 2
+            for sep, button in parts:
+                if sep is not None and not sep.isHidden():
+                    total += sep.sizeHint().width() + 2
+                if not button.isHidden():
+                    total += button.sizeHint().width() + 2
+            return total
+
+        # fold from the left of the middle; the folded crumbs' separators go
+        # with them, except the first one, which now leads to the "…"
+        middle = list(range(1, max(1, len(parts) - 2)))
+        folded = 0
+        while needed() > room and middle:
+            sep, button = parts[middle.pop(0)]
+            button.setVisible(False)
+            if sep is not None and folded:
+                sep.setVisible(False)
+            folded += 1
+            self._more.setVisible(True)
 
     def set_crumbs(self, items: list[dict]) -> None:
         clear_layout(self._crumbs)
+        self._parts = []
+        self._more = QLabel("…")
+        self._more.setStyleSheet(f"color: {theme.FAINT}; font-weight: 700; padding: 0 6px;")
+        self._more.setToolTip(" / ".join(str(i.get("label", "")) for i in items))
         last = len(items) - 1
         for i, item in enumerate(items):
+            sep = None
             if i > 0:
                 sep = QLabel()
                 sep.setPixmap(icons.icon_pixmap("chev", theme.FAINT, 12))
                 self._crumbs.addWidget(sep)
+            if i == 1:                      # the fold sits right after the first separator
+                self._crumbs.addWidget(self._more)
             b = QPushButton(item.get("label", ""))
+            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             is_last = i == last
             color = theme.INK if is_last else theme.MUTE
             if item.get("icon"):
@@ -913,6 +1081,11 @@ class PathBar(QWidget):
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 b.clicked.connect(lambda _=False, idx=i: self.jumped.emit(idx))
             self._crumbs.addWidget(b)
+            self._parts.append((sep, b))
+        if len(items) < 2:                  # nowhere to put the fold: keep it out
+            self._more.setParent(self)
+        self._more.setVisible(False)
+        self._fit_crumbs()
 
 
 # ---------------------------------------------------------------------------

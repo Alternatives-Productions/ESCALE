@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from qtpy.QtGui import QFontDatabase
+from qtpy.QtGui import QColor, QFont, QFontDatabase, QPalette
+from qtpy.QtWidgets import QProxyStyle, QStyle
 
 ASSETS_DIR = Path(__file__).parent / "assets"
 
@@ -35,6 +36,22 @@ OK_HOVER = "#6FCD80"
 WARN = "#E2B34A"
 
 SHOT_HUE = "#5B8DEF"
+
+# -- measures (px). One scale for the whole app: a page never invents its own.
+GUTTER = 20            # left / right edge of every page, bar and panel
+SPACE = 8              # the step between neighbouring controls
+RADIUS_SM = 6          # tags
+RADIUS = 8             # buttons, inputs
+RADIUS_LG = 14         # cards, dialogs
+CONTROL_H = 32         # buttons and inputs
+TAG_H = 20             # tags (LATEST / PUBLISH are 18)
+PILL_H = 22            # status pills
+SIDEBAR_W = 248
+INSPECTOR_W = 360      # every right-hand panel
+WINDOW_SIZE = (1500, 940)      # the main window, when the screen allows it
+WINDOW_MIN = (1080, 640)
+LANDING_SIZE = (1280, 800)
+SCREEN_SHARE = 0.92    # a window never opens larger than this share of the screen
 
 # THE PROTOCOL task statuses (keys from core/status.py). todo/omit are the
 # quiet ones (muted text on the panel color, no tint).
@@ -130,6 +147,79 @@ def register_fonts() -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# Style: the same look on every system
+# ---------------------------------------------------------------------------
+
+class EscaleStyle(QProxyStyle):
+    """Qt's *Fusion* style with ESCALE's layout rules.
+
+    Without this, each system draws with its own style: on Windows the
+    native one, with its own margins, spacing, scroll bars and focus marks —
+    so the same code gave a different, looser layout there. Two rules:
+
+    - a layout has **no margin** unless the code gives it one (Qt's default
+      is 9 to 11 px depending on the system, and it leaked everywhere a
+      layout forgot to say otherwise: labels indented from their field, bars
+      that did not reach the window's edge);
+    - the default gap between widgets is the same everywhere.
+    """
+
+    _MARGINS = None
+
+    def __init__(self):
+        super().__init__("Fusion")
+        pm = QStyle.PixelMetric
+        self._zero = {pm.PM_LayoutLeftMargin, pm.PM_LayoutTopMargin,
+                      pm.PM_LayoutRightMargin, pm.PM_LayoutBottomMargin}
+        self._gap = {pm.PM_LayoutHorizontalSpacing, pm.PM_LayoutVerticalSpacing}
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        if metric in self._zero:
+            return 0
+        if metric in self._gap:
+            return 6
+        return super().pixelMetric(metric, option, widget)
+
+
+def palette() -> QPalette:
+    """The dark palette, for whatever Qt draws without the stylesheet
+    (text cursors, native menus, item views, tooltips)."""
+    pal = QPalette()
+    role = QPalette.ColorRole
+    for name, color in (
+            ("Window", BG), ("Base", PANEL), ("AlternateBase", PANEL2),
+            ("Button", PANEL2), ("ToolTipBase", PANEL2), ("Text", INK),
+            ("WindowText", INK), ("ButtonText", INK), ("ToolTipText", INK),
+            ("BrightText", "#FFFFFF"), ("Highlight", "#7A2A2E"),
+            ("HighlightedText", "#FFFFFF"), ("PlaceholderText", FAINT),
+            ("Link", "#7FA8F5")):
+        if hasattr(role, name):
+            pal.setColor(getattr(role, name), QColor(color))
+    for name in ("Text", "WindowText", "ButtonText"):
+        pal.setColor(QPalette.ColorGroup.Disabled, getattr(role, name), QColor(FAINT))
+    return pal
+
+
+_style = None        # kept alive: Qt does not always take ownership
+
+
+def apply(app, base_px: float = 14.5) -> None:
+    """Dress the application: style, palette, fonts, stylesheet. Every entry
+    point (the app, the screenshot harness, the tests) calls this one
+    function, so they all show the same thing."""
+    global _style
+    register_fonts()
+    _style = EscaleStyle()
+    app.setStyle(_style)
+    app.setPalette(palette())
+    font = QFont(SANS)
+    font.setPixelSize(round(base_px))
+    font.setWeight(QFont.Weight.Medium)
+    app.setFont(font)
+    app.setStyleSheet(stylesheet(base_px))
+
+
+# ---------------------------------------------------------------------------
 # Stylesheet
 # ---------------------------------------------------------------------------
 
@@ -191,6 +281,10 @@ QPushButton[cls~="ghost"] {{
     padding: 0 18px; min-height: 34px; font-weight: 700;
 }}
 QPushButton[cls~="ghost"]:hover {{ background: {PANEL2}; }}
+QPushButton[cls~="ghost"][cls~="sm"] {{
+    min-height: 26px; max-height: 26px; padding: 0 10px; font-weight: 600;
+    font-size: {fs_small}px;
+}}
 QPushButton[cls~="accent"] {{
     background: {RED}; border: 1px solid {RED}; border-radius: 8px; color: white;
     padding: 0 18px; min-height: 34px; font-weight: 700;
@@ -206,12 +300,13 @@ QPushButton[cls~="good"]:disabled {{ background: {hexa(OK, 0.4)}; border-color: 
 
 /* -- inputs ---------------------------------------------------------- */
 QLineEdit {{
-    background: {BG}; border: 1px solid {LINE2}; border-radius: 8px;
-    padding: 7px 12px; color: {INK}; selection-background-color: {hexa(RED, 0.35)};
+    background: {BG}; border: 1px solid {LINE2}; border-radius: {RADIUS}px;
+    padding: 0 12px; min-height: {CONTROL_H - 2}px;
+    color: {INK}; selection-background-color: {hexa(RED, 0.35)};
 }}
 QLineEdit:focus {{ border-color: {RED}; }}
 QLineEdit[cls~="mono"] {{ font-family: "{MONO}"; font-size: {fs_mono}px; }}
-QLineEdit[cls~="sm"] {{ padding: 5px 9px; font-size: {fs_small}px; }}
+QLineEdit[cls~="sm"] {{ padding: 0 9px; min-height: {CONTROL_H - 8}px; font-size: {fs_small}px; }}
 QLineEdit[state="valid"] {{ border-color: rgba(92,191,110,0.55); }}
 QLineEdit[state="invalid"] {{ border-color: rgba(224,37,44,0.6); }}
 QLineEdit:disabled {{ color: {FAINT}; }}

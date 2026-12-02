@@ -79,7 +79,7 @@ class _AppFlow:
 
 
 def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
-    from qtpy.QtGui import QFont, QIcon
+    from qtpy.QtGui import QIcon
     from qtpy.QtWidgets import QApplication
 
     from escale.gui import theme
@@ -98,15 +98,10 @@ def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("ESCALE")
     app.setWindowIcon(QIcon(str(theme.ASSETS_DIR / "logo.png")))
-    theme.register_fonts()
     settings = core_user.load()
     core_plugins.ensure_user_dir()   # ~/.config/escale/plugins + README
     base = float(settings.get("preferences", {}).get("text_size", 14.5))
-    font = QFont(theme.SANS)
-    font.setPixelSize(round(base))
-    font.setWeight(QFont.Weight.Medium)
-    app.setFont(font)
-    app.setStyleSheet(theme.stylesheet(base))
+    theme.apply(app, base)           # style, palette, fonts, stylesheet
 
     flow = _AppFlow()
     project = None

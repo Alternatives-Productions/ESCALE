@@ -18,6 +18,8 @@ from escale.gui import icons, theme
 from escale.gui.browser import cap
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
+    breakable,
+    edge,
     Avatar,
     btn,
     clear_layout,
@@ -119,7 +121,7 @@ class Inspector(QWidget):
         super().__init__(parent)
         self.win = window
         self.tab = "details"
-        self.setFixedWidth(340)
+        self.setFixedWidth(theme.INSPECTOR_W)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
             f"Inspector {{ background: {theme.PANEL};"
@@ -134,19 +136,19 @@ class Inspector(QWidget):
 
         actions = QWidget()
         actions.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        actions.setStyleSheet(f"border-top: 1px solid {theme.LINE};")
+        edge(actions, "top")
         al = QHBoxLayout(actions)
-        al.setContentsMargins(16, 12, 16, 12)
-        al.setSpacing(8)
+        al.setContentsMargins(theme.GUTTER - 2, 12, theme.GUTTER - 2, 12)
+        al.setSpacing(theme.SPACE)
         self._open_btn = btn("Open", "open")
         self._open_btn.clicked.connect(self._open)
-        al.addWidget(self._open_btn, 10)
+        al.addWidget(self._open_btn)
         pub = btn("Publish", "box")
         pub.clicked.connect(self.publish_requested.emit)
-        al.addWidget(pub, 10)
+        al.addWidget(pub)
         save = btn("Save version", "save", primary=True)
         save.clicked.connect(self.save_requested.emit)
-        al.addWidget(save, 14)
+        al.addWidget(save, 1)                 # the main action takes what is left
         lay.addWidget(actions)
 
     # ------------------------------------------------------------------
@@ -203,8 +205,10 @@ class Inspector(QWidget):
         head.setContentsMargins(18, 16, 18, 6)
         head.setSpacing(4)
         head.addWidget(label(kind.upper(), "insp-kind"))
-        t = label(title, "insp-title-mono" if mono_title else "insp-title")
+        t = label(breakable(title) if mono_title else title,
+                  "insp-title-mono" if mono_title else "insp-title")
         t.setWordWrap(True)
+        t.setToolTip(title)
         head.addWidget(t)
         tags = QHBoxLayout()
         tags.setSpacing(8)

@@ -226,7 +226,7 @@ class ExportPage(QWidget):
         line.setStyleSheet(f"background: {theme.LINE};")
         wl.addWidget(line)
         self.insp = QWidget()
-        self.insp.setFixedWidth(340)
+        self.insp.setFixedWidth(theme.INSPECTOR_W)
         self.insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.insp.setObjectName("insp")
         self.insp.setStyleSheet(f"#insp {{ background: {theme.PANEL}; }}")

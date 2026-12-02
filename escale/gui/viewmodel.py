@@ -374,4 +374,17 @@ class ProjectVM:
         cfg = self.project.config
         from escale.core.variables import project_resolution
         w, h = project_resolution(cfg)
-        return f"{self.abbr} · {cfg.get('fps', 24)} fps · {w} × {h}"
+        named = {(3840, 2160): "UHD", (4096, 2160): "4K DCI", (1920, 1080): "HD",
+                 (2048, 1080): "2K DCI", (2048, 858): "2K scope", (1280, 720): "720p"}
+        try:
+            size = named.get((int(w), int(h)), f"{w}×{h}")
+        except (TypeError, ValueError):
+            size = f"{w}×{h}"
+        return f"{self.abbr} · {cfg.get('fps', 24)} fps · {size}"
+
+    def subtitle_full(self) -> str:
+        """The same with the exact resolution (the tooltip)."""
+        cfg = self.project.config
+        from escale.core.variables import project_resolution
+        w, h = project_resolution(cfg)
+        return f"{self.name} · {self.abbr} · {cfg.get('fps', 24)} fps · {w} × {h}"

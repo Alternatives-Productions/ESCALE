@@ -39,12 +39,7 @@ def main() -> None:
     from escale.gui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication(sys.argv)
-    theme.register_fonts()
-    from qtpy.QtGui import QFont
-    font = QFont(theme.SANS)
-    font.setPixelSize(14)
-    app.setFont(font)
-    app.setStyleSheet(theme.stylesheet(14.5))
+    theme.apply(app, 14.5)       # exactly what the app does
 
     make_demo.build(DEMO)
     settings = core_user.load()

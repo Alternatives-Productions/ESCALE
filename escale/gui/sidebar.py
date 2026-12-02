@@ -15,7 +15,7 @@ from qtpy.QtWidgets import (
 )
 
 from escale.gui import icons, theme
-from escale.gui.widgets import Avatar, IconButton, clear_layout, label
+from escale.gui.widgets import edge, Avatar, ElidedLabel, IconButton, clear_layout, label
 
 # (page id, icon, label). Plugin pages slot in between HEAD and TAIL.
 PAGES_HEAD = [
@@ -226,7 +226,8 @@ class Sidebar(QWidget):
         name = label(pvm.name)
         name.setStyleSheet("font-weight: 800; font-size: 15px;")
         txt.addWidget(name)
-        sub = label(pvm.subtitle(), "dim")
+        sub = ElidedLabel(pvm.subtitle(), "dim")
+        proj.setToolTip(pvm.subtitle_full())
         sub.setStyleSheet(f"color: {theme.MUTE}; font-size: 11.5px;")
         txt.addWidget(sub)
         pl.addLayout(txt, 1)
@@ -242,7 +243,7 @@ class Sidebar(QWidget):
 
         # -- page nav
         nav_wrap = QWidget()
-        nav_wrap.setStyleSheet(f"border-bottom: 1px solid {theme.LINE};")
+        edge(nav_wrap, "bottom")
         self._nav = QVBoxLayout(nav_wrap)
         self._nav.setContentsMargins(12, 6, 12, 10)
         self._nav.setSpacing(2)
@@ -264,7 +265,7 @@ class Sidebar(QWidget):
 
         # -- user row
         user_wrap = QWidget()
-        user_wrap.setStyleSheet(f"border-top: 1px solid {theme.LINE};")
+        edge(user_wrap, "top")
         ul = QHBoxLayout(user_wrap)
         ul.setContentsMargins(16, 12, 12, 12)
         ul.setSpacing(10)
