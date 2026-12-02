@@ -679,6 +679,9 @@ class BrowserPage(QWidget):
         if vm is not None:
             crumbs.append({"label": "Assets" if vm.kind == "asset" else "Shots"})
             crumbs.append({"label": vm.sub, "mono": vm.kind == "shot"})
+            for part in str(getattr(vm.entity, "subfolder", "") or "").split("/"):
+                if part:                 # the sub-folders the asset is filed in
+                    crumbs.append({"label": part, "icon": "folder"})
             crumbs.append({"label": vm.name, "mono": True,
                            "icon": "cube" if vm.kind == "asset" else "clap"})
             if win.nav.get("dept"):

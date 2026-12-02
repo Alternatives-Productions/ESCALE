@@ -123,6 +123,6 @@ def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
         if project_path:
             from escale.core import prism
 
-            if prism.is_prism_project(project_path):     # offer to adopt it
+            if prism.locate(project_path) is not None:   # offer to adopt it
                 flow.landing._open_root(str(project_path))
     return app.exec()

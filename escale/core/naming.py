@@ -182,6 +182,41 @@ def validate_asset_name(name: str) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
+# Asset sub-folders  assets/<category>/<folder>/<folder>/<asset>
+# ---------------------------------------------------------------------------
+
+_FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]*$")
+MAX_FOLDER_DEPTH = 6        # sub-folders under a category, at most
+
+
+def validate_folder_name(name: str) -> tuple[bool, str]:
+    """A sub-folder that groups assets inside a category (``crowd``,
+    ``set_A``): letters, digits, ``_`` and ``-``. It must not read as an
+    asset name (``ADP_char_hero``) — that is how the two are told apart on
+    disk. Returns (is_valid, error_message)."""
+    name = str(name or "")
+    if not _FOLDER_RE.match(name):
+        return False, (f"Invalid folder name '{name}': letters, digits, - and _ only, "
+                       f"starting with a letter or a digit")
+    if validate_asset_name(name)[0]:
+        return False, f"'{name}' reads as an asset name: pick another folder name"
+    return True, ""
+
+
+def split_folder(path) -> list[str]:
+    """``"crowd/elite"`` (or with ``\\``) -> ``["crowd", "elite"]``, each part
+    validated. Raises :class:`NamingError`."""
+    parts = [p.strip() for p in str(path or "").replace("\\", "/").split("/") if p.strip()]
+    if len(parts) > MAX_FOLDER_DEPTH:
+        raise NamingError(f"Too many sub-folders (at most {MAX_FOLDER_DEPTH})")
+    for part in parts:
+        ok, why = validate_folder_name(part)
+        if not ok:
+            raise NamingError(why)
+    return parts
+
+
+# ---------------------------------------------------------------------------
 # Shot names  sq{####}_sh{####}
 # ---------------------------------------------------------------------------
 

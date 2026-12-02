@@ -365,14 +365,33 @@ class Landing(QWidget):
             QMessageBox.warning(self, "Open project", str(exc))
             return None
 
+    def _open_prism(self, picked: str):
+        """*picked* is not an ESCALE project: open it as a Prism project
+        (adopting it on the first time), or say that it is neither. The
+        pipeline folder of a project may be picked instead of the project."""
+        try:
+            root = core_prism.locate(picked)
+            if root is None:
+                QMessageBox.warning(
+                    self, "Open project",
+                    f"No project found in {picked}\n\n"
+                    "ESCALE looked for its own project_config.yaml and for a "
+                    "Prism project (pipeline.json, pipeline.yml or pipeline.ini "
+                    "in the project's pipeline folder) and found neither.\n"
+                    "Pick the project's top folder.")
+                return None
+            if core_prism.is_prism_project(root):
+                return self._adopt_prism(str(root))
+            return Project.load(root)                  # adopted earlier
+        except (EscaleError, OSError) as exc:
+            QMessageBox.warning(self, "Open project", str(exc))
+            return None
+
     def _open_root(self, root: str) -> None:
         try:
             project = Project.load(Path(root))
-        except ProjectNotFoundError as exc:
-            if not core_prism.is_prism_project(root):
-                QMessageBox.warning(self, "Open project", str(exc))
-                return
-            project = self._adopt_prism(root)
+        except ProjectNotFoundError:
+            project = self._open_prism(root)
             if project is None:
                 return
         except (EscaleError, OSError) as exc:

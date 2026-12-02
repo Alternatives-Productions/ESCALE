@@ -7,6 +7,7 @@ import importlib.util
 import json
 import py_compile
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -198,3 +199,31 @@ def test_startup_stays_off_after_a_start_that_died(tmp_path, monkeypatch):
     assert startup.interrupted()            # still off
     package.clear_startup_state()           # what switching the plugin on does
     assert startup.interrupted() == ""
+
+
+def test_a_cache_written_one_file_per_frame_is_read_as_a_sequence(show, tmp_path):
+    project, hero, shot = show
+    src = tmp_path / "frames"
+    src.mkdir()
+    frames = [src / f"smoke.{n:04d}.vdb" for n in (101, 102, 103)]
+    for f in frames:
+        f.write_text("v")
+    publish(shot, "usdFX", frames)                   # ESCALE names them smoke.0101_v001.vdb
+    result = library.resolve(project, library.entity_id(shot), "usdFX", "latest",
+                             library.LOP_EXTENSIONS)
+    assert result["file"].endswith("/smoke.$F4_v001.vdb"), result["file"]
+    assert result["sequence"] == {"name": "smoke.$F4_v001.vdb", "first": 101,
+                                  "last": 103, "count": 3}
+    assert result["path"].is_file() and result["label"].endswith("frames 101-103")
+    # the frame is found wherever it sits; a version shared by all is not a frame
+    files = [Path(f"/x/fire_v003.{n}.bgeo.sc") for n in (9, 10, 11)]
+    assert library.sequence_of(files[0], files)["name"] == "fire_v003.$F.bgeo.sc"
+    # one file, files of another kind, or files differing by more than a number: no sequence
+    assert library.sequence_of(Path("/x/a_v003.vdb"), [Path("/x/a_v003.vdb")]) is None
+    assert library.sequence_of(Path("/x/l1_v003.usd"), [Path("/x/l1_v003.usd"),
+                                                        Path("/x/l2_v003.usd")]) is None
+    assert library.sequence_of(Path("/x/a1_b1.vdb"), [Path("/x/a1_b1.vdb"),
+                                                      Path("/x/a2_b2.vdb")]) is None
+    single = library.resolve(project, library.entity_id(hero), "abcModeling", "latest",
+                             library.SOP_EXTENSIONS)
+    assert single["sequence"] is None and "$F" not in single["file"]

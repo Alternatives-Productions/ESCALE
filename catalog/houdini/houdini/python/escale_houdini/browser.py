@@ -223,23 +223,20 @@ class Browser(QtWidgets.QDialog):
         self.tree.blockSignals(True)
         self.tree.clear()
         chosen = None
+        folders: dict = {}
         for group, members in library.entities(self.project, self.kind):
             shown = [e for e in members
                      if not needle or needle in e.full_name.lower()
                      or needle in str(group).lower()]
             if not shown:
                 continue
-            parent = QtWidgets.QTreeWidgetItem([f"{group}  ({len(shown)})"])
-            parent.setFlags(Qt.ItemIsEnabled)
-            parent.setForeground(0, QtGui.QBrush(QtGui.QColor(MUTE)))
-            self.tree.addTopLevelItem(parent)
+            parent = self._folder_item(str(group), len(shown), folders)
             for entity in shown:
                 item = QtWidgets.QTreeWidgetItem([entity.full_name])
                 item.setData(0, _ROLE, entity)
                 parent.addChild(item)
                 if library.entity_id(entity) == keep:
                     chosen = item
-            parent.setExpanded(True)
         self.tree.blockSignals(False)
         if self.tree.topLevelItemCount() == 0:
             empty = QtWidgets.QTreeWidgetItem(
@@ -249,6 +246,29 @@ class Browser(QtWidgets.QDialog):
         if chosen is not None:
             self.tree.setCurrentItem(chosen)
         self._entity_changed()
+
+    def _folder_item(self, group: str, count: int, folders: dict):
+        """The tree item of a group. A group that is a path
+        (``LOOKDEV/Stylized``, the nested asset folders of a Prism project)
+        is a folder inside a folder; *folders* remembers the ones made."""
+        parent, path = None, ""
+        parts = [p for p in group.split("/") if p] or [group or "Assets"]
+        for i, part in enumerate(parts):
+            path = f"{path}/{part}" if path else part
+            item = folders.get(path)
+            if item is None:
+                last = i == len(parts) - 1
+                item = QtWidgets.QTreeWidgetItem([f"{part}  ({count})" if last else part])
+                item.setFlags(Qt.ItemIsEnabled)
+                item.setForeground(0, QtGui.QBrush(QtGui.QColor(MUTE)))
+                if parent is None:
+                    self.tree.addTopLevelItem(item)
+                else:
+                    parent.addChild(item)
+                item.setExpanded(True)
+                folders[path] = item
+            parent = item
+        return parent
 
     def _entity_changed(self) -> None:
         item = self.tree.currentItem()
@@ -373,8 +393,12 @@ class Browser(QtWidgets.QDialog):
             lines.append(info.comment)
         if note:
             lines.append(note)
+        sequence = library.sequence_of(path, info.files)
+        if sequence:
+            lines.append(f"{sequence['count']} frames, "
+                         f"{sequence['first']}-{sequence['last']}")
         self.details.setText("\n".join(lines))
-        self.summary.setText(path.name)
+        self.summary.setText(sequence["name"] if sequence else path.name)
 
     # -- in and out -----------------------------------------------------------
 

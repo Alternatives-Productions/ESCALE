@@ -23,6 +23,7 @@ from qtpy.QtWidgets import (
 
 from escale.core import layout as core_layout
 from escale.core import user_settings as core_user
+from escale.core import naming as core_naming
 from escale.gui import icons, theme
 from escale.gui.widgets import btn, FlowGridLayout, label, set_cls, vstr
 
@@ -284,16 +285,27 @@ class NamePreview(QFrame):
 
 
 class CreateAssetDialog(Modal):
-    """Category pills → camelCase name → optional variant → live preview."""
+    """Category pills → optional sub-folder → camelCase name → optional
+    variant → live preview. *folder* (``char/crowd``: a category then
+    sub-folders) pre-fills the category and the folder — the *New asset
+    here* entry of the sidebar's right-click menu."""
 
-    def __init__(self, parent, pvm):
+    def __init__(self, parent, pvm, folder: str = ""):
         super().__init__(parent, "New Asset", "Create")
         self.pvm = pvm
         self.result_data = None
         cats = [(c["code"], c["code"], c["hue"]) for c in pvm.categories]
-        self.cat = PillRow(cats, cats[0][0] if cats else "char")
+        where = [p for p in str(folder or "").split("/") if p]
+        first = where[0] if where and where[0] in [c[0] for c in cats] else (
+            cats[0][0] if cats else "char")
+        self.cat = PillRow(cats, first)
         self.cat.changed.connect(lambda _: self._sync())
         self.body.addWidget(field("Category", self.cat))
+        self.folder = line_edit("crowd/elite", mono=True)
+        self.folder.setText("/".join(where[1:]))
+        self.folder.textChanged.connect(lambda _: self._sync())
+        self.body.addWidget(field("Folder", self.folder,
+                                  "optional · a sub-folder of the category, made if new"))
         self.name = line_edit("battleTank", mono=True)
         self.name.textChanged.connect(lambda _: self._sync())
         self.body.addWidget(field("Name", self.name, "camelCase"))
@@ -317,6 +329,13 @@ class CreateAssetDialog(Modal):
         variant = self.variant.text()
         name_ok = bool(_CAMEL_RE.match(name))
         var_ok = variant == "" or bool(_VARIANT_RE.match(variant))
+        folder = self.folder.text().strip()
+        try:
+            core_naming.split_folder(folder)
+            folder_ok = True
+        except core_naming.NamingError:
+            folder_ok = False
+        mark_state(self.folder, "" if folder == "" else ("valid" if folder_ok else "invalid"))
         mark_state(self.name, "" if name == "" else ("valid" if name_ok else "invalid"))
         mark_state(self.variant,
                    "" if variant == "" else ("valid" if var_ok else "invalid"))
@@ -326,11 +345,12 @@ class CreateAssetDialog(Modal):
         if variant:
             parts.append((variant, var_ok, None))
         self.preview.set_parts(parts)
-        self.create.setEnabled(name_ok and var_ok)
+        self.create.setEnabled(name_ok and var_ok and folder_ok)
 
     def _create(self) -> None:
         self.result_data = {
             "category": self.cat.value(),
+            "subfolder": "/".join(core_naming.split_folder(self.folder.text())),
             "name": self.name.text(),
             "variant": self.variant.text() or None,
         }
