@@ -723,13 +723,12 @@ class BrowserPage(QWidget):
         started = sum(1 for s in vm.dept_status.values() if s not in INACTIVE)
         if not vm.dept_order:
             # nothing created yet: say so, and point at the one thing to do
-            planned = ", ".join(cap(d) for d in vm.dept_planned)
-            host.header("Departments", "none yet")
+            planned = " · ".join(cap(d) for d in vm.dept_planned)
+            host.header("Departments", "none yet · use Add department, bottom right")
             host.lay.addWidget(EmptyState(
-                "folder",
-                "A department appears here once it is created."
-                + (f" This project plans: {planned}." if planned else ""),
-                title="No department yet", pill_text="Add department, bottom right"))
+                "folder", "A department appears here once it is created.",
+                title="No department yet",
+                pill_text=f"Planned: {planned}" if planned else ""))
             host.lay.addStretch(1)
             self._add_row("Add department", self._request_dept)
             self._level_menu(host, [("Add department…", self._request_dept)])
