@@ -19,13 +19,28 @@ def asset(project):
     return Asset.create(project, "char", "spaceMarine")
 
 
-def test_all_todo_by_default(asset):
+def test_only_created_departments_are_listed(asset):
+    """A department of the project's plan shows once its folder exists
+    (decided 2026-12-02): a new asset lists none."""
+    plan = asset.project.config["departments"]["asset"]
+    assert status.dept_statuses(asset) == {}
+    assert status.existing_departments(asset) == []
+    assert status.planned_departments(asset) == plan
+    assert status.missing_departments(asset) == plan
+    asset.create_department("rigging")
+    asset.create_department("modeling")
+    asset.create_department("groom")                    # not in the plan
+    assert status.existing_departments(asset) == ["modeling", "rigging", "groom"]  # plan order first
+    assert status.missing_departments(asset) == [d for d in plan
+                                                 if d not in ("modeling", "rigging")]
     st = status.dept_statuses(asset)
-    assert set(st.values()) == {"todo"}
-    assert set(st) == set(asset.project.config["departments"]["asset"])
+    assert list(st) == ["modeling", "rigging", "groom"] and set(st.values()) == {"todo"}
+    # an explicit list is still honoured (a caller asking about the whole plan)
+    assert set(status.dept_statuses(asset, plan)) == set(plan)
 
 
 def test_versions_make_wip(asset):
+    asset.create_department("rigging")
     save_version(asset, "modeling", "main", ".hip")
     st = status.dept_statuses(asset)
     assert st["modeling"] == "wip"
@@ -59,6 +74,7 @@ def test_dept_overrides_lists_hand_set_statuses(asset):
 
 
 def test_every_protocol_status_can_be_forced(asset):
+    asset.create_department("modeling")
     for st in status.STATUSES:
         status.set_dept_status(asset, "modeling", st)
         assert status.dept_statuses(asset)["modeling"] == st
@@ -67,6 +83,8 @@ def test_every_protocol_status_can_be_forced(asset):
 
 def test_legacy_empty_reads_as_todo(asset):
     from escale.core.config import Config
+    asset.create_department("modeling")
+    asset.create_department("rigging")
     Config.set_entity_metadata(asset.path, {"dept_status": {"modeling": "empty",
                                                             "rigging": "bogus"}})
     assert status.dept_statuses(asset)["modeling"] == "todo"

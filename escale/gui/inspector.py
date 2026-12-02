@@ -137,8 +137,9 @@ class Inspector(QWidget):
         actions = QWidget()
         actions.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         edge(actions, "top")
+        actions.setFixedHeight(theme.FOOTER_H)     # level with the page's own footer
         al = QHBoxLayout(actions)
-        al.setContentsMargins(theme.GUTTER - 2, 12, theme.GUTTER - 2, 12)
+        al.setContentsMargins(theme.GUTTER - 2, 0, theme.GUTTER - 2, 0)
         al.setSpacing(theme.SPACE)
         self._open_btn = btn("Open", "open")
         self._open_btn.clicked.connect(self._open)

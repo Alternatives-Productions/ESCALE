@@ -153,3 +153,108 @@ def test_the_path_folds_its_middle_when_the_bar_is_narrow(app):
         if not button.isHidden():
             assert button.width() >= button.sizeHint().width()
     bar.close()
+
+
+@pytest.fixture
+def win(app, tmp_path):
+    from escale.core.entity import Asset
+    from escale.gui.main_window import MainWindow
+
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    Asset.create(project, "char", "aVeryLongAssetNameThatDoesNotFitTheFolderPanel")
+    window = MainWindow(project, core_user.load())
+    window.resize(1300, 800)
+    window.show()
+    _pump(app)
+    yield window
+    window.close()
+
+
+def test_the_folder_panel_can_be_dragged_wider_and_is_remembered(app, win):
+    grip = win.findChild(widgets.PanelGrip)
+    assert grip is not None and win.sidebar.width() == theme.SIDEBAR_W
+    grip.resized.emit(400)
+    grip.released.emit(400)
+    _pump(app)
+    assert win.sidebar.width() == 400
+    assert core_user.load()["ui"]["sidebar_w"] == 400          # kept for the next start
+    grip._width = 400
+    grip.mouseDoubleClickEvent(None)                           # back to the default
+    _pump(app)
+    assert win.sidebar.width() == theme.SIDEBAR_W
+    # the limits hold whatever the mouse does
+    grip._press_x, grip._press_w = 0.0, theme.SIDEBAR_W
+
+    class _Move:
+        def __init__(self, x): self._x = x
+        def globalPosition(self):
+            from qtpy.QtCore import QPointF
+            return QPointF(self._x, 0)
+
+    grip.mouseMoveEvent(_Move(5000))
+    assert win.sidebar.width() == theme.SIDEBAR_MAX
+    grip.mouseMoveEvent(_Move(-5000))
+    assert win.sidebar.width() == theme.SIDEBAR_MIN
+
+
+def test_page_and_panel_actions_sit_on_one_line(app, win):
+    """Add department (the page's footer) and Open / Publish / Save version
+    (the inspector's) share one height and one vertical position."""
+    from qtpy.QtCore import QPoint
+    from qtpy.QtWidgets import QPushButton
+
+    asset = win.pvm.assets[0]
+    win.select_entity(asset)
+    _pump(app)
+    buttons = {b.text(): b for b in win.findChildren(QPushButton) if b.isVisible()}
+    add, save = buttons["Add department"], None
+    for b in win.inspector.findChildren(QPushButton):
+        if b.text() == "Save version":
+            save = b
+    assert save is not None
+    y_add = add.mapTo(win, QPoint(0, 0)).y()
+    y_save = save.mapTo(win, QPoint(0, 0)).y()
+    assert abs(y_add - y_save) <= 1 and add.height() == save.height()
+    assert win.browser._footer.height() == theme.FOOTER_H
+
+
+def test_a_prism_project_shows_only_the_departments_that_exist(app, tmp_path):
+    import json
+
+    from escale.core import prism
+    from escale.gui.viewmodel import ProjectVM
+
+    root = tmp_path / "Show"
+    (root / "00_Pipeline").mkdir(parents=True)
+    (root / "00_Pipeline" / "pipeline.json").write_text(json.dumps({}))
+    (root / "03_Production/Assets/hero/Scenefiles/mod/Modeling").mkdir(parents=True)
+    (root / "03_Production/Assets/hero/Scenefiles/surf").mkdir(parents=True)
+    (root / "03_Production/Assets/sword/Scenefiles/rig").mkdir(parents=True)
+    (root / "03_Production/Assets/empty/Export").mkdir(parents=True)
+    project = prism.adopt(root)
+    assert sorted(project.asset_departments) == ["mod", "rig", "surf"]   # the project's union
+    pvm = ProjectVM(project)
+    shown = {a.name: list(a.dept_order) for a in pvm.assets}
+    assert shown == {"empty": [], "hero": ["mod", "surf"], "sword": ["rig"]}
+    assert {a.name: a.dept_planned for a in pvm.assets}["sword"] == ["mod", "surf"]
+
+
+def test_a_protocol_asset_shows_only_created_departments_and_proposes_the_plan(app, win):
+    from escale.gui.dialogs import NewDepartmentDialog
+    from qtpy.QtWidgets import QPushButton
+
+    asset = win.pvm.assets[0]
+    plan = win.pvm.project.asset_departments
+    assert asset.dept_order == [] and asset.dept_planned == plan
+    win.select_entity(asset)
+    _pump(app)
+    texts = [b.text() for b in win.findChildren(QPushButton) if b.isVisible()]
+    assert "Add department" in texts                      # the way forward is on screen
+    dialog = NewDepartmentDialog(win, asset.full_name, "asset", [], planned=plan)
+    dialog.plan.set_value(plan[1], emit=True)             # one click on a planned department
+    assert dialog.name.text() == plan[1] and dialog.create.isEnabled()
+    assert dialog.scope.value() == "entity"
+    dialog.reject()
+    asset.entity.create_department(plan[1])
+    asset.invalidate()
+    assert asset.dept_order == [plan[1]] and plan[1] not in asset.dept_planned

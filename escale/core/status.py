@@ -77,14 +77,36 @@ def _published_departments(entity) -> set:
     return out
 
 
+def planned_departments(entity) -> list[str]:
+    """The project's departments for this kind of entity (asset / shot), in
+    the project's order — the *plan*, whether their folders exist or not."""
+    from escale.core.entity import is_asset
+
+    kind = "asset" if is_asset(entity) else "shot"
+    return [str(d) for d in entity.project.config.get("departments", {}).get(kind, [])]
+
+
+def existing_departments(entity) -> list[str]:
+    """The departments an asset or shot really has — the folders under its
+    scene files — in the project's order, then any other, alphabetically.
+    A department of the plan that was never created is **not** listed: it
+    appears once its folder exists (*Add department* proposes the plan)."""
+    on_disk = entity.list_departments()
+    planned = [d for d in planned_departments(entity) if d in on_disk]
+    return planned + [d for d in on_disk if d not in planned]
+
+
+def missing_departments(entity) -> list[str]:
+    """The departments of the plan this entity does not have yet."""
+    on_disk = set(entity.list_departments())
+    return [d for d in planned_departments(entity) if d not in on_disk]
+
+
 def dept_statuses(entity, departments: list[str] | None = None) -> dict[str, str]:
-    """Return ``{department: status}`` for *departments* (default: on disk +
-    project config order)."""
+    """Return ``{department: status}`` for *departments* (default: the
+    departments that exist in the entity's folder — :func:`existing_departments`)."""
     if departments is None:
-        kind = "asset" if entity.__class__.__name__ == "Asset" else "shot"
-        configured = entity.project.config.get("departments", {}).get(kind, [])
-        on_disk = entity.list_departments()
-        departments = list(configured) + [d for d in on_disk if d not in configured]
+        departments = existing_departments(entity)
 
     meta = Config.get_entity_metadata(entity.path)
     overrides = meta.get("dept_status") if isinstance(meta, dict) else {}

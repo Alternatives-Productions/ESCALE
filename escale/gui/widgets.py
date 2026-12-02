@@ -280,6 +280,58 @@ class DragOut:
         self._drag_press_pos = None
 
 
+class PanelGrip(QWidget):
+    """The right edge of a side panel: drag it to make the panel wider or
+    narrower, double-click to put it back. It *is* the panel's border line
+    (1 px, brighter under the mouse), so nothing new appears on screen.
+    Emits ``resized(width)`` while dragging and ``released(width)`` at the
+    end (the moment to remember it)."""
+
+    resized = Signal(int)
+    released = Signal(int)
+
+    def __init__(self, width: int, minimum: int, maximum: int, default: int,
+                 background: str, parent=None):
+        super().__init__(parent)
+        self._width, self._min, self._max, self._default = width, minimum, maximum, default
+        self._press_x = self._press_w = None
+        self.setFixedWidth(5)
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+        self.setToolTip("Drag to resize · double-click to reset")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(
+            f"PanelGrip {{ background: {background}; border-right: 1px solid {theme.LINE}; }}"
+            f"PanelGrip:hover {{ border-right: 2px solid {theme.LINE2}; }}")
+
+    @staticmethod
+    def _x(event) -> float:
+        return event.globalPosition().x() if hasattr(event, "globalPosition") \
+            else event.globalX()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_x, self._press_w = self._x(event), self._width
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._press_x is None:
+            return
+        width = int(self._press_w + (self._x(event) - self._press_x))
+        self._width = max(self._min, min(self._max, width))
+        self.resized.emit(self._width)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._press_x is not None:
+            self._press_x = None
+            self.released.emit(self._width)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self._press_x = None
+        self._width = self._default
+        self.resized.emit(self._width)
+        self.released.emit(self._width)
+
+
 def set_cls(widget: QWidget, cls: str) -> None:
     widget.setProperty("cls", cls)
 
