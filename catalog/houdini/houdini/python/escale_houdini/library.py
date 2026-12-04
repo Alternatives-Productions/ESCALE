@@ -469,3 +469,122 @@ def write_products(entity) -> list:
         return list(product_names(entity))
     except Exception:
         return []
+
+
+# -- the ESCALE menu: where a scene is, saving it into ESCALE --------------------
+
+SCENE_EXTENSIONS = (".hip", ".hiplc", ".hipnc")
+NOT_SET = ("You are not set in a project. Open a scene from ESCALE, or use "
+           "ESCALE > Save As in ESCALE... to put this one in an asset or a shot.")
+
+
+def where(scene_path="") -> dict:
+    """Where a scene is, in ESCALE's terms — its "oz": ``{"project",
+    "entity", "kind", "department", "task", "version", "set"}`` (``set`` =
+    it is inside an asset or a shot). Empty values for what does not apply;
+    read from where the file is, never remembered."""
+    out = {"project": None, "entity": None, "kind": "", "department": "", "task": "",
+           "version": "", "set": False, "scene": str(scene_path or "")}
+    found = core_context.context_of(scene_path) if scene_path else None
+    if found is None:
+        return out
+    out["project"] = found.project
+    out["entity"] = found.entity
+    out["kind"] = found.kind
+    out["department"] = found.department or ""
+    out["task"] = found.task or ""
+    out["version"] = str(getattr(found.version, "text", found.version) or "")
+    out["set"] = found.entity is not None
+    return out
+
+
+def where_lines(scene_path="") -> list[str]:
+    """What *Where am I?* prints: the project, the asset or shot, the
+    department, the task and the version of the open scene — or that it is
+    not set in a project."""
+    here = where(scene_path)
+    name = Path(str(scene_path)).name if scene_path else ""
+    if here["project"] is None:
+        return ["ESCALE - " + NOT_SET] + ([f"  Scene       {scene_path}"] if name else [])
+    project = here["project"]
+    lines = [f"ESCALE - where this scene is",
+             f"  Project     {project.name}   ({Path(project.root).as_posix()})"]
+    if not here["set"]:
+        lines.append("  This scene is in the project, but in no asset and no shot: use "
+                     "ESCALE > Save As in ESCALE... to put it in one.")
+    else:
+        entity = here["entity"]
+        if here["kind"] == "asset":
+            lines.append(f"  Asset       {entity.full_name}   ({entity.display_category})")
+        else:
+            lines.append(f"  Shot        {entity.full_name}   (sequence {entity.sequence})")
+        lines.append(f"  Department  {here['department'] or '- (not in a department folder)'}")
+        lines.append(f"  Task        {here['task'] or '-'}")
+        lines.append(f"  Version     {here['version'] or '- (not a versioned scene name)'}")
+    lines.append(f"  Scene       {name}")
+    return lines
+
+
+def departments_for(entity) -> list:
+    """``[(department, exists)]`` an asset or shot can be saved in: the ones
+    it has, then the ones of the project's plan it does not have yet."""
+    from escale.core import status
+
+    try:
+        have = list(status.existing_departments(entity))
+        plan = [d for d in status.planned_departments(entity) if d not in have]
+    except Exception:
+        have, plan = list(entity.list_departments()), []
+    return [(d, True) for d in have] + [(d, False) for d in plan]
+
+
+def tasks_for(entity, department: str) -> list[str]:
+    """The tasks a department already has (``main`` first when it has none)."""
+    from escale.core.entity import DEFAULT_TASK
+
+    try:
+        tasks = list(entity.list_tasks(department)) if department else []
+    except Exception:
+        tasks = []
+    return tasks or [DEFAULT_TASK]
+
+
+def plan_scene(entity, department: str, task: str, extension: str = ".hip",
+               step: str = "minor") -> dict:
+    """Where *Save As in ESCALE* / *Version up* will write: ``{"version",
+    "path", "name"}`` — nothing is created. Raises :class:`LibraryError` for
+    a department or task name the project's rules refuse."""
+    from escale.core import naming, versioning
+
+    department, task = str(department or "").strip(), str(task or "").strip()
+    if not department:
+        raise LibraryError("Pick a department")
+    if not task:
+        raise LibraryError("Pick a task, or type a new one (main)")
+    ok, why = naming.validate_department_name(department)
+    if not ok:
+        raise LibraryError(why)
+    if not getattr(entity.project, "is_prism", False) and not naming.validate_camel_case(task):
+        raise LibraryError(f"The task '{task}' must be camelCase: a lowercase letter "
+                           f"first, no space (main, blocking, lookA)")
+    extension = extension if extension in SCENE_EXTENSIONS else ".hip"
+    try:
+        version, path = versioning.plan_version(
+            entity, department, task, extension,
+            step if step in ("minor", "major") else "minor")
+    except Exception as exc:
+        raise LibraryError(str(exc)) from exc
+    return {"version": version, "path": path, "name": path.name}
+
+
+def record_scene(entity, department: str, task: str, version, comment: str = "",
+                 user: str = "") -> None:
+    """Note a scene Houdini just saved as a version (who, when, why)."""
+    from escale.core import versioning
+
+    try:
+        versioning.record_version(entity, department, task, version, comment, user)
+    except Exception as exc:
+        raise LibraryError(f"The scene is saved, but its note could not be written: {exc}") \
+            from exc
+

@@ -237,6 +237,40 @@ def get_next_version(entity, department: str, task: str,
     return FIRST_VERSION if latest is None else latest.bump(bump)
 
 
+def plan_version(entity, department: str, task: str, extension: str,
+                 bump: str = "minor") -> tuple[Version, Path]:
+    """What the next save of a task will be — its version and the full path
+    of its file — **without creating anything**. For a software that writes
+    the file itself (Houdini saving its own scene): plan, let it save there,
+    then :func:`record_version`."""
+    version = get_next_version(entity, department, task, bump)
+    if _prism(entity):
+        from escale.core import prism
+        filename = prism.scene_filename(entity, department, task, version, extension)
+    else:
+        filename = naming.build_scene_filename(
+            entity.full_name, department, task, version, extension)
+    return version, entity.scenefiles_path(department, task) / filename
+
+
+def record_version(entity, department: str, task: str, version, comment: str = "",
+                   user: str = "") -> None:
+    """Write who saved a version, when and why in the task folder's sidecar
+    (``versions: {v01.001: {...}}``) — the note every saved version has."""
+    directory = entity.scenefiles_path(department, task)
+    directory.mkdir(parents=True, exist_ok=True)
+    existing = Config.get_entity_metadata(directory)
+    versions = existing.get("versions")
+    if not isinstance(versions, dict):
+        versions = {}
+    versions[_version_key(version)] = {
+        "comment": comment,
+        "user": user,
+        "date": datetime.now().isoformat(),
+    }
+    Config.set_entity_metadata(directory, {"versions": versions})
+
+
 def save_version(
     entity,
     department: str,
@@ -253,33 +287,14 @@ def save_version(
     Copies *source_path* into place if provided, otherwise writes an empty
     file. Stores comment/user/date in the directory's sidecar.
     """
-    version = get_next_version(entity, department, task, bump)
-    if _prism(entity):
-        from escale.core import prism
-        filename = prism.scene_filename(entity, department, task, version, extension)
-    else:
-        filename = naming.build_scene_filename(
-            entity.full_name, department, task, version, extension)
-    directory = entity.scenefiles_path(department, task)
-    directory.mkdir(parents=True, exist_ok=True)
-    dest = directory / filename
+    version, dest = plan_version(entity, department, task, extension, bump)
+    dest.parent.mkdir(parents=True, exist_ok=True)
 
     if source_path is not None:
         shutil.copy2(Path(source_path), dest)
     else:
         dest.touch()
 
-    # Record metadata under versions/<v01.001> in the directory sidecar.
-    existing = Config.get_entity_metadata(directory)
-    versions = existing.get("versions")
-    if not isinstance(versions, dict):
-        versions = {}
-    versions[_version_key(version)] = {
-        "comment": comment,
-        "user": user,
-        "date": datetime.now().isoformat(),
-    }
-    Config.set_entity_metadata(directory, {"versions": versions})
-
+    record_version(entity, department, task, version, comment, user)
     log.info("saved version %s (%s)", dest, user or "no user")
     return dest

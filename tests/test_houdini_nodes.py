@@ -302,7 +302,7 @@ class _FakeHou:
 
     def __enter__(self):
         ours = ("escale_houdini.build", "escale_houdini.writer", "escale_houdini.importer",
-                "escale_houdini.packages")
+                "escale_houdini.packages", "escale_houdini.menu")
         self._old = {name: sys.modules.get(name) for name in ("hou",) + ours}
         sys.modules["hou"] = self.module
         for name in ours:
@@ -515,3 +515,108 @@ def test_package_nodes_run_without_houdini(show, tmp_path):
         node.values["entity"] = library.entity_id(shot)
         assert packages.update(node, quiet=True) is None
         assert "has no usdShotPackage yet" in node.values["status"]
+
+
+def test_the_menu_file_is_written_with_the_start_up_files(tmp_path):
+    import xml.dom.minidom
+
+    startup = package.write_startup(tmp_path / "hpath")
+    text = (startup / package.MENU_FILE).read_text()
+    doc = xml.dom.minidom.parseString(text)                       # valid XML
+    labels = [n.firstChild.data for n in doc.getElementsByTagName("label")]
+    assert labels == ["ESCALE", "Where am I?", "Save As in ESCALE...",
+                      "Save Version - Minor Up", "Save Version - Major Up"]
+    for action in ("where", "save_as", "minor", "major"):
+        assert f'_escale_menu.run("{action}")' in text
+    assert "help_menu" in text and package.MARKER in text
+    package.write_startup(tmp_path / "hpath")                     # repeatable
+
+
+def test_where_am_i_says_the_scene_s_place(show, tmp_path):
+    project, hero, shot = show
+    from escale.core.versioning import save_version
+
+    scene = save_version(hero, "lookdev", "main", ".hip")
+    lines = library.where_lines(scene)
+    text = "\n".join(lines)
+    assert lines[0] == "ESCALE - where this scene is"
+    assert f"Project     {project.name}" in text and f"Asset       {hero.full_name}" in text
+    assert "Department  lookdev" in text and "Task        main" in text
+    assert "Version     v01.001" in text
+    assert "Shot        " in "\n".join(
+        library.where_lines(save_version(shot, "lighting", "main", ".hip")))
+    # outside any project; inside the project but in no asset
+    outside = tmp_path / "elsewhere" / "test.hip"
+    assert library.where_lines(outside)[0].startswith("ESCALE - You are not set in a project")
+    assert library.where(outside)["set"] is False
+    loose = project.root / "untitled.hip"
+    assert "in no asset and no shot" in "\n".join(library.where_lines(loose))
+    assert not library.where(loose)["set"]
+
+
+def test_planning_a_scene_save(show):
+    project, hero, shot = show
+    from escale.core.versioning import save_version
+
+    save_version(hero, "lookdev", "main", ".hip")
+    plan = library.plan_scene(hero, "lookdev", "main", ".hip")
+    assert plan["version"].text == "v01.002" and plan["name"].endswith("lookdev_main_v01.002.hip")
+    assert not plan["path"].exists()                              # nothing is created
+    assert library.plan_scene(hero, "lookdev", "main", ".hiplc", "major")["name"].endswith(
+        "_v02.001.hiplc")
+    assert library.plan_scene(hero, "rig", "blocking")["version"].text == "v01.001"   # a new place
+    for dept, task, match in (("", "main", "Pick a department"), ("lookdev", "", "Pick a task"),
+                              ("lookdev", "My Task", "camelCase"), ("look dev", "main", "")):
+        with pytest.raises(library.LibraryError, match=match):
+            library.plan_scene(hero, dept, task)
+    have = dict(library.departments_for(hero))
+    assert have["lookdev"] is True and False in have.values()     # the plan's others: new
+    assert library.tasks_for(hero, "lookdev") == ["main"]
+    assert library.tasks_for(hero, "rig") == ["main"]
+
+
+def test_the_menu_saves_from_houdini_without_houdini(show, tmp_path, monkeypatch):
+    """Where am I, Save As (the save itself) and version up, with a stand-in Houdini."""
+    project, hero, shot = show
+    outside = tmp_path / "desktop" / "blockout.hip"
+    outside.parent.mkdir()
+    outside.write_text("scene")
+    with _FakeHou(outside) as fake:
+        from escale_houdini import menu, startup
+
+        monkeypatch.setattr(startup, "sync_project", lambda *a, **k: None)
+        hou = fake.module
+        hou.hipFile.isNewFile.return_value = False
+        hou.licenseCategory.return_value = hou.licenseCategoryType.Commercial
+
+        def save(file_name=None, **_k):
+            Path(file_name).write_text("scene")
+            hou.hipFile.path.return_value = str(file_name)
+        hou.hipFile.save.side_effect = save
+
+        assert menu.where()[0].startswith("ESCALE - You are not set in a project")
+        assert menu.version_up("minor") is None          # not in a task yet: said, nothing saved
+        assert not list(hero.path.rglob("*.hip"))
+
+        # Save As: the scene from the desktop becomes a version of hero / lookdev / main
+        result = menu._save(hero, "lookdev", "main", "minor", "from the desktop")
+        saved = result["path"]
+        assert saved.name == f"{hero.full_name}_lookdev_main_v01.001.hip" and saved.is_file()
+        assert saved.parent == hero.scenefiles_path("lookdev", "main")
+        from escale.core.versioning import list_versions
+        only = list_versions(hero, "lookdev", "main")
+        assert [(v.version.text, v.comment) for v in only] == [("v01.001", "from the desktop")]
+
+        # now it is set: Where am I says so, and version up works from there
+        assert f"Asset       {hero.full_name}" in "\n".join(menu.where())
+        hou.isUIAvailable.return_value = True            # the comment is asked in a small box
+        hou.ui.readInput.return_value = (0, "tweak")
+        assert menu.version_up("minor")["version"] == "v01.002"
+        assert list_versions(hero, "lookdev", "main")[-1].comment == "tweak"
+        assert menu.version_up("major")["version"] == "v02.001"
+        hou.ui.readInput.return_value = (1, "")           # Cancel: nothing saved
+        assert menu.version_up("minor") is None
+        assert [v.version.text for v in list_versions(hero, "lookdev", "main")] == [
+            "v01.001", "v01.002", "v02.001"]
+        menu.run("nonsense")                              # never raises into the menu
+        menu.run("where")

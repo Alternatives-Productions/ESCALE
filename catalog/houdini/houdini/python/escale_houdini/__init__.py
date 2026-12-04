@@ -12,6 +12,10 @@ switched on (see ``houdini_package.py`` next to ``plugin.py``):
   package of the scene's own asset or shot, by itself.
 - ``writer``   — what the ESC_write node does: write a publish at the right
   place, from the scene's context.
+- ``menu``     — what the ESCALE menu of Houdini's menu bar does: where am I,
+  save as in ESCALE, version up (the menu file itself is written by
+  ``houdini_package.py``).
+- ``place``    — the Save As window: asset or shot, department, task (Qt only).
 - ``build``    — makes the ESCALE nodes (a small .hda) with the user's own
   Houdini, so they fit its version and its license.
 - ``startup``  — run by Houdini when it starts: loads the nodes.
