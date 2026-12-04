@@ -54,6 +54,57 @@ except Exception as _exc:
 '''
 
 
+# -- the ESCALE menu of Houdini's menu bar ---------------------------------------
+# Houdini adds to its main menu whatever MainMenuCommon.xml it finds on its
+# path: the menu is there as soon as Houdini starts, with nothing to add by
+# hand (a shelf would have to be put in a shelf set first).
+MENU_FILE = "MainMenuCommon.xml"
+MENU_LABEL = "ESCALE"
+# (id, label, the action menu.run() gets) - None is a separator line
+MENU_ITEMS = (
+    ("escale_where", "Where am I?", "where"),
+    None,
+    ("escale_save_as", "Save As in ESCALE...", "save_as"),
+    ("escale_minor", "Save Version - Minor Up", "minor"),
+    ("escale_major", "Save Version - Major Up", "major"),
+)
+_MENU_SCRIPT = '''\
+import os, sys
+_h = os.environ.get("ESCALE_HOUDINI", "")
+for _p in (os.path.join(_h, "python") if _h else "", os.environ.get("ESCALE_ROOT", "")):
+    if _p and _p not in sys.path:
+        sys.path.append(_p)
+try:
+    from escale_houdini import menu as _escale_menu
+    _escale_menu.run("{action}")
+except Exception as _exc:
+    print("ESCALE: menu not available - %s: %s" % (type(_exc).__name__, _exc))
+'''
+
+
+def menu_xml() -> str:
+    """The menu file: one ESCALE menu before Help, one line per tool."""
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             f"<!-- {MARKER} -->",
+             "<mainMenu>", "  <menuBar>",
+             '    <subMenu id="escale_menu">',
+             f"      <label>{MENU_LABEL}</label>",
+             "      <insertBefore>help_menu</insertBefore>"]
+    for item in MENU_ITEMS:
+        if item is None:
+            lines.append("      <separatorItem/>")
+            continue
+        ident, text, action = item
+        lines += [f'      <scriptItem id="{ident}">',
+                  f"        <label>{text}</label>",
+                  "        <scriptCode><![CDATA[",
+                  _MENU_SCRIPT.format(action=action).rstrip("\n"),
+                  "]]></scriptCode>",
+                  "      </scriptItem>"]
+    lines += ["    </subMenu>", "  </menuBar>", "</mainMenu>", ""]
+    return "\n".join(lines)
+
+
 def plugin_houdini_dir() -> Path:
     """This plugin's ``houdini/`` folder."""
     return Path(__file__).resolve().parent / "houdini"
@@ -151,6 +202,10 @@ def write_startup(folder: Path | None = None) -> Path:
             target = libs / name
             if not target.is_file() or target.read_text(encoding="utf-8") != text:
                 target.write_text(text, encoding="utf-8")
+    menu = folder / MENU_FILE                    # the ESCALE menu of the menu bar
+    text = menu_xml()
+    if not menu.is_file() or menu.read_text(encoding="utf-8") != text:
+        menu.write_text(text, encoding="utf-8")
     return folder
 
 

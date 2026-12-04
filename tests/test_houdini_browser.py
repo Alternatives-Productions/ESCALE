@@ -62,3 +62,50 @@ def test_the_browser_opens_readable_and_remembers_its_size(app, tmp_path, monkey
     again = browser.Browser(project)
     assert (again.width(), again.height()) == kept
     again.reject()
+
+
+def test_the_save_as_window_picks_a_place(app, tmp_path, monkeypatch):
+    """Save As in ESCALE: asset or shot, department, task - and the name the
+    scene will get, said before anything is saved."""
+    from escale.core.entity import Shot
+    from escale.core.versioning import save_version
+    from escale_houdini import library, place
+
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    hero = Asset.create(project, "char", "hero")
+    Shot.create(project, 10, 10)
+    save_version(hero, "lookdev", "main", ".hip")
+    monkeypatch.setattr(browser, "ui_scale", lambda: 1.0)
+    monkeypatch.setattr(place, "_last_size", None)
+    picked = []
+    window = place.PlacePicker(project, extension=".hip", on_pick=picked.append)
+    assert not window.ok.isEnabled() and window.pick() is None      # nothing chosen yet
+    assert window.width() >= 700
+
+    # the scene's own place is pre-selected when it has one
+    window = place.PlacePicker(project, on_pick=picked.append, current={
+        "entity": library.entity_id(hero), "department": "lookdev", "task": "main"})
+    assert window._entity.full_name == hero.full_name
+    assert (window.department(), window.task()) == ("lookdev", "main")
+    assert window.summary.text().endswith("_lookdev_main_v01.002.hip") and window.ok.isEnabled()
+    window.step.setCurrentIndex(1)                                    # a new take
+    assert window.summary.text().endswith("_lookdev_main_v02.001.hip")
+    window.task_edit.setText("My Task")                               # not a task name
+    assert not window.ok.isEnabled() and "camelCase" in window.summary.text()
+    window.task_edit.setText("blocking")                              # a new task
+    window.step.setCurrentIndex(0)
+    assert window.summary.text().endswith("_lookdev_blocking_v01.001.hip")
+    # a department of the plan the asset does not have yet is offered as (new)
+    names = [window.dept_list.item(i).text() for i in range(window.dept_list.count())]
+    assert names[0] == "lookdev" and any(n.endswith("(new)") for n in names)
+    window.comment.setText("first pass")
+    window.accept_pick()
+    assert picked and picked[0]["department"] == "lookdev" and picked[0]["task"] == "blocking"
+    assert picked[0]["comment"] == "first pass" and picked[0]["step"] == "minor"
+    assert picked[0]["entity"].full_name == hero.full_name
+
+    # the shots
+    window = place.PlacePicker(project, on_pick=picked.append)
+    window.set_kind("shot")
+    assert window.tree.topLevelItemCount() == 1
+    window.reject()
