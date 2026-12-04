@@ -721,6 +721,7 @@ def btn(text: str = "", icon_name: str = "", primary: bool = False,
     """A button: plain, ``primary`` / ``accent`` (red), ``ghost`` (outline),
     ``good`` (green — a positive state such as the PUBLISH tag), ``sm``."""
     b = QPushButton(text)
+    b.setAutoDefault(False)      # in a dialog, Enter goes to the dialog (Modal.keyPressEvent)
     cls = ["btn2"]
     if primary:
         cls.append("primary")

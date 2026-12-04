@@ -398,7 +398,7 @@ def test_the_library_shows_and_renames_textures_off_the_rule(app, win, monkeypat
     dlg = lp.RenameTextureDialog(win, asset, item)
     assert dlg.values() == {"type": "DIFF", "resolution": "4K", "color_space": "ACEScg"}
     assert dlg.check() == (f"{good}.<UDIM>.tif", "") and dlg.go.isEnabled()
-    dlg.type_edit.setText("DIFF2")
+    dlg.type_edit.setText("diff 2")                         # not a name a map can have
     assert not dlg.go.isEnabled()
     dlg.type_edit.setText("SPCR")                           # the name says ACEScg: kept
     assert dlg.values()["color_space"] == "ACEScg" and dlg.go.isEnabled()
@@ -522,3 +522,112 @@ def test_colour_has_one_job_each(app, win):
     assert theme.ACCENT in row._selection_mark.styleSheet()
     widgets.mark_selected(row, False)
     assert not row._selection_mark.isVisibleTo(row)
+
+
+def test_the_rename_window_can_add_a_map_to_the_project(app, win, monkeypatch):
+    hero = next(a for a in win.pvm.assets)
+    asset = hero.entity
+    folder = asset.textures_path() / "v0001"
+    folder.mkdir(parents=True)
+    good = f"{asset.full_name}_4K_DIFF_ACEScg"
+    for name in (f"{good}.1001.tif", "_4K_DIFF2_ACEScg.1001.tif"):
+        (folder / name).write_text("t")
+    win.select_entity(hero)
+    win._tabs._pick("library")
+    _pump(app)
+    page, lp, library = _library(win)
+    level = page.level()
+    item = next(i for i in page._items if i.stray is not None)
+    dlg = lp.RenameTextureDialog(win, asset, item, maps=library.map_names(level))
+    dlg.show()
+    assert dlg.values()["type"] == "DIFF" and not dlg.go.isEnabled()      # DIFF 1001 is taken
+    dlg.type_edit.setText("DIFF2")                                        # a map that does not exist
+    assert dlg.is_new_map() and dlg.go.isEnabled() and dlg.go.text() == "Add DIFF2 and rename"
+    assert dlg.new_label.isVisibleTo(dlg) and "not a map yet" in dlg.meaning.text()
+    assert dlg.check() == (f"{asset.full_name}_4K_DIFF2_ACEScg.<UDIM>.tif", "")
+    assert dlg.values()["color_space"] == "ACEScg"                        # the name says so
+    for bad in ("diff2", "D", "TOOLONGNAME9"):
+        dlg.type_edit.setText(bad)
+        assert not dlg.is_new_map() and not dlg.go.isEnabled()
+    dlg.type_edit.setText("DIFF2")
+    dlg.new_label.setText("second base color")
+    values = dlg.values()
+    dlg.close()
+    assert values["new_map"] == "second base color"
+
+    class _Dialog:
+        def __init__(self, *a, **k):
+            self.result_data = values
+        def exec(self):
+            return 1
+
+    monkeypatch.setattr(lp, "RenameTextureDialog", _Dialog)
+    page._rename_stray(level, item)
+    _pump(app)
+    assert (folder / f"{asset.full_name}_4K_DIFF2_ACEScg.1001.tif").exists()
+    assert library.map_names(page.level())["DIFF2"] == "second base color"   # the project has it now
+    assert not [i for i in page._items if i.stray is not None]
+    from escale.core import textures
+    assert list(textures.texture_array(asset, "v0001").maps) == ["DIFF", "DIFF2"]
+
+
+def test_enter_approves_a_dialog(app, win):
+    """Typing a name and pressing Enter creates the asset or the shot — as
+    the red button would; it does nothing while the name is not valid."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+
+    from escale.gui import dialogs
+    from escale.gui.plugins_page import ConfirmDialog
+
+    dlg = dialogs.CreateAssetDialog(win, win.pvm)
+    dlg.show()
+    _pump(app)
+    assert dlg.primary_button() is dlg.create
+    QTest.keyClick(dlg.name, Qt.Key.Key_Return)                 # nothing typed: nothing happens
+    assert dlg.result_data is None and dlg.isVisible()
+    QTest.keyClicks(dlg.name, "newTank")
+    QTest.keyClick(dlg.name, Qt.Key.Key_Return)
+    assert dlg.result_data is not None and dlg.result_data["name"] == "newTank"
+    assert not dlg.isVisible()
+
+    # the numeric keypad's Enter, and after a pill was the last thing clicked
+    dlg = dialogs.CreateAssetDialog(win, win.pvm)
+    dlg.show()
+    _pump(app)
+    QTest.keyClicks(dlg.name, "otherTank")
+    pill = dlg.findChildren(dialogs.PillRow)[0]
+    first = next(iter(pill._buttons.values()))[0]
+    first.setFocus()
+    QTest.keyClick(first, Qt.Key.Key_Enter)
+    assert dlg.result_data is not None and not dlg.isVisible()
+
+    dlg = dialogs.CreateShotDialog(win, win.pvm)
+    dlg.show()
+    _pump(app)
+    QTest.keyClicks(dlg.seq, "40")
+    QTest.keyClick(dlg.seq, Qt.Key.Key_Return)                  # the shot number is still missing
+    assert dlg.result_data is None and dlg.isVisible()
+    QTest.keyClicks(dlg.shot, "10")
+    QTest.keyClick(dlg.shot, Qt.Key.Key_Return)
+    assert dlg.result_data == {**dlg.result_data, "sequence": 40, "shot": 10}
+    assert not dlg.isVisible()
+
+    # Enter on Cancel cancels; a destructive confirmation is never approved by Enter
+    dlg = dialogs.CreateShotDialog(win, win.pvm)
+    dlg.show()
+    _pump(app)
+    QTest.keyClicks(dlg.seq, "50")
+    QTest.keyClicks(dlg.shot, "10")
+    cancel = next(dlg.foot.itemAt(i).widget() for i in range(dlg.foot.count())
+                  if dlg.foot.itemAt(i).widget() is not None
+                  and dlg.foot.itemAt(i).widget() is not dlg.create)
+    cancel.setFocus()
+    QTest.keyClick(cancel, Qt.Key.Key_Return)
+    assert dlg.result_data is None and not dlg.isVisible()
+    confirm = ConfirmDialog(win, "Uninstall Tool", "Remove it?", "Uninstall")
+    confirm.show()
+    _pump(app)
+    QTest.keyClick(confirm, Qt.Key.Key_Return)
+    assert confirm.isVisible() and confirm.result() == 0
+    confirm.reject()

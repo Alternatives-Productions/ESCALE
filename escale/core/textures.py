@@ -77,6 +77,60 @@ class TextureArray:
         return list(self.maps)
 
 
+TYPES_KEY = "texture_types"           # project config: {"DIFF2": "second base color"}
+
+
+def project_texture_types(project) -> dict:
+    """The maps a project added to the convention's own: ``{token: what it
+    is}`` (``{"DIFF2": "second base color"}``), from its configuration."""
+    try:
+        raw = project.config.get(TYPES_KEY)
+    except AttributeError:
+        return {}
+    if isinstance(raw, dict):
+        pairs = raw.items()
+    elif isinstance(raw, (list, tuple)):
+        pairs = ((token, "") for token in raw)
+    else:
+        return {}
+    return {str(t): str(label or "") for t, label in pairs
+            if naming.is_custom_texture_type(str(t))}
+
+
+def texture_types(asset) -> dict:
+    """Every map *asset*'s textures may be: the convention's, then the ones
+    its project added (``{token: what it is}``)."""
+    return {**naming.TEXTURE_TYPES, **project_texture_types(getattr(asset, "project", None))}
+
+
+def add_texture_type(project, token: str, label: str = "") -> bool:
+    """Add a map to *project* (``DIFF2``, ``DIRT``…) and save its
+    configuration: from then on the naming rule reads it like one of its
+    own, in every asset. Capital letters and digits, a letter first, 2 to 8
+    characters. Returns False when the project already has it. Raises
+    :class:`TextureError` for a name that cannot be a map."""
+    token = str(token or "").strip()
+    if token in naming.TEXTURE_TYPES:
+        return False
+    if not naming.is_custom_texture_type(token):
+        raise TextureError(
+            f"'{token}' cannot be a map name: capital letters and digits, a letter "
+            f"first, 2 to 8 characters (DIFF2, DIRT) — or ISO_<name> for a mask")
+    have = project_texture_types(project)
+    if token in have and (not label or have[token] == label):
+        return False
+    have[token] = str(label or have.get(token, "")).strip()
+    project.config[TYPES_KEY] = have
+    project.save_config()
+    log.info("texture type %s added to project %s", token, getattr(project, "name", ""))
+    return True
+
+
+def _parse(asset, filename: str) -> dict:
+    """`naming.parse_texture_name`, knowing the maps the asset's project added."""
+    return naming.parse_texture_name(filename, project_texture_types(asset.project))
+
+
 def _res_k(res: str) -> int:
     return int(res[:-1])
 
@@ -152,7 +206,7 @@ def texture_array(asset, version="latest", resolution: str = "") -> TextureArray
         if f.suffix.lower() not in naming.TEXTURE_EXTENSIONS:
             continue
         try:
-            parsed = naming.parse_texture_name(f.name)
+            parsed = _parse(asset, f.name)
         except naming.NamingError as exc:
             array.warnings.append(f"skipped {f.name}: {exc}")
             continue
@@ -258,11 +312,11 @@ def _tile_of(stem: str) -> tuple[str, int | None]:
     return stem, None
 
 
-def _type_word(word: str) -> tuple[str, str]:
+def _type_word(word: str, extra=()) -> tuple[str, str]:
     """``(token, said)`` for one word of a name: an exact token, another
     software's name for a map, or a token with a number stuck to it."""
-    if word in naming.TEXTURE_TYPES:
-        return word, word
+    if word in naming.TEXTURE_TYPES or word in extra:
+        return word, word                            # the convention's, or the project's own
     low = word.lower()
     if low in _TYPE_WORDS:
         return _TYPE_WORDS[low], word
@@ -270,19 +324,20 @@ def _type_word(word: str) -> tuple[str, str]:
         return word.upper(), word                    # "diff", "Nrm"
     m = _NUMBERED_TYPE_RE.match(word)
     if m:
-        token, _said = _type_word(m.group(1))
+        token, _said = _type_word(m.group(1), extra)
         if token:
             return token, word                       # "DIFF2": most likely a DIFF
     return "", ""
 
 
-def guess_texture(filename: str, prefix: str = "") -> TextureGuess:
+def guess_texture(filename: str, prefix: str = "", extra=()) -> TextureGuess:
     """Read what a wrongly named texture most likely is: its resolution,
     map, colour space and tile — tolerant of other softwares' words
     (``BaseColor``, ``Roughness``), of pixel sizes (``4096``) and of a number
     stuck to the map (``DIFF2``). The words are read **from the right**, so
     an asset called ``metalCrate`` is not taken for a metalness map;
-    *prefix* (the asset's full name) is set aside when the name starts with it."""
+    *prefix* (the asset's full name) is set aside when the name starts with it;
+    *extra* are the maps the project added (read exactly, like the rule's own)."""
     stem, ext = _split_ext(Path(filename).name)
     stem, udim = _tile_of(stem)
     if prefix and stem.startswith(prefix + "_"):
@@ -313,11 +368,11 @@ def guess_texture(filename: str, prefix: str = "") -> TextureGuess:
             guess.texture_type = guess.said_type = f"ISO_{words[i]}"
             break
         if i > 0 and (i - 1) not in used:            # "Base_Color", "Specular_Roughness"
-            token, _said = _type_word(words[i - 1] + words[i])
+            token, _said = _type_word(words[i - 1] + words[i], extra)
             if token and (words[i - 1] + words[i]).lower() in _TYPE_WORDS:
                 guess.texture_type, guess.said_type = token, f"{words[i - 1]}_{words[i]}"
                 break
-        token, said = _type_word(words[i])
+        token, said = _type_word(words[i], extra)
         if token:
             guess.texture_type, guess.said_type = token, said
             break
@@ -331,7 +386,7 @@ def guess_texture(filename: str, prefix: str = "") -> TextureGuess:
 
 def default_color_space(asset, texture_type: str) -> str:
     """A colour map takes the project's colour space, a data map is ``raw``."""
-    if texture_type in COLOR_TYPES:
+    if str(texture_type or "").rstrip("0123456789") in COLOR_TYPES:      # DIFF2 is a colour too
         try:
             return str(asset.project.config.get("colorspace", "") or "ACEScg")
         except AttributeError:
@@ -340,10 +395,11 @@ def default_color_space(asset, texture_type: str) -> str:
 
 
 def texture_filename(asset, resolution: str, texture_type: str, color_space: str,
-                     udim=None, extension: str = ".tif") -> str:
+                     udim=None, extension: str = ".tif", allow=()) -> str:
     """The convention's name of one of *asset*'s textures:
     ``ADP_char_hero_4K_DIFF_ACEScg.1001.tif``. *udim* may be a tile number,
-    a token (``"<UDIM>"``) or None (a map without tiles). Raises
+    a token (``"<UDIM>"``) or None (a map without tiles). *allow*: map
+    names accepted on top of the project's (one about to be added). Raises
     :class:`TextureError` for a part the rule refuses."""
     resolution = str(resolution or "").strip().upper()
     texture_type = str(texture_type or "").strip()
@@ -351,9 +407,10 @@ def texture_filename(asset, resolution: str, texture_type: str, color_space: str
     extension = str(extension or "").lower()
     if not re.fullmatch(r"\d+K", resolution):
         raise TextureError(f"The resolution must be like 4K (got '{resolution}')")
-    if not naming.is_texture_type(texture_type):
+    if not naming.is_texture_type(
+            texture_type, [*project_texture_types(asset.project), *(allow or ())]):
         raise TextureError(f"'{texture_type}' is not a texture type "
-                           f"(DIFF, SPCR, NRM… or ISO_<name>)")
+                           f"(DIFF, SPCR, NRM… ISO_<name>, or a map added to the project)")
     if not _CS_OK_RE.match(color_space):
         raise TextureError(f"The colour space must be one word (got '{color_space}')")
     if extension not in naming.TEXTURE_EXTENSIONS:
@@ -379,7 +436,7 @@ class StrayTexture:
 
 def _why(asset, filename: str, guess: TextureGuess) -> str:
     try:
-        parsed = naming.parse_texture_name(filename)
+        parsed = _parse(asset, filename)
     except naming.NamingError:
         parsed = None
     if parsed is not None and _belongs(parsed, asset):
@@ -447,7 +504,7 @@ def stray_textures(asset, version="latest") -> list[StrayTexture]:
         deep = f.parent != folder
         if not deep:
             try:
-                if _belongs(naming.parse_texture_name(f.name), asset):
+                if _belongs(_parse(asset, f.name), asset):
                     continue                         # a texture of the array
             except naming.NamingError:
                 pass
@@ -460,7 +517,7 @@ def stray_textures(asset, version="latest") -> list[StrayTexture]:
         udims = tuple(u for u, _f in members if u is not None)
         tiled = len(udims) == len(members)
         first = members[0][1]
-        guess = guess_texture(first.name, asset.full_name)
+        guess = guess_texture(first.name, asset.full_name, project_texture_types(asset.project))
         sub = "" if parent == folder else parent.relative_to(folder).as_posix() + "/"
         stray = StrayTexture(
             name=sub + (f"{base}.{UDIM_TOKEN}{ext}" if tiled else first.name),
@@ -507,7 +564,7 @@ def rename_stray(asset, stray: StrayTexture, texture_type: str = "", resolution:
         if not other.is_file() or other.name in mine:
             continue
         try:
-            parsed = naming.parse_texture_name(other.name)
+            parsed = _parse(asset, other.name)
         except naming.NamingError:
             continue
         if _belongs(parsed, asset) and parsed["texture_type"] == texture_type \

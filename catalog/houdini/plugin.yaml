@@ -4,7 +4,7 @@ name: Houdini
 icon: flame
 color: "#F08A4B"        # the icon tile on the Plugins page
 description: Right-click in a task folder to create an empty Houdini scene (.hip / .hipnc / .hiplc) as a PROTOCOL version; double-click one to open it in Houdini — whatever version is installed. Also gives Houdini the ESCALE nodes, in SOPs and Solaris — ESC_import (browse and read the project's publishes), ESC_assetPackage and ESC_shotPackage (the package of the scene's asset or shot, found by itself) and ESC_write (write a publish at the right place). A scene opened from ESCALE knows its asset or shot. No page of its own.
-version: 0.4.0
+version: 0.4.1
 author: Alternatives Productions
 order: 5
 enabled: true

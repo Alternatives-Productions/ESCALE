@@ -16,7 +16,9 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
     QScrollArea,
@@ -62,7 +64,17 @@ class _FitScroll(QScrollArea):
 
 
 class Modal(QDialog):
-    """Frameless rounded modal, centered on the parent window."""
+    """Frameless rounded modal, centered on the parent window.
+
+    **Enter approves**: with the keyboard in a field, Enter (or Return)
+    presses the dialog's main button — the red one of its footer — exactly
+    as a click would, and does nothing while that button is greyed out (a
+    name still missing or wrong) — also right after a pill was clicked.
+    Enter on *Cancel*, when it has the keyboard, cancels. Escape cancels. A dialog that should not be
+    approved by a stray Enter sets ``enter_accepts = False`` (a destructive
+    confirmation), or narrows it in :meth:`enter_allowed`."""
+
+    enter_accepts = True
 
     def __init__(self, parent, title: str, eyebrow: str = "", wide: bool = False):
         super().__init__(parent)
@@ -120,9 +132,47 @@ class Modal(QDialog):
         self.foot.addStretch(1)
         lay.addLayout(self.foot)
 
+    def primary_button(self) -> QPushButton | None:
+        """The dialog's main action: the last coloured button of its footer
+        (*Create Asset*, *Publish*, *Rename*…)."""
+        found = None
+        for i in range(self.foot.count()):
+            widget = self.foot.itemAt(i).widget()
+            if isinstance(widget, QPushButton) and {"accent", "primary", "good"} & set(
+                    str(widget.property("cls") or "").split()):
+                found = widget
+        return found
+
+    def enter_allowed(self, focus) -> bool:
+        """May Enter approve the dialog while *focus* has the keyboard?"""
+        return True
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            focus = self.focusWidget()
+            primary = self.primary_button()
+            in_foot = any(self.foot.itemAt(i).widget() is focus
+                          for i in range(self.foot.count()))
+            if isinstance(focus, QPushButton) and in_foot and focus is not primary:
+                focus.click()                    # Enter on Cancel is Cancel
+            elif isinstance(focus, (QTextEdit, QPlainTextEdit)):
+                event.ignore()                   # a new line in a text box, nothing else
+            elif self.enter_accepts and primary is not None and primary.isEnabled() \
+                    and primary.isVisibleTo(self) and self.enter_allowed(focus):
+                primary.click()
+            # never Qt's own guess: it presses the first button it finds (the
+            # close cross, a pill), which is why Enter used to do nothing
+            return
+        super().keyPressEvent(event)
+
     def showEvent(self, event) -> None:
         """Centred on the parent window, never larger than the screen and
         never off it (a small laptop, Windows' display scaling)."""
+        # no button "takes" Enter for itself (Qt's auto-default): Enter is the
+        # dialog's to decide - see keyPressEvent
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+            button.setDefault(False)
         area = screen_area(self)
         limit = int(area.height() * theme.SCREEN_SHARE)
         self.setMaximumHeight(limit)
@@ -225,6 +275,7 @@ class PillRow(QWidget):
         self._buttons = {}
         for oid, text, hue in options:
             b = QPushButton(text)
+            b.setAutoDefault(False)              # in a dialog, Enter is not this pill's
             b.setFixedHeight(theme.CONTROL_H)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False, i=oid: self.set_value(i, emit=True))
@@ -650,8 +701,15 @@ class NewProjectDialog(Modal):
     will be scaffolded with (your default layout if you saved one, else THE
     PROTOCOL's), editable right here."""
 
+    def enter_allowed(self, focus) -> bool:
+        """Not while a folder of the layout is being typed: Enter there ends
+        the name, it must not create the project."""
+        editor = getattr(self, "editor", None)
+        return not (editor is not None and focus is not None and editor.isAncestorOf(focus))
+
     def __init__(self, parent, default_root: str = "", layout: dict | None = None):
         super().__init__(parent, "New Project", "Project", wide=True)
+        self.editor = None                       # built below (see enter_allowed)
         self.setFixedWidth(680)
         self.result_data = None
         grid = QHBoxLayout()

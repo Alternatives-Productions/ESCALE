@@ -30,36 +30,81 @@ _ROLE = Qt.UserRole
 
 BG, PANEL, PANEL2, LINE = "#1C1D21", "#222327", "#292A2F", "#34363C"
 INK, MUTE, FAINT, RED, RED_HOVER, OK = (
-    "#ECEDEF", "#A2A5AC", "#6E7178", "#E0252C", "#E9424E", "#5CBF6E")
+    "#ECEDEF", "#A2A5AC", "#8E9199", "#E0252C", "#E9424E", "#7DB58B")
 
-_STYLE = f"""
+def ui_scale() -> float:
+    """How much larger than one-to-one the window must be drawn. Houdini
+    scales its own interface (a 4K screen, the *Global UI Scale* preference)
+    and does **not** let Qt do it: a window sized in plain pixels comes out
+    tiny there. Houdini's own factor is used when it can be asked, else the
+    screen's; never less than 1."""
+    factors = [1.0]
+    try:
+        import hou
+        factors.append(float(hou.ui.globalScaleFactor()))
+    except Exception:                   # outside Houdini, or no interface
+        pass
+    try:
+        screen = QtWidgets.QApplication.primaryScreen()
+        factors.append(float(screen.logicalDotsPerInch()) / 96.0)
+    except Exception:
+        pass
+    return max(1.0, min(max(factors), 4.0))
+
+
+def stylesheet(scale: float = 1.0) -> str:
+    """The window's style, every size it names following *scale*. The plain
+    text keeps the size of the application it opens in (Houdini's own)."""
+    def px(n: int) -> int:
+        return max(1, int(round(n * scale)))
+
+    return f"""
 #escaleBrowser {{ background: {BG}; }}
 #escaleBrowser QLabel {{ color: {MUTE}; background: transparent; }}
-#escaleBrowser QLabel#title {{ color: {INK}; font-size: 15px; font-weight: 600; }}
-#escaleBrowser QLabel#eyebrow {{ color: {RED}; font-size: 10px; font-weight: 600; }}
-#escaleBrowser QLabel#head {{ color: {FAINT}; font-size: 10px; font-weight: 600; }}
+#escaleBrowser QLabel#title {{ color: {INK}; font-size: {px(15)}px; font-weight: 600; }}
+#escaleBrowser QLabel#eyebrow {{ color: {RED}; font-size: {px(10)}px; font-weight: 600; }}
+#escaleBrowser QLabel#head {{ color: {FAINT}; font-size: {px(10)}px; font-weight: 600; }}
 #escaleBrowser QLabel#summary {{ color: {INK}; }}
 #escaleBrowser QLabel#thumb {{ background: {PANEL}; border: 1px solid {LINE};
-    border-radius: 6px; color: {FAINT}; }}
+    border-radius: {px(6)}px; color: {FAINT}; }}
 #escaleBrowser QLineEdit, #escaleBrowser QComboBox {{ background: {PANEL};
-    border: 1px solid {LINE}; border-radius: 6px; padding: 5px 9px; color: {INK}; }}
+    border: 1px solid {LINE}; border-radius: {px(6)}px; padding: {px(5)}px {px(9)}px; color: {INK}; }}
 #escaleBrowser QLineEdit:focus {{ border-color: {RED}; }}
 #escaleBrowser QTreeWidget, #escaleBrowser QListWidget {{ background: {PANEL};
-    border: 1px solid {LINE}; border-radius: 6px; color: {INK}; outline: 0; }}
-#escaleBrowser QTreeWidget::item, #escaleBrowser QListWidget::item {{ padding: 4px 6px; }}
+    border: 1px solid {LINE}; border-radius: {px(6)}px; color: {INK}; outline: 0; }}
+#escaleBrowser QTreeWidget::item, #escaleBrowser QListWidget::item {{ padding: {px(4)}px {px(6)}px; }}
 #escaleBrowser QTreeWidget::item:selected, #escaleBrowser QListWidget::item:selected {{
-    background: rgba(224,37,44,0.22); color: {INK}; }}
+    background: rgba(255,255,255,0.11); color: {INK}; }}
 #escaleBrowser QTreeWidget::branch {{ background: {PANEL}; }}
 #escaleBrowser QPushButton {{ background: {PANEL2}; border: 1px solid {LINE};
-    border-radius: 6px; padding: 6px 14px; color: {INK}; }}
+    border-radius: {px(6)}px; padding: {px(6)}px {px(14)}px; color: {INK}; }}
 #escaleBrowser QPushButton:hover {{ border-color: {FAINT}; }}
-#escaleBrowser QPushButton:checked {{ background: {PANEL}; border-color: {RED}; }}
+#escaleBrowser QPushButton:checked {{ background: #34353B; border-color: {MUTE}; }}
 #escaleBrowser QPushButton#primary {{ background: {RED}; border-color: {RED};
     color: white; font-weight: 600; }}
 #escaleBrowser QPushButton#primary:hover {{ background: {RED_HOVER}; }}
 #escaleBrowser QPushButton#primary:disabled {{ background: rgba(224,37,44,0.3);
     border-color: transparent; color: rgba(255,255,255,0.45); }}
 """
+
+
+BASE_SIZE = (1100, 660)        # the window at scale 1, before the screen has its say
+SCREEN_MIN = (0.58, 0.62)      # … never less than this share of the screen
+SCREEN_MAX = (0.92, 0.90)      # … and never more
+
+
+def window_size(scale: float, available=None) -> tuple[int, int]:
+    """The size the window opens at: its base size at the interface's
+    scale, at least a good half of the screen (so it is usable even when the
+    scale could not be read), never larger than the screen."""
+    w, h = BASE_SIZE[0] * scale, BASE_SIZE[1] * scale
+    if available is not None and available[0] > 0 and available[1] > 0:
+        w = min(max(w, available[0] * SCREEN_MIN[0]), available[0] * SCREEN_MAX[0])
+        h = min(max(h, available[1] * SCREEN_MIN[1]), available[1] * SCREEN_MAX[1])
+    return int(w), int(h)
+
+
+_last_size = None              # what the artist resized it to, for the session
 
 _RULE_TEXT = {
     library.RULE_PUBLISH: "Follow the PUBLISH tag",
@@ -85,8 +130,10 @@ class Browser(QtWidgets.QDialog):
         self.setObjectName("escaleBrowser")
         self.setWindowTitle(title)
         self.setWindowFlags(self.windowFlags() | Qt.Tool)
-        self.setStyleSheet(_STYLE)
-        self.resize(980, 560)
+        self.scale = ui_scale()
+        self.setStyleSheet(stylesheet(self.scale))
+        self.setSizeGripEnabled(True)
+        self._thumb_size = (self._px(THUMB_W), self._px(THUMB_H))
         self.project = project
         self.extensions = extensions
         self.on_pick = on_pick
@@ -95,13 +142,46 @@ class Browser(QtWidgets.QDialog):
         self._products = []
         self._build()
         self._restore(current or {})
+        self._place()
+
+    # -- size ---------------------------------------------------------------
+
+    def _px(self, n: int) -> int:
+        return max(1, int(round(n * self.scale)))
+
+    def _screen_rect(self):
+        """The usable area of the screen the window opens on (the parent's)."""
+        try:
+            parent = self.parentWidget()
+            screen = parent.screen() if parent is not None else None
+            screen = screen or QtWidgets.QApplication.primaryScreen()
+            return screen.availableGeometry()
+        except Exception:
+            return None
+
+    def _place(self) -> None:
+        """Open at a readable size, in the middle of the screen."""
+        rect = self._screen_rect()
+        available = (rect.width(), rect.height()) if rect is not None else None
+        w, h = _last_size or window_size(self.scale, available)
+        if available is not None:
+            w, h = min(w, available[0]), min(h, available[1])
+        self.setMinimumSize(min(self._px(760), w), min(self._px(460), h))
+        self.resize(w, h)
+        if rect is not None:
+            self.move(rect.x() + (rect.width() - w) // 2, rect.y() + (rect.height() - h) // 2)
+
+    def done(self, result) -> None:
+        global _last_size
+        _last_size = (self.width(), self.height())      # kept while Houdini runs
+        super().done(result)
 
     # -- layout -----------------------------------------------------------
 
     def _build(self) -> None:
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(self._px(16), self._px(14), self._px(16), self._px(14))
+        root.setSpacing(self._px(10))
 
         top = QtWidgets.QHBoxLayout()
         titles = QtWidgets.QVBoxLayout()
@@ -112,7 +192,7 @@ class Browser(QtWidgets.QDialog):
         top.addLayout(titles)
         top.addStretch(1)
         self.projects = QtWidgets.QComboBox()
-        self.projects.setMinimumWidth(180)
+        self.projects.setMinimumWidth(self._px(180))
         self._fill_projects()
         self.projects.currentIndexChanged.connect(self._project_changed)
         top.addWidget(self.projects)
@@ -127,7 +207,7 @@ class Browser(QtWidgets.QDialog):
         root.addLayout(top)
 
         columns = QtWidgets.QHBoxLayout()
-        columns.setSpacing(10)
+        columns.setSpacing(self._px(10))
 
         left = QtWidgets.QVBoxLayout()
         self.search = QtWidgets.QLineEdit()
@@ -160,12 +240,12 @@ class Browser(QtWidgets.QDialog):
 
         side = QtWidgets.QVBoxLayout()
         self.thumb = _label("no preview", "thumb")
-        self.thumb.setFixedSize(THUMB_W, THUMB_H)
+        self.thumb.setFixedSize(*self._thumb_size)
         self.thumb.setAlignment(Qt.AlignCenter)
         side.addWidget(self.thumb)
         self.details = _label("")
         self.details.setWordWrap(True)
-        self.details.setFixedWidth(THUMB_W)
+        self.details.setFixedWidth(self._thumb_size[0])
         self.details.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         side.addWidget(self.details, 1)
         columns.addLayout(side, 0)
@@ -293,7 +373,8 @@ class Browser(QtWidgets.QDialog):
             self.thumb.setText("no preview")
             return
         self.thumb.setPixmap(pixmap.scaled(
-            THUMB_W - 2, THUMB_H - 2, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self._thumb_size[0] - 2, self._thumb_size[1] - 2, Qt.KeepAspectRatio,
+            Qt.SmoothTransformation))
 
     # -- column 2: products -------------------------------------------------
 

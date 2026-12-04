@@ -138,3 +138,40 @@ def test_nothing_of_a_set_disappears(hero):
     done = textures.rename_stray(asset, deep)
     assert done[0][1] == folder / "ADP_char_spaceMarine_4K_NRM_raw.1001.tif"
     assert list(textures.texture_array(asset, "v0001").maps) == ["DIFF", "NRM"]
+
+
+def test_a_project_can_add_its_own_map(hero):
+    """DIFF2 is not in the convention: once added to the project, the rule
+    reads it everywhere — the array, the guess, the rename."""
+    asset, folder = hero
+    project = asset.project
+    good = "ADP_char_spaceMarine_4K_DIFF_ACEScg"
+    _touch(folder, f"{good}.1001.tif", "_4K_DIFF2_ACEScg.1001.tif")
+    stray = textures.stray_textures(asset, "v0001")[0]
+    assert stray.guess.texture_type == "DIFF"                       # before: only the closest
+    with pytest.raises(textures.TextureError, match="not a texture type"):
+        textures.rename_stray(asset, stray, "DIFF2")
+
+    for bad in ("diff2", "D", "2DIFF", "DIFF_2", "TOOLONGNAME", "ISOX"):
+        with pytest.raises(textures.TextureError, match="cannot be a map name"):
+            textures.add_texture_type(project, bad)
+    assert textures.add_texture_type(project, "DIFF") is False      # the convention's own: nothing to add
+    assert textures.add_texture_type(project, "DIFF2", "second base color") is True
+    assert textures.add_texture_type(project, "DIFF2") is False     # once
+    assert textures.project_texture_types(Project.load(project.root)) == \
+        {"DIFF2": "second base color"}                              # saved with the project
+    assert list(textures.texture_types(asset))[-1] == "DIFF2" and "DIFF" in textures.texture_types(asset)
+
+    stray = textures.stray_textures(asset, "v0001")[0]
+    assert (stray.guess.texture_type, stray.guess.said_type) == ("DIFF2", "DIFF2")   # read exactly now
+    assert stray.reason == "does not start with ADP_char_spaceMarine"
+    assert stray.proposed == "ADP_char_spaceMarine_4K_DIFF2_ACEScg.<UDIM>.tif"       # a colour map
+    textures.rename_stray(asset, stray)
+    assert textures.stray_textures(asset, "v0001") == []
+    assert list(textures.texture_array(asset, "v0001").maps) == ["DIFF", "DIFF2"]    # own maps come last
+    # another project does not know it
+    from escale.core import naming
+    assert naming.is_texture_type("DIFF2", ["DIFF2"]) and not naming.is_texture_type("DIFF2")
+    with pytest.raises(naming.NamingError, match="Unknown texture type"):
+        naming.parse_texture_name("ADP_char_spaceMarine_4K_DIFF2_ACEScg.1001.tif")
+    assert naming.is_custom_texture_type("DIRT") and not naming.is_custom_texture_type("DIFF")
