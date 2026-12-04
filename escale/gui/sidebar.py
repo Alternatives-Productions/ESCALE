@@ -23,7 +23,7 @@ PAGES_HEAD = [
     ("export", "box", "Export"),
     ("media", "film", "Media"),
 ]
-# The Protocol page is hidden for now (Thomas, 2026-11-29): its code stays,
+# The Protocol page is hidden for now (decided 2026-11-29): its code stays,
 # turn this to True to bring its button and page back.
 SHOW_PROTOCOL = False
 
@@ -40,14 +40,14 @@ class NavItem(QPushButton):
         self.set_on(False)
 
     def set_on(self, on: bool) -> None:
-        self.setIcon(icons.icon(self._icon_name, theme.RED if on else theme.MUTE, 17))
+        self.setIcon(icons.icon(self._icon_name, theme.ACCENT if on else theme.MUTE, 17))
         self.setIconSize(QSize(17, 17))
         self.setStyleSheet(
-            f"QPushButton {{ background: {theme.RED_SOFT if on else 'transparent'};"
+            f"QPushButton {{ background: {theme.SELECT if on else 'transparent'};"
             f"color: {theme.INK if on else theme.MUTE}; border: none; border-radius: 8px;"
             f"padding: 7px 10px; font-weight: 600; text-align: left; }}"
             f"QPushButton:hover {{ background: "
-            f"{theme.RED_SOFT if on else theme.HOVER}; color: {theme.INK}; }}"
+            f"{theme.SELECT if on else theme.HOVER}; color: {theme.INK}; }}"
         )
 
 
@@ -110,10 +110,10 @@ class FolderRow(QWidget):
                 chev = chev.transformed(QTransform().rotate(90))
             self._chev.setPixmap(chev)
             icon_name = "folderOpen" if self._open else "folder"
-        color = theme.RED if self._on else (self._hue or theme.FAINT)
+        color = theme.ACCENT if self._on else (self._hue or theme.FAINT)   # the selection mark
         self._ico.setPixmap(icons.icon_pixmap(icon_name, color, 15))
         text_color = theme.INK if self._on else theme.MUTE
-        bg = theme.RED_SOFT if self._on else "transparent"
+        bg = theme.SELECT if self._on else "transparent"
         self.setStyleSheet(
             f"FolderRow {{ background: {bg}; border-radius: 7px; }}"
             + ("" if self._on else f"FolderRow:hover {{ background: {theme.HOVER}; }}"))

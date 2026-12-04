@@ -46,7 +46,7 @@ class TextPrompt(Modal):
             self.types = PillRow([(t, t, None) for t in PRIM_TYPES], PRIM_TYPES[0], mono=True)
             self.body.addWidget(field("Type", self.types, "Xform can move · Scope is a folder"))
         self.error = label("", "small")
-        self.error.setStyleSheet(f"color: {theme.RED_HOVER};")
+        self.error.setStyleSheet(f"color: {theme.DANGER};")
         self.body.addWidget(self.error)
         cancel = btn("Cancel", ghost=True)
         cancel.clicked.connect(self.reject)

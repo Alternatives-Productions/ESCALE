@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from qtpy.QtCore import QMimeData, QObject, QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
+from qtpy.QtCore import (QEvent, QMimeData, QObject, QPoint, QRect, QSize, Qt, QTimer, QUrl,
+                         Signal)
 from qtpy.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPixmap, QTransform
 from qtpy.QtWidgets import (
     QApplication,
@@ -438,6 +439,22 @@ def breakable(text: str) -> str:
     return "".join(out)
 
 
+def path_label(path, style: str = "") -> QLabel:
+    """A path shown in a panel: it wraps at every ``/`` and ``\\`` (Windows
+    paths have no space to break at, and an unbroken one pushed the panel's
+    cards out of the window), never asks for more width than it is given,
+    and keeps the real path as its tooltip."""
+    text = str(path)
+    lab = QLabel(breakable(text))
+    lab.setWordWrap(True)
+    lab.setToolTip(text)
+    lab.setMinimumWidth(0)
+    lab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    if style:
+        lab.setStyleSheet(style)
+    return lab
+
+
 def hline() -> QFrame:
     line = QFrame()
     line.setFixedHeight(1)
@@ -506,6 +523,45 @@ _PILL_COLORS = {"ok": theme.OK, "warn": theme.WARN, "faint": theme.MUTE,
 _PILL_QUIET = ("faint",) + theme.STATUS_QUIET   # no tint behind the text
 
 
+class SelectionMark(QFrame):
+    """The thin accent bar on the left edge of a selected row — with the
+    neutral lift behind the row (`theme.SELECT`), the whole of "selected".
+    It follows the row's height by itself."""
+
+    WIDTH = 3
+
+    def __init__(self, row: QWidget):
+        super().__init__(row)
+        self.setStyleSheet(f"background: {theme.ACCENT}; border: none; border-radius: 0;")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        row.installEventFilter(self)
+        self._fit()
+        self.show()
+
+    def _fit(self) -> None:
+        row = self.parentWidget()
+        if row is not None:
+            self.setGeometry(0, 0, self.WIDTH, max(row.height(), 1))
+            self.raise_()
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Resize:
+            self._fit()
+        return False
+
+
+def mark_selected(row: QWidget, on: bool) -> None:
+    """Show (or drop) the accent bar of a selected row."""
+    mark = getattr(row, "_selection_mark", None)
+    if on and mark is None:
+        row._selection_mark = SelectionMark(row)
+    elif mark is not None:
+        try:
+            mark.setVisible(on)
+        except RuntimeError:
+            row._selection_mark = SelectionMark(row) if on else None
+
+
 def _chip(widget: QLabel, height: int) -> None:
     """A chip keeps its own small height and width: left alone, a label in a
     table row stretches to the row's height and the tint becomes a slab."""
@@ -520,10 +576,15 @@ class Pill(QLabel):
     def __init__(self, text: str, kind: str = "faint", parent=None):
         super().__init__(parent)
         color = _PILL_COLORS.get(kind, theme.MUTE)
-        bg = theme.hexa(color, 0.14) if kind not in _PILL_QUIET else theme.PANEL2
-        self.setText(f"● {text}")
+        quiet = kind in _PILL_QUIET
+        # the colour is in the dot; the word stays in the ink, on a neutral
+        # ground - a column of statuses reads without shouting
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setText(f'<span style="color:{theme.FAINT if quiet else color};">●</span>'
+                     f"&thinsp;{text}")
         self.setStyleSheet(
-            f"color: {color}; background: {bg}; border-radius: {theme.PILL_H // 2}px;"
+            f"color: {theme.MUTE if quiet else theme.SOFT}; background: {theme.CHIP};"
+            f"border-radius: {theme.PILL_H // 2}px;"
             f"padding: 0 9px; font-weight: 700; font-size: 11px;"
         )
         _chip(self, theme.PILL_H)
@@ -588,7 +649,7 @@ class Tag(QLabel):
         super().__init__(text, parent)
         font = f'font-family: "{theme.MONO}";' if mono else ""
         self.setStyleSheet(
-            f"color: {color}; background: {theme.hexa(color, 0.14)};"
+            f"color: {color}; background: {theme.CHIP};"
             f"border-radius: {theme.RADIUS_SM}px; padding: 0 8px; font-weight: 700;"
             f"font-size: 11px; {font}"
         )
@@ -608,9 +669,9 @@ class LatestTag(QLabel):
     def __init__(self, parent=None):
         super().__init__("LATEST", parent)
         self.setStyleSheet(
-            f"color: white; background: {theme.RED}; border-radius: 5px;"
+            f"color: {theme.INK}; background: rgba(255,255,255,0.13); border-radius: 5px;"
             f"padding: 0 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
-        )
+        )   # neutral: "the newest" is a fact, not an alarm - PUBLISH is the one in colour
         _chip(self, theme.TAG_H - 2)
 
 
@@ -621,7 +682,7 @@ class PublishedTag(QLabel):
     def __init__(self, parent=None):
         super().__init__("PUBLISH", parent)
         self.setStyleSheet(
-            f"color: white; background: {theme.OK}; border-radius: 5px;"
+            f"color: {theme.ON_GREEN}; background: {theme.OK}; border-radius: 5px;"
             f"padding: 0 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
         )
         _chip(self, theme.TAG_H - 2)
@@ -697,8 +758,8 @@ class IconButton(QPushButton):
         self._sync()
 
     def _sync(self) -> None:
-        color = theme.RED if self._on else theme.MUTE
-        bg = theme.RED_SOFT if self._on else "transparent"
+        color = theme.INK if self._on else theme.MUTE
+        bg = theme.SELECT if self._on else "transparent"
         self.setIcon(icons.icon(self._name, color, self._size))
         self.setIconSize(QSize(self._size, self._size))
         self.setStyleSheet(
@@ -829,11 +890,11 @@ class TopTabs(QWidget):
     def _sync(self) -> None:
         for oid, (b, icon_name) in self._buttons.items():
             on = oid == self._value
-            b.setIcon(icons.icon(icon_name, theme.RED if on else theme.FAINT, 16))
+            b.setIcon(icons.icon(icon_name, theme.INK if on else theme.FAINT, 16))
             b.setIconSize(QSize(16, 16))
             b.setStyleSheet(
                 f"QPushButton {{ background: transparent; border: none;"
-                f"border-bottom: 2px solid {theme.RED if on else 'transparent'};"
+                f"border-bottom: 2px solid {theme.ACCENT if on else 'transparent'};"
                 f"border-top: 2px solid transparent;"
                 f"color: {theme.INK if on else theme.MUTE}; font-weight: 700;"
                 f"font-size: 15px; padding: 0 14px; }}"
@@ -1124,12 +1185,13 @@ class Tile(QFrame):
             self._sync()
 
     def _sync(self) -> None:
-        border = theme.RED if self._selected else theme.LINE
+        border = theme.SELECT_LINE if self._selected else theme.LINE
         width = 2 if self._selected else 1
         pad = 13 if self._selected else 14
         self.layout().setContentsMargins(pad, pad, pad, pad)
         self.setStyleSheet(
-            f"Tile {{ background: {theme.PANEL}; border: {width}px solid {border};"
+            f"Tile {{ background: {theme.PANEL2 if self._selected else theme.PANEL};"
+            f"border: {width}px solid {border};"
             f"border-radius: 12px; }}"
             f"Tile:hover {{ background: {theme.PANEL2}; }}"
         )
@@ -1247,7 +1309,7 @@ class PathBar(QWidget):
             is_last = i == last
             color = theme.INK if is_last else theme.MUTE
             if item.get("icon"):
-                b.setIcon(icons.icon(item["icon"], theme.RED if is_last else theme.FAINT, 14))
+                b.setIcon(icons.icon(item["icon"], theme.MUTE if is_last else theme.FAINT, 14))
                 b.setIconSize(QSize(14, 14))
             font = f'font-family: "{theme.MONO}"; font-size: 12.5px;' if item.get("mono") else ""
             b.setStyleSheet(

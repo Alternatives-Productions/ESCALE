@@ -46,6 +46,8 @@ from escale.gui.widgets import (
     GroupHeader,
     KVRow,
     label,
+    mark_selected,
+    path_label,
     LatestTag,
     PathBar,
     swap_widget,
@@ -156,9 +158,10 @@ class MediaRow(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(48)
         self.setStyleSheet(
-            f"MediaRow {{ background: {theme.RED_SOFT if selected else 'transparent'};"
+            f"MediaRow {{ background: {theme.SELECT if selected else 'transparent'};"
             f"border-bottom: 1px solid {theme.LINE}; }}"
             + ("" if selected else f"MediaRow:hover {{ background: {theme.HOVER}; }}"))
+        mark_selected(self, selected)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(*_ROW_MARGINS)
         lay.setSpacing(_ROW_SPACING)
@@ -167,7 +170,7 @@ class MediaRow(QFrame):
         ico = QLabel()
         ico.setFixedSize(_ICON_W, _ICON_H)
         ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ico.setPixmap(icons.icon_pixmap("film", theme.RED if selected else hue, 16))
+        ico.setPixmap(icons.icon_pixmap("film", theme.INK if selected else hue, 16))
         lay.addWidget(ico)
         self.icon_label = ico
         name_wrap = QHBoxLayout()
@@ -756,7 +759,7 @@ class MediaPage(QWidget):
         card.setStyleSheet(
             f"#mv2 {{ background: {theme.PANEL2};"
             f"border: {2 if picked else 1}px solid "
-            f"{'rgba(224,37,44,0.4)' if latest else theme.LINE};"
+            f"{theme.SELECT_LINE if picked else theme.LINE};"
             f"border-radius: 10px; }}")
         cl = QVBoxLayout(card)
         cl.setContentsMargins(12, 12, 12, 12)
@@ -782,9 +785,8 @@ class MediaPage(QWidget):
             msg = label(v.comment, "dim small")
             msg.setWordWrap(True)
             cl.addWidget(msg)
-        path_box = QLabel(str(v.path))
-        path_box.setWordWrap(True)
-        path_box.setStyleSheet(
+        path_box = path_label(
+            v.path,
             f'font-family: "{theme.MONO}"; font-size: 10.5px;'
             f"color: {theme.FAINT}; background: {theme.BG};"
             f"border-radius: 6px; padding: 6px 8px;")

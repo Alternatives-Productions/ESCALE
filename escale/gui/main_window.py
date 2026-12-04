@@ -625,7 +625,7 @@ class MainWindow(QMainWindow):
 
     def create_custom_identifier(self):
         """Media page → New identifier → Custom… (or the Publish media
-        dialog's *New identifier…*): an identifier of Thomas's own, saved in
+        dialog's *New identifier…*): an identifier of the studio's own, saved in
         the project for every asset and shot, then its folder here. Returns
         the name, or None."""
         vm = self.entity
@@ -969,7 +969,7 @@ class MainWindow(QMainWindow):
         self.render()
 
     def create_custom_product(self):
-        """Export page → New product → Custom…: a product type of Thomas's
+        """Export page → New product → Custom…: a product type of the studio's
         own, saved in the project config for every {asset|shot}, then its
         folder on this entity. Returns the new name, or None."""
         vm = self.entity

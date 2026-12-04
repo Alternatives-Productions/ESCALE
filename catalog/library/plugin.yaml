@@ -4,7 +4,7 @@ name: Library
 icon: layers
 color: "#E2B34A"        # the icon tile on the Plugins page
 description: Resources kept beside the work — HDRIs, texture packs, scans, references — per asset, shot, sequence or for the whole project. Import by copy or by link, tag them, drag them into your software.
-version: 0.2.0
+version: 0.3.0
 author: Alternatives Productions
 order: 10
 enabled: true

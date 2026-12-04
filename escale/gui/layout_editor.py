@@ -55,7 +55,7 @@ class _Row(QWidget):
         lay.setSpacing(8)
         ico = QLabel()
         ico.setFixedSize(16, 16)
-        ico.setPixmap(icons.icon_pixmap("folder", theme.RED if role else theme.FAINT, 14))
+        ico.setPixmap(icons.icon_pixmap("folder", theme.BLUE if role else theme.FAINT, 14))
         lay.addWidget(ico)
         if editable:
             self.edit = QLineEdit(name)

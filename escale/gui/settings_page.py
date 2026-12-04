@@ -425,7 +425,7 @@ class SettingsPage(QWidget):
         self._layout_editor.changed.connect(self._layout_changed)
         sec.addWidget(self._layout_editor)
         self._layout_problems = label("", "small")
-        self._layout_problems.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self._layout_problems.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
         self._layout_problems.setWordWrap(True)
         self._layout_problems.hide()
         sec.addWidget(self._layout_problems)

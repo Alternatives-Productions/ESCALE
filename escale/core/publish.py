@@ -11,7 +11,7 @@ publish opens a new folder and starts again at ``_v001``. Older publishes
 
 The catalog is THE PROTOCOL's two tables below (vault note *Publishes*),
 extended per project by ``project_config.yaml`` → ``product_types`` (custom
-types Thomas adds from the Export page), and any folder already on disk
+types the studio adds from the Export page), and any folder already on disk
 counts too — the folders are the database.
 """
 

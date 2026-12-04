@@ -132,9 +132,10 @@ class PluginCard(QFrame):
         self.setObjectName("plugCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(CARD_H)
-        border = theme.RED if selected else theme.LINE
+        border = theme.SELECT_LINE if selected else theme.LINE
         self.setStyleSheet(
-            f"#plugCard {{ background: {theme.PANEL}; border: 1px solid {border};"
+            f"#plugCard {{ background: {theme.PANEL2 if selected else theme.PANEL};"
+            f"border: 1px solid {border};"
             f"border-radius: 12px; }}"
             + ("" if selected else f"#plugCard:hover {{ border-color: {theme.LINE2}; }}"))
 
@@ -599,7 +600,7 @@ class PluginsPage(QWidget):
             return go
         if state == "update":
             go = btn("Update" if small else f"Update to {offer.version}", "download",
-                     sm=small, primary=True)
+                     sm=small, primary=not small)
             go.setToolTip(f"{info.version} → {offer.version}")
             go.clicked.connect(lambda _=False, r=row: self.install(r))
             return go
@@ -624,7 +625,7 @@ class PluginsPage(QWidget):
                         dim=info is not None and not enabled)
         error = self._error(row)
         if error:
-            banner.chip, banner.chip_color = "ERROR", theme.RED_HOVER
+            banner.chip, banner.chip_color = "ERROR", theme.DANGER
         elif state == "update":
             banner.chip, banner.chip_color = f"UPDATE {offer.version}", theme.WARN
         elif info is not None and not enabled:
@@ -753,7 +754,7 @@ class PluginsPage(QWidget):
         if res is None:
             color, said = theme.FAINT, "not read yet"
         elif res.error:
-            color, said = theme.RED_HOVER, str(res.error)
+            color, said = theme.DANGER, str(res.error)
         else:
             n = len(res.offers)
             color, said = theme.OK, f"{n} plugin{'s' if n != 1 else ''}"
@@ -768,7 +769,7 @@ class PluginsPage(QWidget):
         row.addWidget(dot, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(ElidedLabel(store.source_label(loc)), 1)
         what = label(said, "small")
-        what.setStyleSheet(f"color: {theme.RED_HOVER if res is not None and res.error else theme.FAINT};")
+        what.setStyleSheet(f"color: {theme.DANGER if res is not None and res.error else theme.FAINT};")
         row.addWidget(what)
         return box
 
@@ -822,7 +823,7 @@ class PluginsPage(QWidget):
         if error:
             err = label(error, "small")
             err.setWordWrap(True)
-            err.setStyleSheet(f"color: {theme.RED_HOVER};")
+            err.setStyleSheet(f"color: {theme.DANGER};")
             body.addWidget(err)
         lay.addLayout(body)
 

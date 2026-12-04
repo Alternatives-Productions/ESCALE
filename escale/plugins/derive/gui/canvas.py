@@ -51,7 +51,7 @@ CATEGORY_HUES = {
     "Prim": "#5CBF6E",
     "Output": "#F08A4B",
 }
-STATUS_COLORS = {"error": theme.RED, "warning": theme.WARN}
+STATUS_COLORS = {"error": theme.DANGER, "warning": theme.WARN}
 WIRE = "#5D6068"
 
 
@@ -148,10 +148,11 @@ class NodeItem(QGraphicsObject):
         color = hue(self.category)
         rect = QRectF(0, 0, NODE_W, self.height)
         selected = self.isSelected()
-        pen = QPen(QColor(theme.RED) if selected else QColor(255, 255, 255, 36),
+        # selected: a bright neutral outline - red is kept for what went wrong
+        pen = QPen(QColor(theme.INK) if selected else QColor(255, 255, 255, 36),
                    2.0 if selected else 1.0)
         if not selected and self.status == "error":
-            red = QColor(theme.RED)
+            red = QColor(theme.DANGER)
             red.setAlphaF(0.7)
             pen = QPen(red, 1.4, Qt.PenStyle.DashLine)
         painter.setPen(pen)
@@ -218,7 +219,7 @@ class NodeItem(QGraphicsObject):
             cy = HEAD_H + i * ROW_H + ROW_H / 2 + 4
             n = self.link_counts.get(port, 0)
             if required and not n:
-                painter.setPen(QColor(theme.RED_HOVER))
+                painter.setPen(QColor(theme.DANGER))
                 text = f"{text}  *"
             else:
                 painter.setPen(QColor(theme.INK if n else theme.MUTE))
@@ -290,9 +291,9 @@ class EdgeItem(QGraphicsPathItem):
     def paint(self, painter: QPainter, option, widget=None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self.isSelected():
-            color, width = QColor(theme.RED), 2.4
+            color, width = QColor(theme.INK), 2.6
         elif self._hover:
-            color, width = QColor(theme.INK), 2.0
+            color, width = QColor(theme.SOFT), 2.0
         else:
             color, width = QColor(WIRE), 1.8
         painter.setPen(QPen(color, width))

@@ -66,7 +66,7 @@ class _PrimDrop(QObject):
         return False
 
 STATUS_TEXT = {"ok": ("Cooked", theme.OK), "warning": ("Cooked with warnings", theme.WARN),
-               "error": ("Failed", theme.RED), "blocked": ("Waiting", theme.MUTE)}
+               "error": ("Failed", theme.DANGER), "blocked": ("Waiting", theme.MUTE)}
 _PRODUCT_PARAMS = {("import_publish", "product"), ("write", "product")}
 
 
@@ -301,7 +301,7 @@ class ParamPanel(QWidget):
                          if port.required else ("not connected", "faint small"))
             empty = label(text, cls)
             if port.required:
-                empty.setStyleSheet(f"color: {theme.RED_HOVER};")
+                empty.setStyleSheet(f"color: {theme.DANGER};")
             lay.addWidget(empty)
         for i, src in enumerate(sources):
             lay.addWidget(self._link_row(name, port, src, i, len(sources)))
@@ -322,7 +322,7 @@ class ParamPanel(QWidget):
         go.setStyleSheet(
             f'QPushButton {{ background: transparent; border: none; color: {theme.INK};'
             f'font-family: "{theme.MONO}"; font-size: 12.5px; text-align: left; padding: 3px 2px; }}'
-            f"QPushButton:hover {{ color: {theme.RED_HOVER}; }}")
+            f"QPushButton:hover {{ color: {theme.DANGER}; }}")
         go.clicked.connect(lambda _=False, s=src: self.node_clicked.emit(s))
         rl.addWidget(go, 1)
 
@@ -630,7 +630,7 @@ class ParamPanel(QWidget):
         if name is None:
             line = QLabel(report.headline())
             line.setWordWrap(True)
-            color = theme.RED if report.errors else (theme.WARN if any(
+            color = theme.DANGER if report.errors else (theme.WARN if any(
                 m.level == "warning" for m in report.messages) else theme.OK)
             line.setStyleSheet(f"color: {color}; font-weight: 600;")
             box.addWidget(line)
@@ -693,14 +693,14 @@ class ParamPanel(QWidget):
             go.setStyleSheet(
                 f'QPushButton {{ background: transparent; border: none; color: {theme.INK};'
                 f'font-family: "{theme.MONO}"; font-weight: 600; text-align: left; padding: 0; }}'
-                f"QPushButton:hover {{ color: {theme.RED_HOVER}; }}")
+                f"QPushButton:hover {{ color: {theme.DANGER}; }}")
             go.clicked.connect(lambda _=False, n=name: self.node_clicked.emit(n))
             lay.addWidget(go)
         if plan is None:
             why = report.errors.get(name) or (
                 f"waiting on {report.blocked.get(name)}" if status == "blocked" else "not planned")
             w = label(why, "small")
-            w.setStyleSheet(f"color: {theme.RED_HOVER};")
+            w.setStyleSheet(f"color: {theme.DANGER};")
             w.setWordWrap(True)
             lay.addWidget(w)
             return box
