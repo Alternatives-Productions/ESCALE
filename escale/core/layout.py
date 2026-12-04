@@ -67,7 +67,7 @@ def validate(layout: dict) -> list[str]:
     for role, name in folders.items():
         if not valid_name(name):
             problems.append(f"'{name or '(empty)'}' is not a valid folder name for {role}")
-    for where, roles in (("root", ("pipeline", "production")),
+    for where, roles in (("root", ("pipeline", "production", "library")),
                          ("production", ("assets", "shots")),
                          ("entity", ("scenefiles", "export", "playblasts", "renders", "textures"))):
         names = [folders[r] for r in roles]
@@ -180,7 +180,7 @@ def apply(project, new_layout: dict) -> list[str]:
 
     # 1. role folders — rename, keeping the old name on refusal
     cur = copy.deepcopy(old)          # what is on disk right now, as we go
-    for role in ("pipeline", "production"):
+    for role in ("pipeline", "production", "library"):
         if not _rename(root / cur["folders"][role], root / new["folders"][role],
                        report, role):
             new["folders"][role] = cur["folders"][role]

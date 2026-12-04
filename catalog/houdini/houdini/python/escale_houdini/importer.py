@@ -1,4 +1,4 @@
-"""What the ESCALE Importer node's buttons do. Runs inside Houdini.
+"""What the ESC_import node's buttons do. Runs inside Houdini.
 
 - **Browse ESCALE…** opens the browser window; the pick is written into the
   node's plain parameters (Entity, Product, Version) and the file is read.
@@ -48,25 +48,32 @@ def _set(node, name, value) -> None:
 def _message(text: str, error: bool = False) -> None:
     if hou.isUIAvailable():
         hou.ui.displayMessage(
-            text, title="ESCALE Importer",
+            text, title="ESC_import",
             severity=hou.severityType.Error if error else hou.severityType.Message)
     else:
-        print(f"ESCALE Importer: {text}")
+        print(f"ESC_import: {text}")
+
+
+def read(node, project, result: dict) -> dict:
+    """Make the node read what a rule resolved to: the file, the line saying
+    what it is, and the primitive path the first time."""
+    _use_project(project)
+    _set(node, "file", result["file"])
+    _set(node, "status", result["label"])
+    prim = node.parm("primpath")
+    if prim is not None and prim.unexpandedString() in ("", "/$OS"):
+        prim.set("/" + result["entity"].name)
+    return result
 
 
 def apply(node, project, entity_id: str, product: str, rule: str) -> dict:
     """Write a pick into the node and read its file."""
     result = library.resolve(project, entity_id, product, rule, extensions_for(node))
-    _use_project(project)
-    with hou.undos.group("ESCALE Importer"):
+    with hou.undos.group("ESC_import"):
         _set(node, "entity", entity_id)
         _set(node, "product", product)
         _set(node, "version", rule)
-        _set(node, "file", result["file"])
-        _set(node, "status", result["label"])
-        prim = node.parm("primpath")
-        if prim is not None and prim.unexpandedString() in ("", "/$OS"):
-            prim.set("/" + result["entity"].name)
+        read(node, project, result)
     return result
 
 

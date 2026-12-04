@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from qtpy.QtCore import QMimeData, QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
+from qtpy.QtCore import QMimeData, QObject, QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 from qtpy.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPixmap, QTransform
 from qtpy.QtWidgets import (
     QApplication,
@@ -291,17 +291,25 @@ class PanelGrip(QWidget):
     released = Signal(int)
 
     def __init__(self, width: int, minimum: int, maximum: int, default: int,
-                 background: str, parent=None):
+                 background: str, left_of_panel: bool = False, parent=None):
+        """*left_of_panel*: the grip is the LEFT edge of a right-hand panel
+        (dragging it to the left makes the panel wider)."""
         super().__init__(parent)
         self._width, self._min, self._max, self._default = width, minimum, maximum, default
+        self._sign = -1 if left_of_panel else 1
         self._press_x = self._press_w = None
         self.setFixedWidth(5)
         self.setCursor(Qt.CursorShape.SplitHCursor)
         self.setToolTip("Drag to resize · double-click to reset")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        side = "left" if left_of_panel else "right"
         self.setStyleSheet(
-            f"PanelGrip {{ background: {background}; border-right: 1px solid {theme.LINE}; }}"
-            f"PanelGrip:hover {{ border-right: 2px solid {theme.LINE2}; }}")
+            f"PanelGrip {{ background: {background}; border-{side}: 1px solid {theme.LINE}; }}"
+            f"PanelGrip:hover {{ border-{side}: 2px solid {theme.LINE2}; }}")
+
+    def set_width(self, width: int) -> None:
+        """The panel was resized from elsewhere (another page's grip)."""
+        self._width = width
 
     @staticmethod
     def _x(event) -> float:
@@ -316,7 +324,7 @@ class PanelGrip(QWidget):
     def mouseMoveEvent(self, event) -> None:
         if self._press_x is None:
             return
-        width = int(self._press_w + (self._x(event) - self._press_x))
+        width = int(self._press_w + self._sign * (self._x(event) - self._press_x))
         self._width = max(self._min, min(self._max, width))
         self.resized.emit(self._width)
 
@@ -330,6 +338,64 @@ class PanelGrip(QWidget):
         self._width = self._default
         self.resized.emit(self._width)
         self.released.emit(self._width)
+
+
+class _RightPanels(QObject):
+    """The width every right-hand panel shares (Production's inspector, the
+    Export / Media / Variables panels, a plugin's): resize one, the others
+    follow. ``saved`` fires when a drag ends — the moment to remember it."""
+
+    changed = Signal(int)
+    saved = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.width = theme.INSPECTOR_W
+        self._panels: list = []          # (panel, grip)
+
+    def set_width(self, width: int, final: bool = False) -> None:
+        self.width = max(theme.INSPECTOR_MIN, min(theme.INSPECTOR_MAX, int(width)))
+        alive = []
+        for panel, grip in self._panels:
+            try:
+                panel.setFixedWidth(self.width)
+                grip.set_width(self.width)
+                alive.append((panel, grip))
+            except RuntimeError:         # a page that was rebuilt: forget it
+                continue
+        self._panels = alive
+        self.changed.emit(self.width)
+        if final:
+            self.saved.emit(self.width)
+
+    def grip_for(self, panel: QWidget, background: str | None = None) -> "PanelGrip":
+        """The grip to put just left of *panel*; the panel takes the shared
+        width now and whenever it changes."""
+        panel.setFixedWidth(self.width)
+        grip = PanelGrip(self.width, theme.INSPECTOR_MIN, theme.INSPECTOR_MAX,
+                         theme.INSPECTOR_W, background or theme.PANEL, left_of_panel=True)
+        grip.resized.connect(lambda w: self.set_width(w))
+        grip.released.connect(lambda w: self.set_width(w, final=True))
+        self._panels.append((panel, grip))
+        return grip
+
+
+_right_panels: _RightPanels | None = None
+
+
+def new_right_panels() -> _RightPanels:
+    """Start afresh (a new main window builds new pages) and return it."""
+    global _right_panels
+    _right_panels = _RightPanels()
+    return _right_panels
+
+
+def right_panels() -> _RightPanels:
+    """The one shared width of the right-hand panels (see `_RightPanels`)."""
+    global _right_panels
+    if _right_panels is None:
+        _right_panels = _RightPanels()
+    return _right_panels
 
 
 def set_cls(widget: QWidget, cls: str) -> None:
@@ -709,6 +775,69 @@ class ChipRow(QWidget):
                 f"font-size: 12px; }}"
                 f"QPushButton:hover {{ color: {theme.INK}; }}"
             )
+
+
+class TopTabs(QWidget):
+    """The main pages as tabs in the top bar (Production · Export · Media):
+    icon + name, a red line under the one that is open. ``value`` may be
+    ``""`` — none of them, when a plugin page or Settings is showing."""
+
+    changed = Signal(str)
+
+    def __init__(self, options: list[tuple[str, str, str]], value: str = "", parent=None):
+        super().__init__(parent)
+        self._value = value
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self._buttons: dict[str, tuple] = {}
+        self.set_options(options)
+
+    def set_options(self, options: list[tuple[str, str, str]]) -> None:
+        """(Re)build the tabs — a plugin switched on or off adds or removes
+        its own."""
+        lay = self.layout()
+        clear_layout(lay)
+        self._buttons = {}
+        for oid, icon_name, text in options:
+            b = QPushButton(text)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+            b.clicked.connect(lambda _=False, i=oid: self._pick(i))
+            self._buttons[oid] = (b, icon_name)
+            lay.addWidget(b)
+        if self._value not in self._buttons:
+            self._value = ""
+        self._sync()
+
+    def options(self) -> list[str]:
+        return list(self._buttons)
+
+    def value(self) -> str:
+        return self._value
+
+    def set_value(self, value: str) -> None:
+        if value != self._value:
+            self._value = value
+            self._sync()
+
+    def _pick(self, value: str) -> None:
+        self._value = value
+        self._sync()
+        self.changed.emit(value)        # also when it is the open one: back to it
+
+    def _sync(self) -> None:
+        for oid, (b, icon_name) in self._buttons.items():
+            on = oid == self._value
+            b.setIcon(icons.icon(icon_name, theme.RED if on else theme.FAINT, 16))
+            b.setIconSize(QSize(16, 16))
+            b.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: none;"
+                f"border-bottom: 2px solid {theme.RED if on else 'transparent'};"
+                f"border-top: 2px solid transparent;"
+                f"color: {theme.INK if on else theme.MUTE}; font-weight: 700;"
+                f"font-size: 15px; padding: 0 14px; }}"
+                + ("" if on else f"QPushButton:hover {{ color: {theme.INK}; }}"))
 
 
 class Seg2(QWidget):
@@ -1200,6 +1329,210 @@ class GroupHeader(QWidget):
         self._open = not self._open
         self._sync()
         self.toggled.emit(self._open)
+
+
+class OlderRow(QWidget):
+    """The line that stands for the older versions of a group: *4 older
+    versions*. One click shows or hides them. Every page folds its versions
+    the same way — the latest (and what is in use: a PUBLISH tag, the
+    selected one) stays in view, the history is one click away."""
+
+    toggled = Signal(bool)
+
+    def __init__(self, count: int, open_: bool, indent: int = 38,
+                 noun: str = "version", card: bool = False, parent=None):
+        super().__init__(parent)
+        self._open = open_
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(30)
+        self.setObjectName("olderRow")
+        frame = (f"border: 1px dashed {theme.LINE2}; border-radius: {theme.RADIUS}px;"
+                 if card else f"border-bottom: 1px solid {theme.LINE};")
+        self.setStyleSheet(
+            f"#olderRow {{ background: transparent; {frame} }}"
+            f"#olderRow:hover {{ background: {theme.HOVER}; }}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(indent, 0, 16, 0)
+        lay.setSpacing(8)
+        chev = icons.icon_pixmap("chev", theme.FAINT, 12)
+        if open_:
+            chev = chev.transformed(QTransform().rotate(90))
+        arrow = QLabel()
+        arrow.setPixmap(chev)
+        lay.addWidget(arrow)
+        plural = "" if count == 1 else "s"
+        text = label(f"{count} older {noun}{plural}" if not open_
+                     else f"Hide {count} older {noun}{plural}", "faint small")
+        lay.addWidget(text)
+        lay.addStretch(1)
+
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.toggled.emit(not self._open)      # last: the page rebuilds
+
+
+def fold(versions: list, keep) -> tuple[list, list]:
+    """Split *versions* (newest first) into what stays in view and the older
+    ones that fold away. The newest always stays; ``keep(version)`` says
+    which others do (a PUBLISH tag, the selected one)."""
+    shown, older = [], []
+    for i, version in enumerate(versions):
+        (shown if i == 0 or keep(version) else older).append(version)
+    return shown, older
+
+
+def small_pixmap(path, width: int, height: int) -> QPixmap | None:
+    """A small picture of an image file, decoded small (a 4K frame is not
+    loaded whole just to draw a thumbnail in a row). None if unreadable."""
+    from qtpy.QtGui import QImageReader
+    try:
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+        size = reader.size()
+        if size.isValid() and size.width() > 0 and size.height() > 0:
+            reader.setScaledSize(size.scaled(width * 2, height * 2,
+                                             Qt.AspectRatioMode.KeepAspectRatioByExpanding))
+        image = reader.read()
+    except Exception:
+        return None
+    if image.isNull():
+        return None
+    pix = QPixmap.fromImage(image).scaled(
+        width, height, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+        Qt.TransformationMode.SmoothTransformation)
+    x, y = max(0, (pix.width() - width) // 2), max(0, (pix.height() - height) // 2)
+    return pix.copy(x, y, width, height)
+
+
+# ---------------------------------------------------------------------------
+# Switch, clamped text
+# ---------------------------------------------------------------------------
+
+class Switch(QWidget):
+    """An on/off switch (a pill with a round thumb): green when on. A click,
+    or Space / Enter with the keyboard on it, flips it and emits
+    ``changed(on)``."""
+
+    changed = Signal(bool)
+    W, H = 34, 20
+
+    def __init__(self, on: bool = False, parent=None):
+        super().__init__(parent)
+        self._on = bool(on)
+        self.setFixedSize(self.W, self.H)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def is_on(self) -> bool:
+        return self._on
+
+    def set_on(self, on: bool) -> None:
+        """Set the state without emitting."""
+        self._on = bool(on)
+        self.update()
+
+    def flip(self) -> None:
+        self._on = not self._on
+        self.update()
+        self.changed.emit(self._on)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(local_pos(event)):
+            self.flip()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.flip()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(theme.OK if self._on else theme.LINE2))
+        p.drawRoundedRect(0, 0, self.W, self.H, self.H / 2, self.H / 2)
+        d = self.H - 6
+        x = self.W - d - 3 if self._on else 3
+        p.setBrush(QColor("#FFFFFF" if self._on else theme.MUTE))
+        p.drawEllipse(x, 3, d, d)
+        if self.hasFocus():
+            pen = p.pen()
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QColor(theme.INK))
+            p.drawRoundedRect(0.5, 0.5, self.W - 1, self.H - 1, self.H / 2, self.H / 2)
+            p.setPen(pen)
+        p.end()
+
+
+class ClampLabel(QWidget):
+    """Wrapped text held to a number of lines: what does not fit ends with
+    "…" (the full text is the tooltip). Always the height of its lines, so
+    cards that carry one line up whatever their text."""
+
+    def __init__(self, text: str, lines: int = 2, color: str | None = None,
+                 size: float = 12.5, parent=None):
+        super().__init__(parent)
+        self._text = " ".join(str(text or "").split())
+        self._lines = max(1, int(lines))
+        self._color = color or theme.MUTE
+        self._size = size
+        self.setToolTip(self._text)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(self._metrics().lineSpacing() * self._lines + 2)
+
+    def _font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(max(9, round(self._size)))
+        return font
+
+    def _metrics(self) -> QFontMetrics:
+        return QFontMetrics(self._font())
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(160, self.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(60, self.height())
+
+    def shown_lines(self, width: int | None = None) -> list[str]:
+        """The text as it is drawn at *width*: at most the lines allowed,
+        the last one cut with "…" when there is more."""
+        from qtpy.QtGui import QTextLayout
+
+        width = self.width() if width is None else width
+        font, metrics = self._font(), self._metrics()
+        layout = QTextLayout(self._text, font)
+        layout.beginLayout()
+        out: list[str] = []
+        while len(out) < self._lines:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(max(10, width))
+            start, length = line.textStart(), line.textLength()
+            last = len(out) == self._lines - 1
+            if last and start + length < len(self._text):
+                out.append(metrics.elidedText(self._text[start:], Qt.TextElideMode.ElideRight,
+                                              max(10, width)))
+            else:
+                out.append(self._text[start:start + length].rstrip())
+        layout.endLayout()
+        return out
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setFont(self._font())
+        p.setPen(QColor(self._color))
+        metrics = self._metrics()
+        y = metrics.ascent() + 1
+        for text in self.shown_lines():
+            p.drawText(0, y, text)
+            y += metrics.lineSpacing()
+        p.end()
 
 
 # ---------------------------------------------------------------------------

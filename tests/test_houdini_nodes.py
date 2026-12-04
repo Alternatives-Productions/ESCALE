@@ -208,11 +208,11 @@ def test_a_cache_written_one_file_per_frame_is_read_as_a_sequence(show, tmp_path
     frames = [src / f"smoke.{n:04d}.vdb" for n in (101, 102, 103)]
     for f in frames:
         f.write_text("v")
-    publish(shot, "usdFX", frames)                   # ESCALE names them smoke.0101_v001.vdb
+    publish(shot, "usdFX", frames)                   # ESCALE names them smoke_v001.0101.vdb
     result = library.resolve(project, library.entity_id(shot), "usdFX", "latest",
                              library.LOP_EXTENSIONS)
-    assert result["file"].endswith("/smoke.$F4_v001.vdb"), result["file"]
-    assert result["sequence"] == {"name": "smoke.$F4_v001.vdb", "first": 101,
+    assert result["file"].endswith("/smoke_v001.$F4.vdb"), result["file"]
+    assert result["sequence"] == {"name": "smoke_v001.$F4.vdb", "first": 101,
                                   "last": 103, "count": 3}
     assert result["path"].is_file() and result["label"].endswith("frames 101-103")
     # the frame is found wherever it sits; a version shared by all is not a frame
@@ -227,3 +227,291 @@ def test_a_cache_written_one_file_per_frame_is_read_as_a_sequence(show, tmp_path
     single = library.resolve(project, library.entity_id(hero), "abcModeling", "latest",
                              library.SOP_EXTENSIONS)
     assert single["sequence"] is None and "$F" not in single["file"]
+
+
+def test_esc_write_rules(show, tmp_path):
+    """The Houdini-free half of ESC_write: the format, the working name, and
+    filing what was written as a publish."""
+    project, hero, shot = show
+    assert library.write_extension("usdLookdev") == "usd"
+    assert library.write_extension("abcLayout") == "abc"
+    assert library.write_extension("bgeoFX") == "bgeo.sc"
+    assert library.write_extension("usdLookdev", "fbx") == "fbx"
+    assert library.write_extension("anything", "auto", lop=True) == "usd"      # Solaris: USD
+    for product, fmt, lop, match in (("maRigging", "auto", False, "Cannot tell the format"),
+                                     ("usdLookdev", "abc", True, "cannot be written from Solaris"),
+                                     ("usdLookdev", "exr", False, "cannot be written")):
+        with pytest.raises(library.LibraryError, match=match):
+            library.write_extension(product, fmt, lop)
+    assert library.write_name(hero, "usdLookdev", "usd") == f"{hero.full_name}_usdLookdev.usd"
+    assert library.write_name(hero, "bgeoFX", "bgeo.sc", frames=True) == \
+        f"{hero.full_name}_bgeoFX.$F4.bgeo.sc"
+    assert library.write_name(hero, "abcModeling", "abc", frames=True).endswith("abcModeling.abc")
+    assert library.next_write(hero, "usdModeling") == "v01.003"
+    assert library.next_write(hero, "usdModeling", "major") == "v02.001"
+
+    work = tmp_path / "work"
+    work.mkdir()
+    written = work / library.write_name(hero, "usdLookdev", "usd")
+    written.write_text("usd")
+    result = library.publish_written(project, hero, "usdLookdev", [written],
+                                     comment="first look", user="thomas", tag=True)
+    info = result["info"]
+    assert (info.version.text, info.comment, info.user, info.published) == \
+        ("v01.001", "first look", "thomas", True)
+    assert result["file"].startswith("$ESCALE_PROJECT/") and result["file"].endswith("_v001.usd")
+    assert info.files[0].parent == hero.export_path() / "usdLookdev" / "v01"
+    # a new product name is made on the way; a frame range comes back as $F
+    frames = []
+    for n in (1001, 1002, 1003):
+        f = work / f"{shot.full_name}_bgeoDebris.{n}.bgeo.sc"
+        f.write_text("g")
+        frames.append(f)
+    result = library.publish_written(project, shot, "bgeoDebris", frames)
+    assert result["file"].endswith("_bgeoDebris_v001.$F4.bgeo.sc") and result["version"] == "v01.001"
+    assert sorted(f.name for f in result["info"].files)[0].endswith("_bgeoDebris_v001.1001.bgeo.sc")
+    with pytest.raises(library.LibraryError, match="Nothing was written"):
+        library.publish_written(project, hero, "usdLookdev", [])
+
+
+def test_the_write_is_for_the_scene_s_own_entity(show):
+    project, hero, shot = show
+    from escale.core.versioning import save_version
+
+    scene = save_version(hero, "lookdev", "main", ".hip")
+    assert library.scene_entity(project, "", scene).full_name == hero.full_name
+    assert library.scene_entity(project, library.entity_id(shot), scene).full_name == \
+        shot.full_name                                           # the node's Entity wins
+    with pytest.raises(library.LibraryError, match="not inside an asset or shot"):
+        library.scene_entity(project, "", project.root / "untitled.hip")
+    assert "usdModeling" in library.write_products(hero)
+
+
+class _FakeHou:
+    """Just enough of Houdini's ``hou`` to run the node code as plain Python
+    (it accepts everything, so it only catches our own mistakes)."""
+
+    def __init__(self, scene):
+        from unittest import mock
+
+        self.module = mock.MagicMock(name="hou")
+        self.module.Error = type("Error", (Exception,), {})
+        self.module.OperationInterrupted = type("OperationInterrupted", (Exception,), {})
+        self.module.hipFile.path.return_value = str(scene)
+        self.module.isUIAvailable.return_value = False
+
+    def __enter__(self):
+        ours = ("escale_houdini.build", "escale_houdini.writer", "escale_houdini.importer",
+                "escale_houdini.packages")
+        self._old = {name: sys.modules.get(name) for name in ("hou",) + ours}
+        sys.modules["hou"] = self.module
+        for name in ours:
+            sys.modules.pop(name, None)
+        return self
+
+    def __exit__(self, *exc):
+        for name, old in self._old.items():
+            if old is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = old
+
+
+class _FakeWriteNode:
+    """An ESC_write node: its parameters, and inside nodes that 'write' by
+    making the file the node asks for."""
+
+    def __init__(self, lop=False, frames=(), **values):
+        self.values = {"entity": "", "product": "", "format": "auto", "step": "minor",
+                       "comment": "", "tag": 0, "trange": "current", "outfile": "",
+                       "status": "", "result": "", **values}
+        self.lop, self.frames, self.asked = lop, frames, []
+
+    def evalParm(self, name):                    # noqa: N802 - Houdini's name
+        return self.values[name]
+
+    evalParmAsString = evalParm                  # noqa: N815
+
+    def parm(self, name):
+        from unittest import mock
+
+        parm = mock.MagicMock()
+        parm.set.side_effect = lambda value: self.values.__setitem__(name, value)
+        return parm if name in self.values else None
+
+    def node(self, name):
+        from unittest import mock
+
+        if not name:
+            return None
+        self.asked.append(name)
+        inside = mock.MagicMock()
+
+        def press():
+            out = self.values["outfile"]
+            for frame in (self.frames or (1,)):
+                Path(out.replace("$F4", f"{frame:04d}")).write_text("data")
+        inside.parm.return_value.pressButton.side_effect = press
+        return inside
+
+
+def test_esc_write_runs_end_to_end_without_houdini(show):
+    """The button's whole path with a stand-in Houdini: context from the
+    scene, the right inside node, and a real publish in the export folder."""
+    project, hero, shot = show
+    from escale.core.versioning import save_version
+
+    scene = save_version(hero, "lookdev", "main", ".hip")
+    with _FakeHou(scene) as fake:
+        from escale_houdini import build, writer
+
+        fake.module.lopNodeTypeCategory.return_value = "Lop"
+        assert (build.IMPORT_TYPE, build.WRITE_TYPE) == ("ESC_import::1.0", "ESC_write::1.0")
+        assert set(library.WRITE_SOP) <= set(build.SOP_WRITERS)        # every format has a node
+        assert set(library.WRITE_LOP) <= set(build.LOP_WRITERS)
+        assert {t for t, _l in build.SOP_FORMATS} == {"auto", *library.WRITE_SOP} - {"usda", "usdc"}
+        assert len(build._write_parms(build.SOP_FORMATS)) > 10         # the interface builds
+
+        node = _FakeWriteNode(product="usdLookdev", comment="from houdini", tag=1)
+        node.type = lambda: type("T", (), {"category": lambda self: "Sop",
+                                           "name": lambda self: "ESC_write"})()
+        result = writer.write(node)
+        assert node.asked == ["write_usd"] and result["version"] == "v01.001"
+        assert node.values["outfile"] == "" and node.values["result"] == result["file"]
+        assert (result["info"].comment, result["info"].published) == ("from houdini", True)
+        assert result["info"].files[0].parent == hero.export_path() / "usdLookdev" / "v01"
+        assert "next v01.002" in node.values["status"] and hero.full_name in node.values["status"]
+
+        # another entity, one file per frame over a range
+        node = _FakeWriteNode(product="bgeoDebris", trange="range", frames=(1001, 1002),
+                              entity=library.entity_id(shot))
+        node.type = lambda: type("T", (), {"category": lambda self: "Sop",
+                                           "name": lambda self: "ESC_write"})()
+        result = writer.write(node)
+        assert node.asked == ["write_geometry"] and "$F4" in result["file"]
+        assert len(result["info"].files) == 2
+
+        # nothing chosen: said on the node, nothing written
+        node = _FakeWriteNode()
+        node.type = lambda: type("T", (), {"category": lambda self: "Sop",
+                                           "name": lambda self: "ESC_write"})()
+        assert writer.write(node) is None and node.asked == []
+        assert writer.entity_menu(node)[0] == "" and library.entity_id(hero) in writer.entity_menu(node)
+        assert "usdModeling" in writer.product_menu(node)
+    assert "hou" not in sys.modules or sys.modules["hou"] is not fake.module
+
+
+class _FakeParm:
+    def __init__(self, values, name):
+        self.values, self.name = values, name
+
+    def set(self, value):
+        self.values[self.name] = value
+
+    def unexpandedString(self):                  # noqa: N802 - Houdini's name
+        return str(self.values[self.name])
+
+
+class _FakeNode:
+    """A node with plain parameters and a type name."""
+
+    def __init__(self, type_name, category="Lop", **values):
+        self.values, self._type, self._category = values, type_name, category
+
+    def type(self):
+        node = self
+        return type("T", (), {"name": lambda self: node._type,
+                              "category": lambda self: node._category})()
+
+    def evalParm(self, name):                    # noqa: N802
+        return self.values[name]
+
+    def parm(self, name):
+        return _FakeParm(self.values, name) if name in self.values else None
+
+
+def _package_node(kind="asset", **values):
+    base = {"entity": "", "version": "publish", "product": "", "status": "", "file": "",
+            "primpath": "/$OS", "autoupdate": 0}
+    return _FakeNode(f"ESC_{kind}Package::1.0", **{**base, **values})
+
+
+def test_package_rules_find_the_scene_s_own_package(show, tmp_path):
+    project, hero, shot = show
+    from escale.core.versioning import save_version
+
+    src = tmp_path / f"{hero.full_name}_usdAssetPackage.usd"
+    src.write_text("#usda 1.0")
+    first = publish(hero, "usdAssetPackage", [src], comment="blocking")
+    publish(hero, "usdAssetPackage", [src], comment="with the lookdev")
+    set_published(hero, "usdAssetPackage", first.version, True)
+    scene = save_version(hero, "lookdev", "main", ".hip")
+    shot_scene = save_version(shot, "lighting", "main", ".hip")
+
+    assert library.package_entity(project, "asset", "", scene).full_name == hero.full_name
+    assert library.package_entity(project, "shot", "", shot_scene).full_name == shot.full_name
+    # a lighting scene of a shot brings assets in by name
+    assert library.package_entity(project, "asset", library.entity_id(hero),
+                                  shot_scene).full_name == hero.full_name
+    for kind, ident, where, match in (
+            ("asset", "", shot_scene, "belongs to the shot .* pick the Asset"),
+            ("shot", "", project.root / "x.hip", "is not inside a shot"),
+            ("asset", library.entity_id(shot), scene, "is a shot: use ESC_shotPackage")):
+        with pytest.raises(library.LibraryError, match=match):
+            library.package_entity(project, kind, ident, where)
+
+    result = library.resolve_package(project, "asset", "", scene)
+    assert result["version"] == "v01.001" and result["label"].endswith("PUBLISH")   # the tag wins
+    assert library.resolve_package(project, "asset", "", scene,
+                                   rule="latest")["version"] == "v01.002"
+    assert library.resolve_package(project, "asset", "", scene,
+                                   rule="v01.002")["file"].endswith("_usdAssetPackage_v002.usd")
+    with pytest.raises(library.LibraryError, match="has no usdShotPackage yet: build it with DERIVE"):
+        library.resolve_package(project, "shot", "", shot_scene)
+    assert library.package_versions(hero, "usdAssetPackage") == [
+        ("v01.002", "v01.002 - with the lookdev"), ("v01.001", "v01.001 - PUBLISH - blocking")]
+    assert library.package_versions(shot, "usdShotPackage") == []
+
+
+def test_package_nodes_run_without_houdini(show, tmp_path):
+    project, hero, shot = show
+    from escale.core.versioning import save_version
+
+    src = tmp_path / f"{hero.full_name}_usdAssetPackage.usd"
+    src.write_text("#usda 1.0")
+    publish(hero, "usdAssetPackage", [src])
+    publish(hero, "usdAssetPackage", [src])
+    scene = save_version(hero, "lookdev", "main", ".hip")
+    with _FakeHou(scene) as fake:
+        from escale_houdini import build, packages
+
+        fake.module.lopNodeTypeCategory.return_value = "Lop"
+        assert build.PACKAGE_NODES == {"asset": ("ESC_assetPackage::1.0", "ESC_assetPackage"),
+                                       "shot": ("ESC_shotPackage::1.0", "ESC_shotPackage")}
+        assert len(build._package_parms("asset")) > 6 and len(build._package_parms("shot")) > 6
+
+        node = _package_node()                       # just put down: nothing chosen
+        result = packages.update(node, quiet=True)
+        assert result["version"] == "v01.002"        # no tag yet: the latest
+        assert node.values["file"].startswith("$ESCALE_PROJECT/") and \
+            node.values["file"].endswith("_usdAssetPackage_v002.usd")
+        assert node.values["entity"] == ""           # still "the scene's own asset"
+        assert node.values["primpath"] == f"/{hero.name}" and hero.full_name in node.values["status"]
+        menu = packages.version_menu(node)
+        assert menu[0::2] == ["publish", "latest", "v01.002", "v01.001"]
+        assert packages.entity_menu(node)[0] == "" and \
+            library.entity_id(hero) in packages.entity_menu(node)
+
+        node.values["version"] = "v01.001"           # a version picked in the menu
+        assert packages.update(node, quiet=True)["version"] == "v01.001"
+        assert packages.loaded(node) is None         # a scene load changes nothing…
+        node.values.update(version="latest", autoupdate=1)
+        assert packages.loaded(node)["version"] == "v01.002"      # …unless asked to
+
+        # the shot node in an asset's scene: said on the node, nothing read
+        node = _package_node("shot")
+        assert packages.kind_of(node) == "shot" and packages.update(node, quiet=True) is None
+        assert "pick the Shot" in node.values["status"] and node.values["file"] == ""
+        node.values["entity"] = library.entity_id(shot)
+        assert packages.update(node, quiet=True) is None
+        assert "has no usdShotPackage yet" in node.values["status"]

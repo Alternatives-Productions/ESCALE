@@ -22,12 +22,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from escale.core.osutil import no_window, user_cache_dir
+from escale.core.osutil import is_windows, no_window, user_cache_dir
 
 log = logging.getLogger(__name__)
 
-QT_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}   # drawn as is
-MOVIE_EXT = {".mov", ".mp4", ".avi", ".mkv", ".webm"}
+QT_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}   # drawn as is
+MOVIE_EXT = {".mov", ".mp4", ".avi", ".mkv", ".webm", ".m4v", ".mxf"}
 THUMB_WIDTH = 640
 _TIMEOUT = 20          # seconds — a stuck decoder must not hold a worker forever
 
@@ -64,16 +64,86 @@ def cached_thumbnail(path) -> Path | None:
     return out if out.exists() and out.stat().st_size > 0 else None
 
 
+_TOOLS: dict[str, str | None] = {}      # name -> found inside other software (searched once)
+
+
+def _exe(name: str) -> str:
+    return f"{name}.exe" if is_windows() else name
+
+
+def _tool_roots() -> list[Path]:
+    """Folders of other software that ships these tools — Prism brings its
+    own ffmpeg — so previews work without installing anything more."""
+    home = Path.home()
+    if is_windows():
+        pf = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        return [pf / "Prism Pipeline", pf / "Prism2", pf / "Prism", Path(r"C:\Prism2"),
+                Path(r"C:\Prism"), home / "Prism2", pf / "ffmpeg", Path(r"C:\ffmpeg")]
+    return [home / "Prism2", home / "Prism", Path("/opt/Prism2"), Path("/opt/prism"),
+            Path("/usr/local/Prism2")]
+
+
+def _search(root: Path, exe: str, depth: int = 5) -> str | None:
+    """*exe* somewhere under *root*, the usual places first, then a short
+    walk (never deep: this runs on the artist's machine)."""
+    for sub in ("Tools/FFmpeg/bin", "Tools/ffmpeg/bin", "Tools/FFmpeg", "bin", "Tools"):
+        candidate = root / sub / exe
+        if candidate.is_file():
+            return str(candidate)
+    frontier = [root]
+    for _level in range(depth):
+        nxt: list[Path] = []
+        for folder in frontier:
+            try:
+                for child in folder.iterdir():
+                    if child.name.lower() == exe.lower() and child.is_file():
+                        return str(child)
+                    if child.is_dir() and not child.name.startswith((".", "__")) \
+                            and child.name.lower() not in ("pythonlibs", "plugins", "presets"):
+                        nxt.append(child)
+            except OSError:
+                continue
+        frontier = nxt
+    return None
+
+
+def tool_path(name: str) -> str | None:
+    """Where ``ffmpeg`` / ``oiiotool`` is on this machine: ``$ESCALE_FFMPEG``
+    / ``$ESCALE_OIIOTOOL`` when set, else the PATH, else inside a Prism
+    install (that search is done once per session)."""
+    override = os.environ.get(f"ESCALE_{name.upper()}", "")
+    if override and Path(override).is_file():
+        return override
+    found = shutil.which(name)
+    if found:
+        return found
+    if name not in _TOOLS:
+        exe = _exe(name)
+        hit = None
+        for root in _tool_roots():
+            try:
+                if root.is_dir():
+                    hit = _search(root, exe)
+            except OSError:
+                hit = None
+            if hit:
+                log.info("thumbnails: using %s", hit)
+                break
+        _TOOLS[name] = hit
+    return _TOOLS[name]
+
+
 def available_tool() -> str | None:
-    """``ffmpeg`` or ``oiiotool`` when one is on the PATH, else None."""
+    """``ffmpeg`` or ``oiiotool`` when one is found (see :func:`tool_path`),
+    else None."""
     for tool in ("ffmpeg", "oiiotool"):
-        if shutil.which(tool):
+        if tool_path(tool):
             return tool
     return None
 
 
 def _ffmpeg_cmd(src: Path, out: Path) -> list[str]:
-    cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error"]
+    cmd = [tool_path("ffmpeg") or "ffmpeg", "-nostdin", "-y", "-loglevel", "error"]
     if src.suffix.lower() == ".exr":
         # EXR is scene-linear: ask the decoder for sRGB, or it reads dark
         cmd += ["-apply_trc", "iec61966_2_1"]
@@ -87,7 +157,7 @@ def _ffmpeg_cmd(src: Path, out: Path) -> list[str]:
 def _oiio_cmd(src: Path, out: Path) -> list[str] | None:
     if src.suffix.lower() in MOVIE_EXT:
         return None                           # oiiotool reads images only
-    return ["oiiotool", str(src), "--resize", f"{THUMB_WIDTH}x0",
+    return [tool_path("oiiotool") or "oiiotool", str(src), "--resize", f"{THUMB_WIDTH}x0",
             "--colorconvert", "linear", "sRGB", "-o", str(out)]
 
 
@@ -110,7 +180,7 @@ def media_thumbnail(path) -> Path | None:
         return None
     tmp = out.with_suffix(".part.jpg")
     for tool in ("ffmpeg", "oiiotool"):
-        if not shutil.which(tool):
+        if not tool_path(tool):
             continue
         cmd = _ffmpeg_cmd(path, tmp) if tool == "ffmpeg" else _oiio_cmd(path, tmp)
         if cmd is None:

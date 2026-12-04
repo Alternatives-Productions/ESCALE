@@ -213,7 +213,10 @@ class Sidebar(QWidget):
         pl.setContentsMargins(10, 8, 10, 8)
         pl.setSpacing(10)
         logo = QLabel()
-        pm = QPixmap(str(theme.ASSETS_DIR / "logo.png"))
+        picture = pvm.project_image()         # a Prism project's project.jpg, when it has one
+        pm = QPixmap(str(picture)) if picture else QPixmap()
+        if pm.isNull():
+            pm = QPixmap(str(theme.ASSETS_DIR / "logo.png"))
         if not pm.isNull():
             logo.setPixmap(pm.scaled(30, 30, Qt.AspectRatioMode.KeepAspectRatio,
                                      Qt.TransformationMode.SmoothTransformation))
@@ -288,7 +291,10 @@ class Sidebar(QWidget):
     def _build_nav(self) -> None:
         clear_layout(self._nav)
         self._nav_items = {}
-        for pid, icon_name, text in PAGES_HEAD + self._plugin_pages + PAGES_TAIL:
+        # Production / Export / Media are tabs in the top bar; this list is
+        # the plugins' pages, then the plugin manager
+        self._nav.addWidget(label("PLUGINS", "sec-title"))
+        for pid, icon_name, text in self._plugin_pages + PAGES_TAIL:
             item = NavItem(icon_name, text)
             item.clicked.connect(lambda _=False, p=pid: self.page_selected.emit(p))
             self._nav_items[pid] = item

@@ -65,7 +65,9 @@ _ROLE_WORDS = {
     "renders": ("renders", "rendering"),
     "textures": ("textures",),
 }
+_LIBRARY_RE = re.compile(r"^\d*[_ ]?res+ou?rces?$", re.IGNORECASE)     # 04_Resources
 _PRISM_FOLDERS = {"pipeline": "00_Pipeline", "production": "03_Production",
+                  "library": "04_Resources",
                   "assets": "Assets", "shots": "Shots", "scenefiles": "Scenefiles",
                   "export": "Export", "playblasts": "Playblasts", "renders": "Renders",
                   "textures": "Textures"}
@@ -286,6 +288,9 @@ def describe(root) -> dict:
     folders = dict(_PRISM_FOLDERS)
     folders["pipeline"] = _escale_config_dir(root, prism_config).name
     production = _production(root)
+    library = next((c.name for c in _subfolders(root)
+                    if _LIBRARY_RE.match(c.name)), "")
+    folders["library"] = library or "04_Resources"
     if production:
         folders["production"] = production
         folders["assets"] = _child(root / production, ("assets",)) or folders["assets"]
@@ -440,6 +445,11 @@ class PrismAsset(Asset):
     def textures_path(self) -> Path:
         return self.path / self.project.folder("textures")
 
+    def thumbnail(self) -> Path | None:
+        """The preview Prism keeps for the asset, else ESCALE's own rule
+        (the newest image in its playblasts)."""
+        return entity_preview(self) or super().thumbnail()
+
 
 class PrismShot(Shot):
     """A shot named as Prism names it: ``Shots/<sequence>/<shot>``, any
@@ -462,6 +472,9 @@ class PrismShot(Shot):
             return self.project.shots_root / self.full_name
         return self.project.shots_root / self.sequence / self.name
 
+    def thumbnail(self) -> Path | None:
+        return entity_preview(self) or super().thumbnail()
+
     @classmethod
     def create(cls, project, sequence, shot):
         shot_obj = cls(project, _free_name(sequence, "sequence"), _free_name(shot, "shot"),
@@ -480,6 +493,116 @@ class PrismShot(Shot):
             return cls(project, sequence, shot, flat=True) if shot \
                 else cls(project, "", sequence, flat=True)
         return cls(project, p.parent.name, p.name)
+
+
+# ---------------------------------------------------------------------------
+# Pictures Prism already has: entity previews, scene previews, project image
+# ---------------------------------------------------------------------------
+
+_PICTURE_EXTS = (".jpg", ".jpeg", ".png")
+
+
+def _prism_pipeline_dir(project) -> Path:
+    """Prism's own pipeline folder (where ``pipeline.json`` is)."""
+    found = find_prism_config(project.root)
+    return found.parent if found is not None else project.pipeline_dir
+
+
+def _picture(folder: Path, stem: str) -> Path | None:
+    for ext in _PICTURE_EXTS:
+        try:
+            candidate = folder / f"{stem}{ext}"
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            return None
+    return None
+
+
+def entity_preview(entity) -> Path | None:
+    """The picture Prism saved for an asset or a shot (its *preview*, set
+    from Prism's Project Browser): ``00_Pipeline/Assetinfo/<asset>_preview
+    .jpg`` — the asset's own name, whatever folders it is in — and
+    ``00_Pipeline/Shotinfo/<sequence>-<shot>_preview.jpg``."""
+    pipe = _prism_pipeline_dir(entity.project)
+    is_shot = isinstance(entity, Shot)
+    folder_name = _child(pipe, ("shotinfo",) if is_shot else ("assetinfo",))
+    if not folder_name:
+        return None
+    return _picture(pipe / folder_name, f"{entity.full_name}_preview")
+
+
+def sequence_preview(project, sequence: str) -> Path | None:
+    """``00_Pipeline/Shotinfo/seq_<sequence>_preview.jpg``."""
+    pipe = _prism_pipeline_dir(project)
+    folder_name = _child(pipe, ("shotinfo",))
+    return _picture(pipe / folder_name, f"seq_{sequence}_preview") if folder_name else None
+
+
+def scene_preview(path) -> Path | None:
+    """The picture Prism saves beside a scene file when it is saved:
+    ``hero_Modeling_v0003.hip`` → ``hero_Modeling_v0003preview.jpg``."""
+    path = Path(path)
+    stem = path.name[: -len(path.suffix)] if path.suffix else path.name
+    return _picture(path.parent, stem + "preview")
+
+
+def project_image(project) -> Path | None:
+    """The project's own picture: ``00_Pipeline/project.jpg``."""
+    return _picture(_prism_pipeline_dir(project), "project")
+
+
+# ---------------------------------------------------------------------------
+# Media: Renders/3dRender|2dRender|external/<identifier>/<version>/…,
+#        Playblasts/<identifier>/<version>/…
+# ---------------------------------------------------------------------------
+
+# Prism's folders under Renders, and the family ESCALE files them under
+_RENDER_KINDS = (("3D", ("3drender",)), ("2D", ("2drender",)), ("External", ("external",)))
+PLAYBLAST_FAMILY = "Playblast"
+EXTERNAL_DIR = "external"
+
+
+def media_identifiers(entity) -> dict:
+    """``{identifier: (family, folder)}`` — every media identifier of an
+    asset or shot of a Prism project. Prism files them one folder deeper
+    than ESCALE: ``Renders/3dRender/<identifier>``, ``Renders/2dRender/…``,
+    ``Renders/external/…`` and ``Playblasts/<identifier>``. A name used in
+    two of them is told apart by its family (``beauty (2D)``)."""
+    out: dict = {}
+
+    def add(name: str, family: str, folder: Path) -> None:
+        key = name if name not in out else f"{name} ({family})"
+        out[key] = (family, folder)
+
+    renders = entity.renders_path()
+    kind_dirs = set()
+    for family, words in _RENDER_KINDS:
+        sub = _child(renders, words)
+        if not sub:
+            continue
+        kind_dirs.add(sub)
+        for folder in _subfolders(renders / sub):
+            add(folder.name, family, folder)
+    for folder in _subfolders(renders):               # filed the ESCALE way
+        if folder.name not in kind_dirs and version_dirs(folder):
+            add(folder.name, "folder", folder)
+    for folder in _subfolders(entity.playblasts_path()):
+        if version_dirs(folder):
+            add(folder.name, PLAYBLAST_FAMILY, folder)
+    return out
+
+
+def media_identifier_dir(entity, identifier: str) -> Path:
+    """The folder of an identifier — a new one goes with Prism's external
+    media (``Renders/external/<identifier>``), which is what it is."""
+    known = media_identifiers(entity).get(identifier)
+    return known[1] if known else entity.renders_path() / EXTERNAL_DIR / identifier
+
+
+def media_info(version_dir: Path) -> dict:
+    """Comment / user / date Prism recorded for a media version."""
+    return _prism_info(version_dir)
 
 
 def list_assets(project, category: str | None = None) -> list:
@@ -548,7 +671,7 @@ def list_shots(project, sequence: str | None = None) -> list:
             continue
         try:
             shots = sorted((c for c in child.iterdir()
-                            if c.is_dir() and not c.name.startswith(".")),
+                            if c.is_dir() and not c.name.startswith((".", "_"))),
                            key=lambda p: p.name.lower())
         except OSError:
             continue
@@ -707,6 +830,11 @@ def resolve_date(info: dict, fallback: datetime) -> datetime:
     raw = info.get("date") if isinstance(info, dict) else None
     if isinstance(raw, datetime):
         return raw
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        try:                                   # Prism 2 stores a Unix time
+            return datetime.fromtimestamp(raw)
+        except (OverflowError, OSError, ValueError):
+            return fallback
     if isinstance(raw, str):
         for fmt in (None, "%d.%m.%y %H:%M:%S", "%d.%m.%Y %H:%M:%S"):
             try:

@@ -1,13 +1,17 @@
-"""The Plugins page — ESCALE's plugin manager, like Prism's.
+"""The Plugins page — ESCALE's plugin store and manager.
 
-Every plugin as a card: its icon (a tile in the plugin's colour), name,
-version, author, what it does, and what you can do with it:
+Laid out like a store (Prism's Hub was the model): **cards** in the middle,
+one per plugin, each a coloured banner with the plugin's icon, its name, two
+lines of what it does and one control — a switch when it is installed, *Get*
+when a source offers it, *Update* when a newer version is out. Cards are
+grouped: *Updates*, *Installed*, *Available*.
 
-- **Download** a plugin a source offers (it lands in your plugins folder,
-  switched on);
-- **Update** an installed one when a source has a newer version;
-- **On / Off** to load it or not (DERIVE and Variables ship built in);
-- **Uninstall** what you downloaded.
+Everything else lives in the **details panel** on the right, so the cards
+stay calm: click a card for the whole description, version, author, where
+it comes from, where it is on disk, and the actions (Download / Update,
+switch on or off, Uninstall, Open folder). With nothing selected the panel
+is the overview: the counts, and the **sources** — each with what it
+offers, or in red why it could not be read.
 
 Filters on top (All · Installed · Updates · Available) and the path bar's
 search narrow the cards. **Sources** edits where plugins come from (online
@@ -21,18 +25,20 @@ from __future__ import annotations
 import logging
 import threading
 
-from qtpy.QtCore import Qt, QTimer
+from qtpy.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from qtpy.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
 from qtpy.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QScrollArea,
-                            QVBoxLayout, QWidget)
+                            QSizePolicy, QVBoxLayout, QWidget)
 
 from escale.core import plugin_store as store
 from escale.core import plugins as core_plugins
 from escale.core import user_settings as core_user
 from escale.core.exceptions import PluginError
 from escale.gui import icons, theme
-from escale.gui.dialogs import Modal, PillRow, line_edit
-from escale.gui.widgets import ChipRow, ElidedLabel, FlowGridLayout, PathBar, btn, label, \
-    swap_widget
+from escale.gui.dialogs import Modal, line_edit
+from escale.gui.widgets import (ChipRow, ClampLabel, ElidedLabel, FlowGridLayout,
+                                IconButton, KVRow, PathBar, Switch, Tag, btn, clear_layout,
+                                edge, label, right_panels, swap_widget)
 
 log = logging.getLogger(__name__)
 
@@ -43,13 +49,109 @@ STATE_TAGS = {
     "update": ("UPDATE", theme.WARN),
     "available": ("AVAILABLE", theme.FAINT),
 }
+# the groups of the All view, in order: (key, title, the states it holds)
+SECTIONS = (("updates", "Updates", ("update",)),
+            ("installed", "Installed", ("installed", "builtin")),
+            ("available", "Available", ("available",)))
+CARD_MIN_W = 250
+CARD_H = 204
+BANNER_H = 82
+NEUTRAL = "#5D6068"            # a plugin with no colour of its own
 
 
-def _badge(text: str, color: str) -> QLabel:
-    b = QLabel(text)
-    b.setStyleSheet(f"color: {color}; border: 1px solid {color}; border-radius: 5px;"
-                    f"padding: 1px 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;")
-    return b
+class Banner(QWidget):
+    """The top of a plugin card: a wash of the plugin's colour, its icon
+    tile on the left and the same glyph, large and faint, running off the
+    right edge. Greyed when the plugin is switched off."""
+
+    def __init__(self, icon_name: str, color: str, svg: str = "", dim: bool = False,
+                 height: int = BANNER_H, radius: int = 11, tile: int = 44, parent=None):
+        super().__init__(parent)
+        self._icon = icon_name if icon_name in icons.names() else "plug"
+        self._color = color or NEUTRAL
+        self._svg, self._dim, self._radius, self._tile = svg, dim, radius, tile
+        self.chip = ""                       # top right: UPDATE 0.4.2, OFF…
+        self.chip_color = theme.WARN
+        self.setFixedHeight(height)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def paintEvent(self, event) -> None:
+        w, h = self.width(), self.height()
+        if w <= 2 or h <= 2:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = self._radius
+        path = QPainterPath()                # round on top, square where the text starts
+        path.moveTo(0, h)
+        path.lineTo(0, r)
+        path.quadTo(0, 0, r, 0)
+        path.lineTo(w - r, 0)
+        path.quadTo(w, 0, w, r)
+        path.lineTo(w, h)
+        path.closeSubpath()
+        p.setClipPath(path)
+        strong, soft = (0.14, 0.05) if self._dim else (0.52, 0.16)
+        wash = QLinearGradient(0, 0, w, h)
+        wash.setColorAt(0, QColor(theme.mix(theme.PANEL2, self._color, strong)))
+        wash.setColorAt(1, QColor(theme.mix(theme.PANEL2, self._color, soft)))
+        p.fillRect(QRectF(0, 0, w, h), wash)
+        big = int(h * 1.5)                   # the glyph again, as a watermark
+        mark = icons.icon_pixmap(self._icon, "#FFFFFF", big, 1.2)
+        p.setOpacity(0.05 if self._dim else 0.10)
+        p.drawPixmap(QPointF(w - big * 0.82, (h - big) / 2 + h * 0.12), mark)
+        p.setOpacity(1.0)
+        t = self._tile
+        tile = icons.plugin_tile(self._icon, self._color, t, self._svg, dim=self._dim)
+        p.drawPixmap(QPointF(14, (h - t) / 2), tile)
+        if self.chip:
+            font = p.font()
+            font.setPixelSize(10)
+            font.setBold(True)
+            p.setFont(font)
+            tw = p.fontMetrics().horizontalAdvance(self.chip) + 14
+            box = QRectF(w - tw - 10, 10, tw, 18)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, 150))
+            p.drawRoundedRect(box, 9, 9)
+            p.setPen(QColor(self.chip_color))
+            p.drawText(box, int(Qt.AlignmentFlag.AlignCenter), self.chip)
+        p.end()
+
+
+class PluginCard(QFrame):
+    """One plugin in the store. A click anywhere but on its control selects
+    it (``picked(id)``) — the details are in the panel on the right."""
+
+    picked = Signal(str)
+
+    def __init__(self, plugin_id: str, selected: bool, parent=None):
+        super().__init__(parent)
+        self.plugin_id = plugin_id
+        self.control = None                  # the switch or the Get / Update button
+        self.setObjectName("plugCard")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(CARD_H)
+        border = theme.RED if selected else theme.LINE
+        self.setStyleSheet(
+            f"#plugCard {{ background: {theme.PANEL}; border: 1px solid {border};"
+            f"border-radius: 12px; }}"
+            + ("" if selected else f"#plugCard:hover {{ border-color: {theme.LINE2}; }}"))
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+                event.position().toPoint() if hasattr(event, "position") else event.pos()):
+            pid = self.plugin_id             # the page rebuilds: tell it once we are out
+            QTimer.singleShot(0, lambda: self.picked.emit(pid) if _alive(self) else None)
+
+
+def _alive(widget) -> bool:
+    try:
+        widget.objectName()
+        return True
+    except RuntimeError:
+        return False
 
 
 class _Job:
@@ -157,13 +259,14 @@ class SourcesDialog(Modal):
 
 
 class PluginsPage(QWidget):
-    """The plugin manager. ``render()`` is called by the window."""
+    """The plugin store. ``render()`` is called by the window."""
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
         self.win = window
         self.filter = "all"
         self.query = ""
+        self.sel: str | None = None                # the plugin shown in the details panel
         self.results: list | None = None          # SourceResult per source, None = not read
         self._reading: _Job | None = None
         self._jobs: dict[str, _Job] = {}           # plugin id -> running install
@@ -171,30 +274,42 @@ class PluginsPage(QWidget):
         self._timer.setInterval(120)
         self._timer.timeout.connect(self._poll)
 
-        lay = QVBoxLayout(self)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        main = QWidget()
+        lay = QVBoxLayout(main)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.pathbar = PathBar()
         self.pathbar.search.setPlaceholderText("Search plugins")
         self.pathbar.searched.connect(self._search)
-        self.refresh_btn = btn("Refresh", "refresh")
+        self.refresh_btn = IconButton("refresh")
         self.refresh_btn.setToolTip("Read the sources again")
-        self.refresh_btn.clicked.connect(self.reload)
+        self.refresh_btn.clicked.connect(lambda *_: self.reload())
         self.pathbar.add_right(self.refresh_btn)
-        sources = btn("Sources", "layers")
-        sources.setToolTip("Where plugins are downloaded from")
-        sources.clicked.connect(self.edit_sources)
-        self.pathbar.add_right(sources)
-        folder = btn("Open folder", "open")
-        folder.setToolTip("Your plugins folder")
-        folder.clicked.connect(self._open_folder)
-        self.pathbar.add_right(folder)
         lay.addWidget(self.pathbar)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lay.addWidget(self.scroll, 1)
+        outer.addWidget(main, 1)
+
+        wrap = QWidget()                            # the details panel, resizable like the others
+        wl = QHBoxLayout(wrap)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(0)
+        self.insp = QWidget()
+        wl.addWidget(right_panels().grip_for(self.insp))
+        self.insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.insp.setObjectName("insp")
+        self.insp.setStyleSheet(f"#insp {{ background: {theme.PANEL}; }}")
+        self._insp_lay = QVBoxLayout(self.insp)
+        self._insp_lay.setContentsMargins(0, 0, 0, 0)
+        self._insp_lay.setSpacing(0)
+        wl.addWidget(self.insp)
+        outer.addWidget(wrap)
 
     # -- data -------------------------------------------------------------------
 
@@ -295,6 +410,19 @@ class PluginsPage(QWidget):
             return
         self.win.open_path(str(folder))
 
+    def select(self, plugin_id: str | None) -> None:
+        """Show a plugin in the details panel (the same one again, or None:
+        back to the overview)."""
+        self.sel = None if plugin_id == self.sel else plugin_id
+        if self.results is None and self._reading is None:
+            return                                   # not drawn yet: render() will
+        self.render()
+
+    def update_all(self) -> None:
+        for row in self.rows():
+            if row.state == "update":
+                self.install(row)
+
     def _search(self, text: str) -> None:
         self.query = (text or "").strip().lower()
         self.render()
@@ -312,27 +440,25 @@ class PluginsPage(QWidget):
             self.reload()                           # first visit: read the sources
             return
         rows = self.rows()
-        counts = {"all": len(rows),
-                  "installed": sum(r.installed is not None for r in rows),
-                  "updates": sum(r.state == "update" for r in rows),
-                  "available": sum(r.state == "available" for r in rows)}
+        counts = self.counts(rows)
         host = QWidget()
         lay = QVBoxLayout(host)
-        lay.setContentsMargins(28, 22, 28, 28)
-        lay.setSpacing(16)
+        lay.setContentsMargins(28, 24, 28, 28)
+        lay.setSpacing(0)
 
         head = QHBoxLayout()
+        head.setSpacing(16)
         title = QVBoxLayout()
-        title.setSpacing(3)
+        title.setSpacing(4)
         t = label("Plugins")
-        t.setStyleSheet("font-size: 22px; font-weight: 800;")
+        t.setStyleSheet("font-size: 24px; font-weight: 800;")
         title.addWidget(t)
-        sub = label(f"{counts['installed']} installed · {counts['available']} available"
-                    + (f" · {counts['updates']} update{'s' if counts['updates'] != 1 else ''}"
-                       if counts["updates"] else ""), "dim")
-        title.addWidget(sub)
-        head.addLayout(title)
-        head.addStretch(1)
+        if self._reading is not None and self.results is None:
+            said = "Reading the sources…"
+        else:
+            said = "Software bridges, tabs and pipeline tools. Switch them on and off at will."
+        title.addWidget(ElidedLabel(said, "dim"))       # shortens: the page can be narrow
+        head.addLayout(title, 1)
         chips = ChipRow([("all", "All", counts["all"]),
                          ("installed", "Installed", counts["installed"]),
                          ("updates", "Updates", counts["updates"]),
@@ -340,23 +466,60 @@ class PluginsPage(QWidget):
         chips.changed.connect(self._set_filter)
         head.addWidget(chips, 0, Qt.AlignmentFlag.AlignBottom)
         lay.addLayout(head)
-        lay.addWidget(self._sources_strip())
+        lay.addSpacing(22)
 
         shown = [r for r in rows if self._keep(r)]
         if not shown:
             empty = label(self._empty_text(), "dim")
             empty.setWordWrap(True)
-            empty.setContentsMargins(0, 30, 0, 0)
+            empty.setContentsMargins(0, 20, 0, 0)
             lay.addWidget(empty)
+        elif self.filter == "all" and not self.query:
+            first = True
+            for key, name, states in SECTIONS:
+                members = [r for r in shown if r.state in states]
+                if not members:
+                    continue
+                if not first:
+                    lay.addSpacing(26)
+                first = False
+                lay.addLayout(self._section_head(key, name, len(members)))
+                lay.addSpacing(12)
+                lay.addWidget(self._grid(members))
         else:
-            grid_host = QWidget()
-            grid = FlowGridLayout(min_width=330, gap=14)
-            grid_host.setLayout(grid)
-            for r in shown:
-                grid.addWidget(self._card(r))
-            lay.addWidget(grid_host)
+            lay.addWidget(self._grid(shown))
         lay.addStretch(1)
         swap_widget(self.scroll, host)
+        if self.sel is not None and self.sel not in {r.id for r in rows}:
+            self.sel = None                         # uninstalled, or gone from the sources
+        self._render_insp(rows, counts)
+
+    def counts(self, rows=None) -> dict:
+        rows = self.rows() if rows is None else rows
+        return {"all": len(rows),
+                "installed": sum(r.installed is not None for r in rows),
+                "updates": sum(r.state == "update" for r in rows),
+                "available": sum(r.state == "available" for r in rows)}
+
+    def _section_head(self, key: str, name: str, count: int) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addWidget(label(name.upper(), "sec-title"))
+        row.addWidget(label(str(count), "faint small"))
+        row.addStretch(1)
+        if key == "updates" and count > 1:
+            every = btn("Update all", "download", sm=True)
+            every.clicked.connect(lambda *_: self.update_all())
+            row.addWidget(every)
+        return row
+
+    def _grid(self, rows) -> QWidget:
+        host = QWidget()
+        grid = FlowGridLayout(min_width=CARD_MIN_W, gap=14)
+        host.setLayout(grid)
+        for r in rows:
+            grid.addWidget(self._card(r))
+        return host
 
     def _keep(self, row) -> bool:
         state = row.state
@@ -380,128 +543,316 @@ class PluginsPage(QWidget):
                 "available": "Nothing new in your sources. Add one with Sources.",
                 "installed": "No plugin installed."}.get(self.filter, "No plugin found.")
 
-    def _sources_strip(self) -> QWidget:
-        box = QWidget()
-        row = QHBoxLayout(box)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
-        row.addWidget(label("SOURCES", "sec-title"))
-        if self._reading is not None:
-            row.addWidget(label("reading…", "faint small"))
-        locs = self.locations()
-        results = {r.location: r for r in (self.results or [])}
-        if not locs:
-            row.addWidget(label("none — add one with Sources", "faint small"))
-        for loc in locs:
-            res = results.get(loc)
-            if res is None:
-                color, tip = theme.FAINT, "not read yet"
-            elif res.error:
-                color, tip = theme.RED_HOVER, f"{loc}\n{res.error}"
-            else:
-                n = len(res.offers)
-                color, tip = theme.OK, f"{loc}\n{n} plugin{'s' if n != 1 else ''}"
-            chip = QLabel()
-            chip.setToolTip(tip)
-            chip.setStyleSheet(f"color: {theme.MUTE}; background: {theme.PANEL2};"
-                               f"border-radius: 7px; padding: 3px 9px; font-size: 11.5px;")
-            chip.setText(f'<span style="color:{color};">●</span>&nbsp; '
-                         f'{store.source_label(loc)}')
-            row.addWidget(chip)
-        row.addStretch(1)
-        return box
+    # -- one plugin ---------------------------------------------------------------
+
+    def _svg(self, row) -> str:
+        info, offer = row.installed, row.offer
+        try:
+            if info is not None and info.icon_file is not None:
+                return info.icon_file.read_text(encoding="utf-8", errors="replace")
+            if offer is not None:
+                return offer.icon_svg or (
+                    offer.icon_file.read_text(encoding="utf-8", errors="replace")
+                    if offer.icon_file else "")
+        except OSError:
+            pass
+        return ""
+
+    def _enabled(self, row) -> bool:
+        info = row.installed
+        return info is not None and core_plugins.is_enabled(info, self.win.user_settings)
+
+    def _error(self, row) -> str:
+        info = row.installed
+        if info is None:
+            return ""
+        return info.error or self.win.plugin_errors.get(row.id, "")
+
+    def _where(self, row) -> str:
+        info, offer = row.installed, row.offer
+        if info is not None and info.builtin:
+            return "Built into ESCALE"
+        if info is not None and not info.removable:
+            return "$ESCALE_PLUGIN_PATH"
+        if offer is not None:
+            return store.source_label(offer.source)
+        return "Installed by hand"
+
+    def _control(self, row, small: bool = True) -> QWidget:
+        """The one thing to do with a plugin from where it stands: wait,
+        Get, Update, or switch it on and off."""
+        info, offer, state = row.installed, row.offer, row.state
+        if row.id in self._jobs:
+            wait = btn("Downloading…", "download", sm=small)
+            wait.setEnabled(False)
+            return wait
+        if state == "available":
+            go = btn("Get" if small else "Download", "download", sm=small, primary=not small)
+            go.setToolTip(f"Download {offer.name} {offer.version}")
+            go.clicked.connect(lambda _=False, r=row: self.install(r))
+            return go
+        if state == "update":
+            go = btn("Update" if small else f"Update to {offer.version}", "download",
+                     sm=small, primary=True)
+            go.setToolTip(f"{info.version} → {offer.version}")
+            go.clicked.connect(lambda _=False, r=row: self.install(r))
+            return go
+        if info is not None and info.ok:
+            switch = Switch(self._enabled(row))
+            switch.setToolTip("Loaded when on. Off keeps it installed, out of the way.")
+            switch.changed.connect(lambda on, pid=row.id: self.toggle(pid, on))
+            return switch
+        return label("cannot load", "faint small")
 
     def _card(self, row) -> QWidget:
         info, offer = row.installed, row.offer
         src = info or offer
         state = row.state
-        card = QFrame()
-        card.setObjectName("plugCard")
-        card.setStyleSheet(f"#plugCard {{ background: {theme.PANEL}; border: 1px solid "
-                           f"{theme.LINE}; border-radius: 14px; }}"
-                           f"#plugCard:hover {{ border-color: {theme.LINE2}; }}")
+        enabled = self._enabled(row)
+        card = PluginCard(row.id, row.id == self.sel)
+        card.picked.connect(self.select)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(18, 16, 18, 14)
-        lay.setSpacing(10)
+        lay.setContentsMargins(1, 1, 1, 0)           # the banner runs to the card's border
+        lay.setSpacing(0)
+        banner = Banner(src.icon, src.color, self._svg(row),
+                        dim=info is not None and not enabled)
+        error = self._error(row)
+        if error:
+            banner.chip, banner.chip_color = "ERROR", theme.RED_HOVER
+        elif state == "update":
+            banner.chip, banner.chip_color = f"UPDATE {offer.version}", theme.WARN
+        elif info is not None and not enabled:
+            banner.chip, banner.chip_color = "OFF", theme.MUTE
+        lay.addWidget(banner)
+        card.banner = banner
 
+        body = QVBoxLayout()
+        body.setContentsMargins(15, 12, 15, 13)
+        body.setSpacing(6)
         top = QHBoxLayout()
-        top.setSpacing(14)
-        svg = ""
-        if info is not None and info.icon_file is not None:
-            svg = info.icon_file.read_text(encoding="utf-8", errors="replace")
-        elif offer is not None:
-            svg = offer.icon_svg or (offer.icon_file.read_text(encoding="utf-8", errors="replace")
-                                     if offer.icon_file else "")
-        enabled = info is not None and core_plugins.is_enabled(info, self.win.user_settings)
-        tile = QLabel()
-        tile.setFixedSize(52, 52)
-        tile.setPixmap(icons.plugin_tile(src.icon, src.color, 52, svg,
-                                         dim=info is not None and not enabled))
-        top.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
-        names = QVBoxLayout()
-        names.setSpacing(2)
-        name_row = QHBoxLayout()
-        name_row.setSpacing(8)
-        name = label(src.name)
-        name.setStyleSheet("font-size: 15px; font-weight: 800;")
-        name_row.addWidget(name)
+        top.setSpacing(8)
+        name = ElidedLabel(src.name)
+        name.setStyleSheet("font-size: 14.5px; font-weight: 800;")
+        top.addWidget(name, 1)
+        version = info.version if info is not None else offer.version
+        ver = label(f"v{version}", "faint small")
+        ver.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11px;')
+        top.addWidget(ver)
+        body.addLayout(top)
+        body.addWidget(ClampLabel(src.description or "No description.", 2))
+        body.addStretch(1)
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        by = "Built in" if (info is not None and info.builtin) else (src.author or "")
+        foot.addWidget(ElidedLabel(by, "faint small"), 1)
+        card.control = self._control(row)
+        foot.addWidget(card.control, 0, Qt.AlignmentFlag.AlignVCenter)
+        body.addLayout(foot)
+        lay.addLayout(body, 1)
+        return card
+
+    # -- the details panel ----------------------------------------------------------
+
+    def _render_insp(self, rows, counts) -> None:
+        clear_layout(self._insp_lay)
+        row = next((r for r in rows if r.id == self.sel), None)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        host = QWidget()
+        host.setObjectName("plugInspHost")
+        host.setStyleSheet("#plugInspHost { background: transparent; }")
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        actions = QWidget()
+        actions.setFixedHeight(theme.FOOTER_H)
+        edge(actions, "top")
+        al = QHBoxLayout(actions)
+        al.setContentsMargins(theme.GUTTER - 2, 0, theme.GUTTER - 2, 0)
+        al.setSpacing(theme.SPACE)
+        if row is None:
+            self._overview(lay, counts)
+            edit = btn("Sources…", "layers")
+            edit.clicked.connect(lambda *_: self.edit_sources())
+            al.addWidget(edit)
+            folder = btn("Open plugins folder", "folderOpen")
+            folder.setToolTip("Where downloaded plugins live — a folder dropped there is a plugin")
+            folder.clicked.connect(lambda *_: self._open_folder())
+            al.addWidget(folder, 1)
+        else:
+            self._details(lay, row)
+            info = row.installed
+            if info is not None and info.removable and row.id not in self._jobs:
+                rm = btn("Uninstall", "x")
+                rm.clicked.connect(lambda _=False, r=row: self.uninstall(r))
+                al.addWidget(rm)
+            if info is not None:
+                where = btn("Folder", "folderOpen")
+                where.clicked.connect(lambda _=False, i=info: self.win.open_path(str(i.path)))
+                al.addWidget(where)
+            if row.state in ("available", "update") or row.id in self._jobs:
+                al.addWidget(self._control(row, small=False), 1)
+            else:
+                al.addStretch(1)
+        lay.addStretch(1)
+        scroll.setWidget(host)
+        self._insp_lay.addWidget(scroll, 1)
+        self._insp_lay.addWidget(actions)
+
+    def _overview(self, lay, counts) -> None:
+        head = QVBoxLayout()
+        head.setContentsMargins(18, 20, 18, 6)
+        head.setSpacing(4)
+        head.addWidget(label("PLUGINS", "insp-kind"))
+        head.addWidget(label("Overview", "insp-title"))
+        lay.addLayout(head)
+        sec = QVBoxLayout()
+        sec.setContentsMargins(18, 8, 18, 6)
+        sec.setSpacing(0)
+        sec.addWidget(KVRow("Installed", counts["installed"]))
+        sec.addWidget(KVRow("Updates", counts["updates"] or "none"))
+        sec.addWidget(KVRow("Available", counts["available"], last=True))
+        lay.addLayout(sec)
+
+        src = QVBoxLayout()
+        src.setContentsMargins(18, 14, 18, 6)
+        src.setSpacing(10)
+        top = QHBoxLayout()
+        top.addWidget(label("SOURCES", "insp-kind"))
+        top.addStretch(1)
+        if self._reading is not None:
+            top.addWidget(label("reading…", "faint small"))
+        src.addLayout(top)
+        locs = self.locations()
+        results = {r.location: r for r in (self.results or [])}
+        if not locs:
+            none = label("No source: nothing to download. Add one with Sources.", "dim small")
+            none.setWordWrap(True)
+            src.addWidget(none)
+        for loc in locs:
+            src.addWidget(self._source_line(loc, results.get(loc)))
+        lay.addLayout(src)
+        note = label("Select a plugin for its details. A plugin is code that runs inside "
+                     "ESCALE: download only from sources you trust.", "dim small")
+        note.setWordWrap(True)
+        note.setContentsMargins(18, 12, 18, 18)
+        lay.addWidget(note)
+
+    def _source_line(self, loc: str, res) -> QWidget:
+        """One source: a dot (green read, red not, grey not yet), its short
+        name, and what it gave — in words, not hidden in a tooltip."""
+        if res is None:
+            color, said = theme.FAINT, "not read yet"
+        elif res.error:
+            color, said = theme.RED_HOVER, str(res.error)
+        else:
+            n = len(res.offers)
+            color, said = theme.OK, f"{n} plugin{'s' if n != 1 else ''}"
+        box = QWidget()
+        box.setToolTip(loc)
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(9)
+        dot = QLabel()
+        dot.setFixedSize(8, 8)
+        dot.setStyleSheet(f"background: {color}; border-radius: 4px;")
+        row.addWidget(dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(ElidedLabel(store.source_label(loc)), 1)
+        what = label(said, "small")
+        what.setStyleSheet(f"color: {theme.RED_HOVER if res is not None and res.error else theme.FAINT};")
+        row.addWidget(what)
+        return box
+
+    def _details(self, lay, row) -> None:
+        info, offer = row.installed, row.offer
+        src = info or offer
+        state = row.state
+        enabled = self._enabled(row)
+        wrap = QWidget()
+        wl = QVBoxLayout(wrap)
+        wl.setContentsMargins(16, 16, 16, 0)
+        banner = Banner(src.icon, src.color, self._svg(row),
+                        dim=info is not None and not enabled, height=112, radius=10, tile=56)
+        wl.addWidget(banner)
+        lay.addWidget(wrap)
+
+        head = QVBoxLayout()
+        head.setContentsMargins(18, 14, 18, 4)
+        head.setSpacing(5)
+        kind = QHBoxLayout()
+        kind.addWidget(label("PLUGIN", "insp-kind"))
+        kind.addStretch(1)
+        back = IconButton("x", 14)
+        back.setToolTip("Back to the overview and the sources")
+        back.clicked.connect(lambda *_: QTimer.singleShot(0, lambda: self.select(None)))
+        kind.addWidget(back)
+        head.addLayout(kind)
+        title = label(src.name, "insp-title")
+        title.setWordWrap(True)
+        head.addWidget(title)
+        tags = QHBoxLayout()
+        tags.setSpacing(8)
         text, color = STATE_TAGS[state]
         if state == "update":
             text = f"UPDATE {offer.version}"
-        name_row.addWidget(_badge(text, color))
-        name_row.addStretch(1)
-        names.addLayout(name_row)
-        version = info.version if info is not None else offer.version
-        meta = f"v{version}" + (f" · {src.author}" if src.author else "")
-        names.addWidget(ElidedLabel(meta, "faint small"))
-        top.addLayout(names, 1)
-        if info is not None and info.ok:
-            toggle = PillRow([("on", "On", None), ("off", "Off", None)],
-                             "on" if enabled else "off")
-            toggle.setToolTip("Load it (On) or not (Off)")
-            toggle.changed.connect(lambda v, pid=row.id: self.toggle(pid, v == "on"))
-            top.addWidget(toggle, 0, Qt.AlignmentFlag.AlignTop)
-        lay.addLayout(top)
+        tags.addWidget(Tag(text.lower(), color))
+        if info is not None:
+            tags.addWidget(Tag("on" if enabled else "off", theme.OK if enabled else theme.MUTE))
+        tags.addStretch(1)
+        head.addLayout(tags)
+        lay.addLayout(head)
 
+        body = QVBoxLayout()
+        body.setContentsMargins(18, 10, 18, 4)
+        body.setSpacing(10)
         if src.description:
             desc = label(src.description, "dim")
             desc.setWordWrap(True)
-            lay.addWidget(desc)
-        error = (info.error if info is not None else "") or \
-            (self.win.plugin_errors.get(row.id, "") if info is not None else "")
+            body.addWidget(desc)
+        error = self._error(row)
         if error:
             err = label(error, "small")
             err.setWordWrap(True)
             err.setStyleSheet(f"color: {theme.RED_HOVER};")
-            lay.addWidget(err)
-        lay.addStretch(1)
+            body.addWidget(err)
+        lay.addLayout(body)
 
-        foot = QHBoxLayout()
-        foot.setSpacing(8)
-        if info is not None and info.builtin:
-            where = "built into ESCALE"
-        elif info is not None and not info.removable:
-            where = "from $ESCALE_PLUGIN_PATH"
-        elif offer is not None:
-            where = f"from {store.source_label(offer.source)}"
-        else:
-            where = "installed by hand"
-        foot.addWidget(label(where, "faint small"))
-        foot.addStretch(1)
-        busy = row.id in self._jobs
-        if info is not None and info.removable and not busy:
-            rm = btn("Uninstall", "x", sm=True)
-            rm.clicked.connect(lambda _=False, r=row: self.uninstall(r))
-            foot.addWidget(rm)
-        if busy:
-            wait = btn("Downloading…", "download", sm=True)
-            wait.setEnabled(False)
-            foot.addWidget(wait)
-        elif state in ("available", "update"):
-            go = btn("Download" if state == "available" else f"Update to {offer.version}",
-                     "download", accent=True)
-            go.clicked.connect(lambda _=False, r=row: self.install(r))
-            foot.addWidget(go)
-        lay.addLayout(foot)
-        card.setMinimumHeight(168)
-        return card
+        sec = QVBoxLayout()
+        sec.setContentsMargins(18, 8, 18, 20)
+        sec.setSpacing(0)
+        if info is not None and info.ok:
+            sec.addWidget(KVRow("Enabled", self._control_row(row)))
+        version = info.version if info is not None else offer.version
+        sec.addWidget(KVRow("Version", version, mono=True))
+        if state == "update":
+            sec.addWidget(KVRow("Newer", offer.version, mono=True))
+        if src.author:
+            sec.addWidget(KVRow("Author", src.author))
+        if info is not None:
+            sec.addWidget(KVRow("Shows as", self._shows_as(info, enabled)))
+        sec.addWidget(KVRow("Source", self._where(row), last=info is None))
+        if info is not None:
+            sec.addWidget(KVRow("Location", str(info.path), mono=True, last=True))
+        lay.addLayout(sec)
+
+    def _control_row(self, row) -> QWidget:
+        box = QWidget()
+        bl = QHBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(10)
+        switch = Switch(self._enabled(row))
+        switch.changed.connect(lambda on, pid=row.id: self.toggle(pid, on))
+        bl.addWidget(switch)
+        bl.addWidget(label("loaded" if self._enabled(row) else "installed, not loaded", "dim"))
+        bl.addStretch(1)
+        return box
+
+    def _shows_as(self, info, enabled: bool) -> str:
+        if not enabled:
+            return "nothing while it is off"
+        if info.id in self.win.pages:
+            return "a tab on top" if info.extra.get("tab") else "a page in the left panel"
+        return "no page — it adds to menus and file actions"

@@ -105,3 +105,61 @@ def test_a_broken_source_shows_in_red_without_breaking(app, page, tmp_path):
     errors = {r.location: r.error for r in page.results}
     assert errors[str(tmp_path / "gone")] == "folder not found"
     assert "toolbox" in {r.id for r in page.rows()}
+
+
+def test_the_store_is_cards_and_a_details_panel(app, page):
+    from escale.gui import plugins_page as mod
+    from escale.gui.widgets import Switch
+
+    cards = {c.plugin_id: c for c in page.findChildren(mod.PluginCard)}
+    assert set(cards) == {"derive", "variables", "toolbox"}
+    assert len({c.height() for c in cards.values()}) == 1          # one height: a calm grid
+    assert isinstance(cards["derive"].control, Switch) and cards["derive"].control.is_on()
+    assert cards["toolbox"].control.text() == "Get"                 # one thing to do per card
+    assert page.counts() == {"all": 3, "installed": 2, "updates": 0, "available": 1}
+    # nothing selected: the panel is the overview, with the sources in words
+    texts = [lab.text() for lab in page.insp.findChildren(mod.QLabel)]
+    assert "Overview" in texts and "1 plugin" in texts
+    # a click on a card: its details; again: back to the overview
+    page.select("toolbox")
+    texts = [lab.text() for lab in page.insp.findChildren(mod.QLabel)]
+    assert page.sel == "toolbox" and "Toolbox" in texts and "Overview" not in texts
+    from qtpy.QtWidgets import QPushButton
+    assert any(b.text() == "Download" for b in page.insp.findChildren(QPushButton))
+    page.select("toolbox")
+    assert page.sel is None
+    # a search drops the group titles and keeps what matches
+    page._search("toolbox")
+    assert [c.plugin_id for c in page.findChildren(mod.PluginCard)
+            if c.isVisibleTo(page)] == ["toolbox"]
+
+
+def test_the_switch_on_a_card_loads_and_unloads(app, page):
+    from escale.gui import plugins_page as mod
+
+    card = next(c for c in page.findChildren(mod.PluginCard) if c.plugin_id == "variables")
+    assert "variables" in page.win.plugin_modules
+    card.control.flip()                                             # what a click does
+    _pump(app, limit=5)
+    assert "variables" not in page.win.plugin_modules
+    card = next(c for c in page.findChildren(mod.PluginCard) if c.plugin_id == "variables")
+    assert not card.control.is_on() and card.banner.chip == "OFF"
+    card.control.flip()
+    _pump(app, limit=5)
+    assert "variables" in page.win.plugin_modules
+
+
+def test_switch_and_clamped_text(app):
+    from escale.gui.widgets import ClampLabel, Switch
+
+    switch = Switch(False)
+    seen = []
+    switch.changed.connect(seen.append)
+    switch.flip()
+    switch.set_on(False)                                            # set: says nothing
+    assert seen == [True] and not switch.is_on()
+    text = ClampLabel("one two three four five six seven eight nine ten " * 6, lines=2)
+    lines = text.shown_lines(180)
+    assert len(lines) == 2 and lines[-1].endswith("…") and lines[0].startswith("one")
+    assert ClampLabel("short", lines=2).shown_lines(180) == ["short"]
+    assert text.height() == ClampLabel("short", lines=2).height()   # same height whatever the text

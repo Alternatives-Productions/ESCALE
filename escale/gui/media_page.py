@@ -31,6 +31,10 @@ from escale.gui import icons, theme
 from escale.gui.browser import DATE_FMT, _global_pos
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
+    OlderRow,
+    fold,
+    small_pixmap,
+    right_panels,
     edge,
     Avatar,
     btn,
@@ -54,6 +58,8 @@ FAMILY_COLORS = {
     "2D": theme.TYPE_COLORS["mov"],
     "Review": theme.TYPE_COLORS["playblast"],
     "Custom": theme.TYPE_COLORS["still"],
+    "Playblast": theme.TYPE_COLORS["playblast"],     # a Prism project's Playblasts/<identifier>
+    "External": theme.SHOT_HUE,                      # … and its Renders/external
     "folder": theme.FAINT,
 }
 OTHER = "__other__"                      # the Other media group's key
@@ -61,9 +67,10 @@ _PREVIEW_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
 # Table columns after VERSION (a stretch): fixed widths shared by the
 # header and every row — keep the two in sync through this one table.
-_COLUMNS = (("TYPE", 150), ("NOTE", 0), ("DATE", 122), ("BY", 36))
+_COLUMNS = (("TYPE", 196), ("NOTE", 0), ("DATE", 122), ("BY", 36))
 _ROW_MARGINS = (38, 0, 16, 0)
 _ROW_SPACING = 12
+_ICON_W, _ICON_H = 46, 26                # the small picture at the start of a row
 
 
 def _frame_text(frames) -> str:
@@ -74,8 +81,12 @@ def _frame_text(frames) -> str:
 
 
 def _type_text(item) -> str:
+    """``Render 1001–1050 · exr``, ``Movie · mp4`` — what it is, its frames,
+    and its file format."""
     kind = theme.TYPE_LABELS.get(item.type, item.type)
-    return f"{kind} {_frame_text(item.frames)}".strip()
+    text = f"{kind} {_frame_text(item.frames)}".strip()
+    ext = str(getattr(item, "codec", "") or "").lower()
+    return f"{text} · {ext}" if ext else text
 
 
 def _preview_source(items) -> Path | None:
@@ -140,6 +151,7 @@ class MediaRow(QFrame):
 
     def __init__(self, title: str, items: list, note: str, date, user: str,
                  latest: bool, selected: bool, hue: str, parent=None):
+        self.icon_label = None           # where the page puts the row's small picture
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(48)
@@ -153,8 +165,11 @@ class MediaRow(QFrame):
         widths = dict(_COLUMNS)
 
         ico = QLabel()
+        ico.setFixedSize(_ICON_W, _ICON_H)
+        ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ico.setPixmap(icons.icon_pixmap("film", theme.RED if selected else hue, 16))
         lay.addWidget(ico)
+        self.icon_label = ico
         name_wrap = QHBoxLayout()
         name_wrap.setContentsMargins(0, 0, 0, 0)
         name_wrap.setSpacing(14)
@@ -265,12 +280,8 @@ class MediaPage(QWidget):
         wl = QHBoxLayout(insp_wrap)
         wl.setContentsMargins(0, 0, 0, 0)
         wl.setSpacing(0)
-        line = QFrame()
-        line.setFixedWidth(1)
-        line.setStyleSheet(f"background: {theme.LINE};")
-        wl.addWidget(line)
         self.insp = QWidget()
-        self.insp.setFixedWidth(theme.INSPECTOR_W)
+        wl.addWidget(right_panels().grip_for(self.insp))    # its left edge: drag to resize
         self.insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.insp.setObjectName("insp")
         self.insp.setStyleSheet(f"#insp {{ background: {theme.PANEL}; }}")
@@ -290,6 +301,8 @@ class MediaPage(QWidget):
         self._drop_hint.hide()
 
         # the inspector's preview: filled now from the cache, or later by a job
+        self._older_open: set[str] = set()      # identifiers whose history is unfolded
+        self._row_labels: dict[str, list] = {}  # preview source -> row pictures waiting
         self._thumb_jobs = _ThumbJobs(self)
         self._thumb_jobs.ready.connect(self._thumb_ready)
         self._thumb_widget = None
@@ -369,6 +382,7 @@ class MediaPage(QWidget):
 
     def render_content(self) -> None:
         vm = self.win.entity
+        self._row_labels = {}            # the rows are rebuilt: nobody waits any more
         clear_layout(self._chips_host.layout())
         if vm is None:
             swap_widget(self.scroll, EmptyState(
@@ -379,7 +393,7 @@ class MediaPage(QWidget):
 
         idents = vm.identifiers
         loose = vm.loose_media
-        fams = [f for f in ("3D", "2D", "Review", "Custom", "folder")
+        fams = [f for f in ("3D", "2D", "Review", "Playblast", "External", "Custom", "folder")
                 if any(i.family == f for i in idents)]
         options = [("all", "All", len(idents))] + [
             (f, "On disk" if f == "folder" else f,
@@ -439,7 +453,7 @@ class MediaPage(QWidget):
             tl.addWidget(gh)
             if not open_:
                 continue
-            for v in reversed(ident.versions):             # newest first
+            def add_row(v, ident=ident, hue=hue):
                 selected = cur is ident and (
                     self.sel_version == v.version
                     or (self.sel_version is None and v is ident.latest))
@@ -450,7 +464,24 @@ class MediaPage(QWidget):
                 row.played.connect(lambda ver=v: self._play(ver.items))
                 row.menu_requested.connect(
                     lambda pos, i=ident, ver=v: self._version_menu(pos, i, ver))
+                self._row_picture(row, v.items)
                 tl.addWidget(row)
+
+            # the latest stays in view (and the selected one); the history folds
+            picked = self.sel_version if cur is ident else None
+            shown_v, older = fold(list(reversed(ident.versions)),
+                                  lambda v: v.version == picked)
+            for v in shown_v:
+                add_row(v)
+            if older:
+                opened = ident.name in self._older_open
+                fold_row = OlderRow(len(older), opened, indent=_ROW_MARGINS[0])
+                fold_row.toggled.connect(
+                    lambda o, name=ident.name: self._toggle_older(name, o))
+                tl.addWidget(fold_row)
+                if opened:
+                    for v in older:
+                        add_row(v)
 
         if loose_shown:
             open_ = self._open_groups.get(OTHER, True)
@@ -466,6 +497,7 @@ class MediaPage(QWidget):
                     row = MediaRow(item.name, [item], "", item.date, "",
                                    latest=False, selected=selected,
                                    hue=theme.TYPE_COLORS.get(item.type, theme.FAINT))
+                    self._row_picture(row, [item])
                     row.clicked.connect(lambda m=item: self._select(OTHER, id(m)))
                     row.played.connect(lambda m=item: self._play([m]))
                     row.menu_requested.connect(lambda pos, m=item: self._loose_menu(pos, m))
@@ -489,7 +521,7 @@ class MediaPage(QWidget):
             f"background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE};"
             f"border-top-left-radius: 12px; border-top-right-radius: 12px;")
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(_ROW_MARGINS[0] + 16 + _ROW_SPACING, 0, _ROW_MARGINS[2], 0)
+        hl.setContentsMargins(_ROW_MARGINS[0] + _ICON_W + _ROW_SPACING, 0, _ROW_MARGINS[2], 0)
         hl.setSpacing(_ROW_SPACING)
         hl.addWidget(label("VERSION", "sec-title"), 14)
         for text, width in _COLUMNS:
@@ -502,6 +534,27 @@ class MediaPage(QWidget):
             else:
                 hl.addWidget(col, 30)
         return head
+
+    def _toggle_older(self, name: str, open_: bool) -> None:
+        (self._older_open.add if open_ else self._older_open.discard)(name)
+        self.render_content()
+
+    def _row_picture(self, row, items) -> None:
+        """Give a row its small picture: at once when one is ready (an
+        image, or a preview made earlier), else when the background job has
+        made it — from a movie's frame, an EXR…"""
+        src = _preview_source(items)
+        if src is None or row.icon_label is None:
+            return
+        ready = core_thumbs.cached_thumbnail(src)
+        if ready is not None:
+            pix = small_pixmap(ready, _ICON_W, _ICON_H)
+            if pix is not None:
+                row.icon_label.setPixmap(pix)
+            return
+        self._row_labels.setdefault(str(src), []).append(row.icon_label)
+        if core_thumbs.available_tool():
+            self._thumb_jobs.request(src)
 
     def _toggle(self, name: str, open_: bool) -> None:
         self._open_groups[name] = open_
@@ -626,6 +679,13 @@ class MediaPage(QWidget):
             self._thumb_jobs.request(src)
 
     def _thumb_ready(self, source: str, preview: str) -> None:
+        for lab in self._row_labels.pop(source, []):     # the rows waiting for it
+            try:
+                pix = small_pixmap(preview, _ICON_W, _ICON_H) if preview else None
+                if pix is not None:
+                    lab.setPixmap(pix)
+            except RuntimeError:                         # the row was rebuilt meanwhile
+                continue
         if not preview or source != self._thumb_src or self._thumb_widget is None:
             return            # failed, or the inspector moved on (cached for later)
         try:
@@ -677,8 +737,14 @@ class MediaPage(QWidget):
             count_head.addWidget(label(str(len(ident.versions)), "dim"))
             count_head.addStretch(1)
             sec.addLayout(count_head)
-        for i, v in enumerate(reversed(ident.versions)):
-            sec.addWidget(self._version_card(v, latest=i == 0, picked=v is cur))
+        shown_v, older = fold(list(reversed(ident.versions)), lambda v: v is cur)
+        opened = ident.name in self._older_open
+        for v in shown_v + (older if opened else []):
+            sec.addWidget(self._version_card(v, latest=v is ident.latest, picked=v is cur))
+        if older:
+            fold_row = OlderRow(len(older), opened, indent=10, card=True)
+            fold_row.toggled.connect(lambda o, name=ident.name: self._toggle_older(name, o))
+            sec.addWidget(fold_row)
         lay.addLayout(sec)
         lay.addStretch(1)
         scroll.setWidget(host)

@@ -121,11 +121,9 @@ class Inspector(QWidget):
         super().__init__(parent)
         self.win = window
         self.tab = "details"
-        self.setFixedWidth(theme.INSPECTOR_W)
+        self.setFixedWidth(theme.INSPECTOR_W)      # the shared grip changes it
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(
-            f"Inspector {{ background: {theme.PANEL};"
-            f"border-left: 1px solid {theme.LINE}; }}")
+        self.setStyleSheet(f"Inspector {{ background: {theme.PANEL}; }}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -197,7 +195,9 @@ class Inspector(QWidget):
         thumb_wrap = QWidget()
         tl = QVBoxLayout(thumb_wrap)
         tl.setContentsMargins(16, 16, 16, 0)
-        thumb = ThumbWidget(vm.hue, 16 / 9, image=vm.thumbnail_image(), big=True)
+        picture = (vm.file_preview(file.path) if file is not None else None) \
+            or vm.thumbnail_image()
+        thumb = ThumbWidget(vm.hue, 16 / 9, image=picture, big=True)
         thumb.set_radius(10)
         tl.addWidget(thumb)
         lay.addWidget(thumb_wrap)

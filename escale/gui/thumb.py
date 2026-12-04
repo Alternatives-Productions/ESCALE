@@ -18,6 +18,9 @@ from qtpy.QtWidgets import QSizePolicy, QWidget
 from escale.gui import theme
 
 
+_SCROLLBAR_SLACK = 24      # px: wider than any scroll bar, narrower than a real resize
+
+
 def _qcolor(hex_color: str, alpha: float = 1.0) -> QColor:
     c = QColor(hex_color)
     c.setAlphaF(alpha)
@@ -79,7 +82,10 @@ class ThumbWidget(QWidget):
             super().resizeEvent(event)          # only the height moved (our own doing)
             return
         now = time.monotonic()
+        # … and only by a scroll bar's worth: a real change of width (a panel
+        # taking its place while the page is built) must still be followed
         flipping = (len(seen) == 2 and seen[0][0] == width
+                    and abs(seen[1][0] - width) <= _SCROLLBAR_SLACK
                     and now - seen[0][1] < 0.25)
         seen.append((width, now))
         del seen[:-2]

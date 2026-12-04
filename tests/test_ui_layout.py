@@ -1,0 +1,368 @@
+"""The window's layout, offscreen: the main pages as top tabs, the left list
+for plugins, right-hand panels that resize together, and older versions
+folded away on every page.
+
+Skipped without Qt.
+"""
+
+import os
+
+import pytest
+
+pytest.importorskip("PySide6")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from qtpy.QtWidgets import QApplication  # noqa: E402
+
+from escale.core import user_settings as core_user  # noqa: E402
+from escale.core.entity import Asset, Shot  # noqa: E402
+from escale.core.media import publish_media  # noqa: E402
+from escale.core.project import Project  # noqa: E402
+from escale.core.publish import publish, set_published  # noqa: E402
+from escale.core.versioning import save_version  # noqa: E402
+from escale.gui import theme, widgets  # noqa: E402
+
+
+def _pump(app, n=20):
+    for _ in range(n):
+        app.processEvents()
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.setenv("ESCALE_USER_CONFIG", str(tmp_path / "user.yaml"))
+    app = QApplication.instance() or QApplication([])
+    theme.apply(app)
+    return app
+
+
+@pytest.fixture
+def win(app, tmp_path, monkeypatch):
+    import shutil
+
+    from escale.core.plugin_store import repo_catalog
+    from escale.gui.main_window import MainWindow
+
+    # the Library is a downloadable plugin: install a copy for the test
+    plugins = tmp_path / "plugins"
+    shutil.copytree(repo_catalog() / "library", plugins / "library",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setenv("ESCALE_PLUGIN_PATH", str(plugins))
+
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    hero = Asset.create(project, "char", "hero")
+    for _ in range(4):
+        save_version(hero, "modeling", "main", ".hip")
+    src = tmp_path / "hero.usd"
+    src.write_text("x")
+    for _ in range(4):
+        publish(hero, "usdModeling", [src])
+    set_published(hero, "usdModeling", "v01.002")
+    shot = Shot.create(project, 10, 10)
+    movie = tmp_path / "qc.mov"
+    movie.write_text("m")
+    for _ in range(3):
+        publish_media(shot, "QC", [movie])
+    window = MainWindow(project, core_user.load())
+    window.resize(1400, 860)
+    window.show()
+    _pump(app)
+    yield window
+    window.close()
+
+
+def test_main_pages_are_top_tabs_and_the_left_list_is_for_plugins(app, win):
+    assert win._tabs.value() == "production"
+    assert not {"production", "export", "media"} & set(win.sidebar._nav_items)
+    assert "plugins" in win.sidebar._nav_items              # the plugin manager stays
+    win._tabs._pick("export")
+    _pump(app)
+    assert win.page == "export" and win.stack.currentWidget() is win.pages["export"]
+    assert not win._title.isVisible()                       # a tab says where we are
+    win.set_page("plugins")
+    _pump(app)
+    assert win._tabs.value() == "" and win._title.isVisible() and win._title.text() == "Plugins"
+    win._tabs._pick("media")
+    _pump(app)
+    assert win.page == "media" and win._tabs.value() == "media"
+
+
+def test_right_panels_resize_together_and_are_remembered(app, win):
+    panels = widgets.right_panels()
+    assert win.inspector.width() == theme.INSPECTOR_W
+    grips = [g for g in win.findChildren(widgets.PanelGrip) if g._sign == -1]
+    assert len(grips) >= 3                                  # production, export, media…
+    grips[0].resized.emit(480)
+    grips[0].released.emit(480)
+    _pump(app)
+    assert win.inspector.width() == 480
+    assert win.export_page.insp.width() == 480 and win.media_page.insp.width() == 480
+    assert core_user.load()["ui"]["inspector_w"] == 480
+    panels.set_width(5000)                                  # the limits hold
+    assert win.inspector.width() == theme.INSPECTOR_MAX
+    panels.set_width(10)
+    assert win.inspector.width() == theme.INSPECTOR_MIN
+
+
+def test_a_right_grip_widens_when_dragged_left(app):
+    from qtpy.QtCore import QPointF
+
+    grip = widgets.PanelGrip(360, 300, 720, 360, theme.PANEL, left_of_panel=True)
+    seen = []
+    grip.resized.connect(seen.append)
+
+    class _Move:
+        def __init__(self, x): self._x = x
+        def globalPosition(self): return QPointF(self._x, 0)
+
+    grip._press_x, grip._press_w = 1000.0, 360
+    grip.mouseMoveEvent(_Move(900))                         # 100 px to the left
+    assert seen[-1] == 460
+    grip.mouseMoveEvent(_Move(1040))                        # to the right: narrower
+    assert seen[-1] == 320
+
+
+def test_fold_keeps_the_latest_and_what_is_in_use():
+    shown, older = widgets.fold([5, 4, 3, 2, 1], lambda v: v == 2)
+    assert shown == [5, 2] and older == [4, 3, 1]
+    assert widgets.fold([], lambda v: True) == ([], [])
+    assert widgets.fold([7], lambda v: False) == ([7], [])
+
+
+def test_older_versions_are_folded_on_every_page(app, win):
+    from escale.gui.browser import FileRow
+    from escale.gui.export_page import VersionRow
+    from escale.gui.media_page import MediaRow
+
+    hero = next(a for a in win.pvm.assets)
+    win.select_entity(hero)
+    win.nav = {"dept": "modeling", "task": "main"}
+    win.render()
+    _pump(app)
+    page = win.browser
+    assert len(page.findChildren(FileRow)) == 1             # the latest of four
+    fold_row = page.findChildren(widgets.OlderRow)[0]
+    fold_row.toggled.emit(True)
+    _pump(app)
+    assert len(win.browser.findChildren(FileRow)) == 4
+
+    win.set_page("export")
+    _pump(app)
+    rows = win.export_page.findChildren(VersionRow)
+    assert len(rows) == 2                                   # the latest + the PUBLISH one
+    win.export_page.findChildren(widgets.OlderRow)[0].toggled.emit(True)
+    _pump(app)
+    assert len(win.export_page.findChildren(VersionRow)) == 4
+
+    shot = win.pvm.shots[0]
+    win.select_entity(shot)
+    win.set_page("media")
+    _pump(app)
+    assert len(win.media_page.findChildren(MediaRow)) == 1  # the latest of three
+    win.media_page._toggle_older("QC", True)
+    _pump(app)
+    assert len(win.media_page.findChildren(MediaRow)) == 3
+
+
+def test_media_rows_say_the_file_format():
+    from types import SimpleNamespace
+
+    from escale.gui.media_page import _type_text
+
+    assert _type_text(SimpleNamespace(type="mov", frames=None, codec="mp4")) == "Movie · mp4"
+    assert _type_text(SimpleNamespace(type="render", frames=(1001, 1050), codec="exr")) \
+        == "Render 1001–1050 · exr"
+    assert _type_text(SimpleNamespace(type="still", frames=None, codec="")) == "Still"
+
+
+def test_small_pixmap_reads_an_image_small(app, tmp_path):
+    from qtpy.QtGui import QColor, QImage
+
+    path = tmp_path / "frame.png"
+    image = QImage(1920, 1080, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+    image.save(str(path))
+    pix = widgets.small_pixmap(path, 46, 26)
+    assert pix is not None and (pix.width(), pix.height()) == (46, 26)
+    assert widgets.small_pixmap(tmp_path / "missing.png", 46, 26) is None
+
+
+def _library(win):
+    """The Library plugin's page and the modules it was loaded as."""
+    import sys
+
+    page = win.pages["library"]
+    module = sys.modules[type(page).__module__]
+    return page, module, module.core_library
+
+
+def test_without_the_plugin_there_is_no_library_tab(app, tmp_path, monkeypatch):
+    from escale.gui.main_window import MainWindow
+
+    monkeypatch.delenv("ESCALE_PLUGIN_PATH", raising=False)
+    project = Project.create(tmp_path / "BARE", "BARE", "BRE")
+    window = MainWindow(project, core_user.load())
+    assert window._tabs.options() == ["production", "export", "media"]
+    assert "library" not in window.pages
+    window.deleteLater()
+
+
+def test_the_library_is_a_plugin_shown_as_a_top_tab(app, win):
+    assert "library" in win._tabs.options()                 # after the three core tabs
+    assert "library" not in win.sidebar._nav_items          # not in the plugins list
+    assert any(info.id == "library" and info.extra.get("tab") for info in win.plugins)
+    win.toggle_plugin("library", False)                     # switched off: the tab goes
+    _pump(app)
+    assert "library" not in win._tabs.options() and "library" not in win.pages
+    win.toggle_plugin("library", True)
+    _pump(app)
+    assert "library" in win._tabs.options()
+
+
+def test_the_library_tab_lists_levels_and_imports(app, win, tmp_path, monkeypatch):
+    src = tmp_path / "downloads"
+    src.mkdir()
+    for name in ("sky.hdr", "ref.jpg"):
+        (src / name).write_text("x")
+    hero = next(a for a in win.pvm.assets)
+    win.select_entity(hero)
+    win._tabs._pick("library")
+    _pump(app)
+    page, lp, library = _library(win)
+    assert win.page == "library" and page.level().kind == "entity"
+    assert [lv.kind for lv in page._levels] == ["entity", "project"]
+
+    class _Dialog:                                   # the import dialog, answered
+        def __init__(self, *a, **k):
+            self.result_data = {"level": 1, "category": "HDRI", "link": False,
+                                "tags": ["sky", "warm"], "comment": "sky"}
+        def exec(self):
+            return 1
+
+    monkeypatch.setattr(lp, "ImportDialog", _Dialog)
+    page.import_files([str(src / "sky.hdr"), str(src / "ref.jpg")])
+    _pump(app)
+    project_level = library.project_level(win.pvm.project)
+    assert sorted(p.name for p in (project_level.root / "HDRI").iterdir()
+                  if not p.name.startswith(".")) == ["ref.jpg", "sky.hdr"]
+    assert page.level().kind == "project"            # the page follows where it went
+    cards = page.findChildren(lp.ResourceCard)       # the wall, by default
+    assert len(cards) == 2 and cards[0].drag_paths   # draggable out
+    assert all(i.tags == ("sky", "warm") for i in page._items)   # tagged at import
+
+    # tags: add, filter, remove
+    item = page._items[0]
+    page._select(item)
+    page._add_tags(project_level, item, "sunset, hero")
+    _pump(app)
+    assert set(library.all_tags(project_level)) == {"sky", "warm", "sunset", "hero"}
+    page._toggle_tag("sunset")
+    _pump(app)
+    assert [i.name for i in page._items] == [item.name]          # only the tagged one
+    page._toggle_tag("sunset")
+    page._remove_tag(project_level, page._items[0], "sunset")
+    _pump(app)
+    assert "sunset" not in library.all_tags(project_level)
+
+    page._set_view("list")                           # the list is the other way to look
+    _pump(app)
+    assert len(page.findChildren(lp.LibraryRow)) == 2 and not page.findChildren(lp.ResourceCard)
+    page._set_view("grid")
+
+    shot = win.pvm.shots[0]                          # a shot: its sequence is a level too
+    win.select_entity(shot)
+    _pump(app)
+    assert win.page == "library"                     # the tab stays, the level follows
+    assert [lv.kind for lv in page._levels] == ["entity", "sequence", "project"]
+    assert page.level().kind == "entity"
+    page._set_level("sequence")
+    _pump(app)
+    assert page.level().root.name == "_library"
+
+
+def test_files_dropped_from_outside_are_imported(app, win, tmp_path, monkeypatch):
+    from qtpy.QtCore import QMimeData, QPoint, QUrl, Qt
+    from qtpy.QtGui import QDragEnterEvent, QDropEvent
+
+    page, lp, library = _library(win)
+    win._tabs._pick("library")
+    _pump(app)
+    level = library.project_level(win.pvm.project)
+    library.create_category(level, "HDRI")
+    page._set_level("project")
+    _pump(app)
+    src = tmp_path / "out"
+    src.mkdir()
+    (src / "dome.hdr").write_text("x")
+    seen = {}
+
+    class _Dialog:
+        def __init__(self, parent, names, levels, current, category):
+            seen.update(names=names, category=category)
+            self.result_data = {"level": current, "category": category, "link": False,
+                                "tags": [], "comment": ""}
+        def exec(self):
+            return 1
+
+    monkeypatch.setattr(lp, "ImportDialog", _Dialog)
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(src / "dome.hdr"))])
+    head = next(w for w in page.findChildren(lp.GroupHeader) if w.property("category") == "HDRI")
+    pos = head.mapTo(page, QPoint(40, 10))            # over the HDRI section
+    enter = QDragEnterEvent(pos, Qt.DropAction.CopyAction, mime,
+                            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    page.dragEnterEvent(enter)
+    assert enter.isAccepted() and page._drop_hint.isVisible()
+    drop = QDropEvent(pos, Qt.DropAction.CopyAction, mime,
+                      Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    page.dropEvent(drop)
+    _pump(app)
+    assert seen == {"names": ["dome.hdr"], "category": "HDRI"}     # dropped on a category
+    assert (level.root / "HDRI" / "dome.hdr").is_file() and not page._drop_hint.isVisible()
+
+
+def test_the_import_dialog_checks_the_category(app, win, tmp_path):
+    _page, lp, library = _library(win)
+    project = Project.create(tmp_path / "P2", "P2", "PTW")
+    level = library.project_level(project)
+    library.create_category(level, "HDRI")
+    dialog = lp.ImportDialog(None, ["a.hdr"], [level], 0)
+    assert dialog.go.isEnabled()                     # no category: the level's root
+    dialog.category.setText("v0003")                 # reads as a texture set
+    assert not dialog.go.isEnabled()
+    dialog.category.setText("HDRI/sky")
+    assert dialog.go.isEnabled()
+    dialog.tags.setText("sky, a/b")                  # a slash is not a tag
+    assert not dialog.go.isEnabled()
+    dialog.tags.setText("sky, sunset")
+    dialog.mode.set_value("link", emit=True)
+    dialog._import()
+    assert dialog.result_data == {"level": 0, "category": "HDRI/sky", "link": True,
+                                  "tags": ["sky", "sunset"], "comment": ""}
+
+
+def test_the_library_shows_udim_tiles_where_they_sit(app, win, tmp_path):
+    src = tmp_path / "tiles"
+    src.mkdir()
+    for tile in (1001, 1002, 1011):
+        (src / f"ground_diff.{tile}.tif").write_text("t")
+    win.entity = None
+    win._tabs._pick("library")
+    _pump(app)
+    page, lp, library = _library(win)
+    library.import_items(page.level(), sorted(src.iterdir()), category="packs")
+    page.sel = ("packs", "ground_diff.<UDIM>.tif")
+    page.render()
+    _pump(app)
+    view = page.findChild(lp.TileMapView)
+    assert view is not None
+    assert view.tile_tip(1011) == "1011 · U1 V2" and view.tile_tip(1012).endswith("no file")
+    # 2 x 2 cells, laid out with V going up: 1011 is above 1001
+    assert view._grid == [[1011, 1012], [1001, 1002]]
+    assert view._rect(0, 0).y() < view._rect(1, 0).y()
+    card = next(c for c in page.findChildren(lp.ResourceCard))
+    assert card.picture.badge == "UDIM · 3" and len(card.samples) == 3
+    view.picked.emit(1002)                               # a click on a tile: said on the picture
+    assert page._preview.badge == "1002"
+    view.hovered.emit(-1)
+    assert page._preview.badge == "UDIM · 3"

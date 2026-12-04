@@ -6,14 +6,32 @@ suit every version or every license. Like the empty scenes
 the first time it starts with the plugin on, and kept in ESCALE's cache
 folder (``startup.hda_file``).
 
-Two nodes, one name — ``escale::importer`` — one for geometry (SOP), one for
-Solaris (LOP). Each is a locked subnet whose inside reads the *File*
-parameter:
+Every ESCALE node is named ``ESC_<what it does>`` and exists in geometry
+(SOP) and in Solaris (LOP). Each is a locked subnet:
+
+``ESC_import`` — reads a publish. The inside follows the *File* parameter:
 
     SOP   File / Alembic / USD Import, chosen by the file's extension,
           then: no polygon soups, unit scale
     LOP   Reference (under *Primitive path*), Sublayer, or a Volume for a
           .vdb; then: unit scale (all three), instanceable, load as class
+
+``ESC_assetPackage`` / ``ESC_shotPackage`` — ``ESC_import`` with nothing to
+browse: the same inside, but the node finds the package itself (the
+``usdAssetPackage`` of the scene's own asset, the ``usdShotPackage`` of its
+shot, or of the one picked in its menu) and follows the PUBLISH tag, the
+latest or a chosen version. An asset comes in as a Reference, a shot as a
+Sublayer. Their buttons call ``escale_houdini.packages``.
+
+``ESC_write`` — writes what comes into it as a **publish**, at the right
+place. The inside is one ROP per format, all writing to the *outfile*
+parameter; ``escale_houdini.writer`` picks the one to run:
+
+    SOP   USD Export / Alembic / FBX / Geometry (obj, bgeo.sc, ply)
+    LOP   USD ROP (usd, usda, usdc)
+
+Each node type is built on its own: one that fails in a Houdini leaves the
+others in place (and says why in the console).
 
 Houdini's own parameters are **not retyped here**: the Alembic options, the
 Reference options and the whole Volume interface are *copied* from the
@@ -34,12 +52,80 @@ import hou
 
 from . import NODE_VERSION
 
-TYPE_NAME = f"escale::importer::{NODE_VERSION}"
-LABEL = "ESCALE Importer"
+PREFIX = "ESC_"                   # every ESCALE node: ESC_import, ESC_write…
+IMPORT_TYPE = f"{PREFIX}import::{NODE_VERSION}"
+WRITE_TYPE = f"{PREFIX}write::{NODE_VERSION}"
+IMPORT_LABEL = f"{PREFIX}import"
+WRITE_LABEL = f"{PREFIX}write"
+# the package nodes: {kind: (node type, label)} - kind is "asset" or "shot"
+PACKAGE_NODES = {kind: (f"{PREFIX}{kind}Package::{NODE_VERSION}", f"{PREFIX}{kind}Package")
+                 for kind in ("asset", "shot")}
 ICON = "SOP_file"                 # the fallback when the ESCALE logo cannot be embedded
 ICON_SIZE = 128
 NOTES: list = []                  # what this Houdini could not do, said once after the build
 SUBMENU = "ESCALE"
+
+_WRITE_MODULE = '''\
+def _writer():
+    from escale_houdini import writer
+    return writer
+
+
+def write(kwargs):
+    _writer().write(kwargs["node"])
+
+
+def products(kwargs):
+    return _writer().product_menu(kwargs["node"])
+
+
+def entities(kwargs):
+    return _writer().entity_menu(kwargs["node"])
+
+
+def refresh(kwargs):
+    _writer().refresh(kwargs["node"])
+'''
+
+_PACKAGE_MODULE = '''\
+def _packages():
+    from escale_houdini import packages
+    return packages
+
+
+def update(kwargs):
+    _packages().update(kwargs["node"])
+
+
+def refresh(kwargs):
+    _packages().update(kwargs["node"], quiet=True)
+
+
+def loaded(kwargs):
+    _packages().loaded(kwargs["node"])
+
+
+def entities(kwargs):
+    return _packages().entity_menu(kwargs["node"])
+
+
+def versions(kwargs):
+    return _packages().version_menu(kwargs["node"])
+'''
+
+_ON_LOADED = '''\
+try:
+    kwargs["node"].hdaModule().loaded(kwargs)
+except Exception:
+    pass
+'''
+
+_ON_CREATED = '''\
+try:
+    kwargs["node"].hdaModule().refresh(kwargs)
+except Exception:
+    pass
+'''
 
 _MODULE = '''\
 def _importer():
@@ -334,18 +420,70 @@ def _common_parms() -> list:
             menu_labels=("publish - the PUBLISH tag, else the latest", "latest"),
             menu_type=hou.menuType.StringReplace,
             help="publish, latest, or one exact version such as v02.003."),
+    ] + _file_parms() + [hou.SeparatorParmTemplate("sep_opts")]
+
+
+def _file_parms() -> list:
+    """The two parameters the inside of every reading node follows."""
+    return [
         hou.StringParmTemplate(
             "file", "File", 1, string_type=hou.stringParmType.FileReference,
-            help="The file read. Filled by Browse and Update; "
-                 "$ESCALE_PROJECT is the project folder."),
+            help="The file read. Filled by the node; $ESCALE_PROJECT is the "
+                 "project folder."),
         hou.IntParmTemplate(
             "filekind", "File kind", 1, default_value=(0,),
             default_expression=(_FILE_KIND,),
             default_expression_language=(hou.scriptLanguage.Hscript,),
             is_hidden=True,
             help="0 other, 1 Alembic, 2 USD, 3 VDB - read from the file's extension."),
-        hou.SeparatorParmTemplate("sep_opts"),
     ]
+
+
+def _package_parms(kind: str) -> list:
+    """The top of ESC_assetPackage / ESC_shotPackage: nothing to browse -
+    the node finds the package by itself."""
+    from . import library
+
+    what = "asset" if kind == "asset" else "shot"
+    refresh = dict(script_callback="hou.phm().refresh(kwargs)",
+                   script_callback_language=hou.scriptLanguage.Python)
+    always_off = '{ file != "" } { file == "" }'      # a read-only line
+    status = hou.StringParmTemplate(
+        "status", "Imported", 1, default_value=("looking for the package...",),
+        help="What this node reads now.")
+    status.setConditional(hou.parmCondType.DisableWhen, always_off)
+    return [
+        hou.ButtonParmTemplate(
+            "update", "Update",
+            script_callback="hou.phm().update(kwargs)",
+            script_callback_language=hou.scriptLanguage.Python,
+            help="Look again for the version the rule points at (a new "
+                 "PUBLISH tag, a newer version) and read it."),
+        status,
+        hou.SeparatorParmTemplate("sep_pick"),
+        hou.StringParmTemplate(
+            "entity", what.capitalize(), 1,
+            item_generator_script="hou.phm().entities(kwargs)",
+            item_generator_script_language=hou.scriptLanguage.Python,
+            menu_type=hou.menuType.StringReplace,
+            help=f"The {what} whose package is read. Empty = the {what} this "
+                 "scene belongs to (the scene's ESCALE context).", **refresh),
+        hou.StringParmTemplate(
+            "version", "Version", 1, default_value=("publish",),
+            item_generator_script="hou.phm().versions(kwargs)",
+            item_generator_script_language=hou.scriptLanguage.Python,
+            menu_type=hou.menuType.StringReplace,
+            help="publish (the version tagged PUBLISH, else the latest), "
+                 "latest, or one exact version such as v02.003.", **refresh),
+        hou.StringParmTemplate(
+            "product", "Product", 1, default_value=(library.PACKAGE_PRODUCTS[kind],),
+            help="The package's product name. Change it only if your project "
+                 "names its packages differently.", **refresh),
+        hou.ToggleParmTemplate(
+            "autoupdate", "Update when the scene is opened", default_value=False,
+            help="Off: the version only moves when you press Update. On: the "
+                 "rule is asked again each time this scene is loaded."),
+    ] + _file_parms() + [hou.SeparatorParmTemplate("sep_opts")]
 
 
 def _scale_parm(disable_when: str = ""):
@@ -368,8 +506,8 @@ def _group(templates: list):
     return group
 
 
-def _sop_parms(extra: dict) -> list:
-    return _common_parms() + [
+def _sop_parms(extra: dict, head: list | None = None) -> list:
+    return (_common_parms() if head is None else head) + [
         hou.ToggleParmTemplate(
             "unpack", "Unpack to polygons", default_value=True,
             help="Alembic and USD arrive packed; unpack them into editable geometry."),
@@ -382,7 +520,7 @@ def _sop_parms(extra: dict) -> list:
     ]
 
 
-def _lop_parms(extra: dict) -> list:
+def _lop_parms(extra: dict, head: list | None = None, sublayer: bool = False) -> list:
     not_ref = "{ mode != reference filekind != 3 }"
     prim = hou.StringParmTemplate(
         "primpath", "Primitive path", 1, default_value=("/$OS",),
@@ -391,7 +529,7 @@ def _lop_parms(extra: dict) -> list:
     prim.setConditional(hou.parmCondType.DisableWhen, not_ref)
     mode = hou.MenuParmTemplate(
         "mode", "Import as", ("reference", "sublayer"), ("Reference", "Sublayer"),
-        default_value=0,
+        default_value=1 if sublayer else 0,
         help="Reference: the file is brought under Primitive path (an asset). "
              "Sublayer: the file is stacked as a layer (a shot layer). "
              "A .vdb is always brought in as a volume, under Primitive path.")
@@ -406,7 +544,7 @@ def _lop_parms(extra: dict) -> list:
              "to be inherited or instanced, but is not drawn or rendered.")
     for template in (instanceable, asclass):
         template.setConditional(hou.parmCondType.DisableWhen, not_ref)
-    return _common_parms() + [
+    return (_common_parms() if head is None else head) + [
         mode, prim, _scale_parm(), instanceable, asclass,
         _folder("fd_reference", "Reference", extra.get("reference", []),
                 "{ mode != reference } { filekind == 3 }"),
@@ -624,33 +762,185 @@ def _set_icon(definition) -> None:
     definition.setIcon(ICON)
 
 
-def _define(sub, path: Path, parms, extra: dict, net: str, utils: str,
+# -- ESC_write -----------------------------------------------------------------
+
+SOP_FORMATS = (("auto", "Automatic - from the product's name (usdModeling > usd)"),
+               ("usd", "USD (.usd)"), ("abc", "Alembic (.abc)"), ("fbx", "FBX (.fbx)"),
+               ("obj", "OBJ (.obj)"), ("bgeo.sc", "Houdini geometry (.bgeo.sc)"),
+               ("ply", "PLY (.ply)"))
+LOP_FORMATS = (("auto", "Automatic - USD (.usd)"), ("usd", "USD (.usd)"),
+               ("usda", "USD text (.usda)"), ("usdc", "USD binary (.usdc)"))
+# the inside node that writes each format (writer.py asks for it by name)
+SOP_WRITERS = {"usd": "write_usd", "usda": "write_usd", "usdc": "write_usd",
+               "abc": "write_alembic", "fbx": "write_fbx", "obj": "write_geometry",
+               "bgeo.sc": "write_geometry", "bgeo": "write_geometry", "ply": "write_geometry"}
+LOP_WRITERS = {"usd": "write_usd", "usda": "write_usd", "usdc": "write_usd"}
+_OUT_REF = '`chs("../outfile")`'
+
+
+def _write_parms(formats):
+    always_off = '{ outfile != "" } { outfile == "" }'      # a read-only line
+    status = hou.StringParmTemplate(
+        "status", "Context", 1, default_value=("press Refresh",),
+        help="The asset or shot this node writes for, and the version the next "
+             "write gets.")
+    status.setConditional(hou.parmCondType.DisableWhen, always_off)
+    result = hou.StringParmTemplate(
+        "result", "Last write", 1, string_type=hou.stringParmType.FileReference,
+        help="The file written last. $ESCALE_PROJECT is the project folder.")
+    result.setConditional(hou.parmCondType.DisableWhen, always_off)
+    in_range = "{ trange != range }"
+    f1 = hou.FloatParmTemplate(
+        "f", "Start / End / Inc", 3, default_value=(1.0, 240.0, 1.0),
+        default_expression=("$FSTART", "$FEND", ""),
+        default_expression_language=(hou.scriptLanguage.Hscript,) * 3,
+        naming_scheme=hou.parmNamingScheme.Base1)        # f1 f2 f3, like Houdini's own
+    f1.setConditional(hou.parmCondType.DisableWhen, in_range)
+    return [
+        hou.ButtonParmTemplate(
+            "write", "Write to ESCALE", join_with_next=True,
+            script_callback="hou.phm().write(kwargs)",
+            script_callback_language=hou.scriptLanguage.Python,
+            help="Write what comes into this node as the next version of the "
+                 "product, in the asset's or shot's export folder."),
+        hou.ButtonParmTemplate(
+            "refresh", "Refresh",
+            script_callback="hou.phm().refresh(kwargs)",
+            script_callback_language=hou.scriptLanguage.Python,
+            help="Read the context again: which asset or shot, which version next."),
+        status,
+        hou.SeparatorParmTemplate("sep_what"),
+        hou.StringParmTemplate(
+            "entity", "Entity", 1,
+            script_callback="hou.phm().refresh(kwargs)",
+            script_callback_language=hou.scriptLanguage.Python,
+            item_generator_script="hou.phm().entities(kwargs)",
+            item_generator_script_language=hou.scriptLanguage.Python,
+            menu_type=hou.menuType.StringReplace,
+            help="The asset or shot written for. Empty = the one this scene "
+                 "belongs to (the scene's ESCALE context)."),
+        hou.StringParmTemplate(
+            "product", "Product", 1,
+            script_callback="hou.phm().refresh(kwargs)",
+            script_callback_language=hou.scriptLanguage.Python,
+            item_generator_script="hou.phm().products(kwargs)",
+            item_generator_script_language=hou.scriptLanguage.Python,
+            menu_type=hou.menuType.StringReplace,
+            help="The publish to write: usdModeling, abcModeling, usdLookdev... "
+                 "Pick one or type a new camelCase name."),
+        hou.MenuParmTemplate(
+            "format", "Format", tuple(t for t, _l in formats), tuple(l for _t, l in formats),
+            default_value=0, help="The file format written."),
+        hou.MenuParmTemplate(
+            "step", "Version step", ("minor", "major"),
+            ("Minor - the next file of the current take", "Major - a new take, a new folder"),
+            default_value=0, script_callback="hou.phm().refresh(kwargs)",
+            script_callback_language=hou.scriptLanguage.Python),
+        hou.StringParmTemplate("comment", "Comment", 1,
+                               help="What this version is. Kept with the publish."),
+        hou.ToggleParmTemplate(
+            "tag", "Tag as PUBLISH", default_value=False,
+            help="Also mark this version as the one in use downstream."),
+        hou.SeparatorParmTemplate("sep_range"),
+        hou.MenuParmTemplate("trange", "Frames", ("current", "range"),
+                             ("Current frame", "Frame range"), default_value=0),
+        f1,
+        hou.SeparatorParmTemplate("sep_result"),
+        result,
+        hou.StringParmTemplate("outfile", "Working file", 1, is_hidden=True,
+                               help="Where the inside nodes write (set by Write)."),
+    ]
+
+
+def _range(node) -> None:
+    """Make an inside output node follow the node's frame choice."""
+    _expr(node, "trange", 'ch("../trange")')
+    for name in ("f1", "f2", "f3"):
+        _expr(node, name, f'ch("../{name}")')
+
+
+def _write_sop_contents(sub) -> dict:
+    for child in sub.children():
+        child.destroy()
+    source = sub.indirectInputs()[0]
+    for type_name, name, parms in (
+            ("usdexport", "write_usd", ("lopoutput", "sopoutput")),
+            ("rop_alembic", "write_alembic", ("filename",)),
+            ("rop_fbx", "write_fbx", ("sopoutput",)),
+            ("rop_geometry", "write_geometry", ("sopoutput",))):
+        node = _make(sub, type_name, name)
+        if node is None:
+            continue
+        node.setInput(0, source)
+        if not _follow(node, parms, _OUT_REF):
+            _note(f"{type_name}: no output file parameter this build knows")
+        _range(node)
+    out = sub.createNode("output", "output0")
+    out.setInput(0, source)                       # the node passes its input through
+    out.setDisplayFlag(True)
+    out.setRenderFlag(True)
+    sub.layoutChildren()
+    return {}
+
+
+def _write_lop_contents(sub) -> dict:
+    for child in sub.children():
+        child.destroy()
+    source = sub.indirectInputs()[0]
+    node = _make(sub, "usd_rop", "write_usd")
+    if node is not None:
+        node.setInput(0, source)
+        if not _follow(node, ("lopoutput",), _OUT_REF):
+            _note("usd_rop: no output file parameter this build knows")
+        _range(node)
+    out = sub.createNode("output", "output0")
+    out.setInput(0, source)
+    out.setDisplayFlag(True)
+    sub.layoutChildren()
+    return {}
+
+
+def _define(sub, path: Path, type_name: str, label_text: str, module: str, comment: str,
+            parms, extra: dict, net: str, utils: str, min_inputs: int,
             max_inputs: int) -> None:
     asset = sub.createDigitalAsset(
-        name=TYPE_NAME, hda_file_name=path.as_posix(), description=LABEL,
-        min_num_inputs=0, max_num_inputs=max_inputs,
+        name=type_name, hda_file_name=path.as_posix(), description=label_text,
+        min_num_inputs=min_inputs, max_num_inputs=max_inputs,
         ignore_external_references=True)
     definition = asset.type().definition()
     try:
         definition.setParmTemplateGroup(_group(parms(extra)))
     except hou.Error as exc:
         # the copied Houdini parameters did not fit: keep the basic interface
-        _note(f"{net}: extra options left out ({exc})")
+        _note(f"{label_text} ({net}): extra options left out ({exc})")
         definition.setParmTemplateGroup(_group(parms({})))
         try:
             _unlink_all(asset, definition)
         except hou.Error as exc2:
-            _note(f"{net}: inside parameters not reset ({exc2})")
-    definition.addSection("PythonModule", _MODULE)
+            _note(f"{label_text} ({net}): inside parameters not reset ({exc2})")
+    definition.addSection("PythonModule", module)
     definition.setExtraFileOption("PythonModule/IsPython", True)
+    if "def refresh(" in module:                 # say the context as soon as the node is put down
+        try:
+            definition.addSection("OnCreated", _ON_CREATED)
+            definition.setExtraFileOption("OnCreated/IsPython", True)
+        except hou.Error as exc:
+            _note(f"{label_text} ({net}): no automatic refresh ({exc})")
     definition.addSection("Tools.shelf",
                           _TOOLS.format(net=net, utils=utils, submenu=SUBMENU))
+    if "def loaded(" in module:                  # may follow its rule when a scene opens
+        try:
+            definition.addSection("OnLoaded", _ON_LOADED)
+            definition.setExtraFileOption("OnLoaded/IsPython", True)
+        except hou.Error as exc:
+            _note(f"{label_text} ({net}): no update at scene load ({exc})")
     _set_icon(definition)
-    definition.setComment("ESCALE - import a publish of the project")
+    definition.setComment(comment)
 
 
 def build(path) -> Path:
-    """Write the ESCALE nodes into the ``.hda`` file *path*."""
+    """Write the ESCALE nodes into the ``.hda`` file *path*. Each node type
+    is built on its own: a failure is noted and the others are still made."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.stem + ".building.hda")
@@ -660,18 +950,48 @@ def build(path) -> Path:
     if obj is None:
         raise RuntimeError("Houdini is not ready yet (/obj is missing)")
     del NOTES[:]
+    import_note = "ESCALE - import a publish of the project"
+    write_note = "ESCALE - write a publish at the right place"
+    # (network, node type, label, button module, comment, contents, parameters,
+    #  tab-menu context, tool helper, min inputs, max inputs)
+    recipes = (
+        ("sop", IMPORT_TYPE, IMPORT_LABEL, _MODULE, import_note, _sop_contents,
+         _sop_parms, "SOP", "soptoolutils", 0, 0),
+        ("lop", IMPORT_TYPE, IMPORT_LABEL, _MODULE, import_note, _lop_contents,
+         _lop_parms, "LOP", "loptoolutils", 0, 1),
+        ("sop", WRITE_TYPE, WRITE_LABEL, _WRITE_MODULE, write_note, _write_sop_contents,
+         lambda extra: _write_parms(SOP_FORMATS), "SOP", "soptoolutils", 1, 1),
+        ("lop", WRITE_TYPE, WRITE_LABEL, _WRITE_MODULE, write_note, _write_lop_contents,
+         lambda extra: _write_parms(LOP_FORMATS), "LOP", "loptoolutils", 1, 1),
+    )
+    for kind, (type_name, label_text) in PACKAGE_NODES.items():
+        note = f"ESCALE - the {kind} package, found by itself"
+        recipes += (
+            ("sop", type_name, label_text, _PACKAGE_MODULE, note, _sop_contents,
+             lambda extra, k=kind: _sop_parms(extra, _package_parms(k)),
+             "SOP", "soptoolutils", 0, 0),
+            # an asset is referenced under its own primitive, a shot is a layer
+            ("lop", type_name, label_text, _PACKAGE_MODULE, note, _lop_contents,
+             lambda extra, k=kind: _lop_parms(extra, _package_parms(k), sublayer=k == "shot"),
+             "LOP", "loptoolutils", 0, 1),
+        )
     geo = lopnet = None
+    made = 0
     try:
         with hou.undos.disabler():
             geo = obj.createNode("geo", "escale_build_sop")
-            sop = geo.createNode("subnet", "escale_importer")
-            extra = _sop_contents(sop)
-            _define(sop, partial, _sop_parms, extra, "SOP", "soptoolutils", 0)
-
             lopnet = obj.createNode("lopnet", "escale_build_lop")
-            lop = lopnet.createNode("subnet", "escale_importer")
-            extra = _lop_contents(lop)
-            _define(lop, partial, _lop_parms, extra, "LOP", "loptoolutils", 1)
+            for (where, type_name, label_text, module, comment, contents, parms,
+                 net, utils, min_in, max_in) in recipes:
+                try:
+                    parent = geo if where == "sop" else lopnet
+                    sub = parent.createNode("subnet", label_text)
+                    extra = contents(sub)
+                    _define(sub, partial, type_name, label_text, module, comment, parms,
+                            extra, net, utils, min_in, max_in)
+                    made += 1
+                except Exception as exc:        # one node must not cost the others
+                    _note(f"{label_text} ({net}) not built - {type(exc).__name__}: {exc}")
     finally:
         for node in (geo, lopnet):
             if node is not None:
@@ -683,5 +1003,7 @@ def build(path) -> Path:
             hou.hda.uninstallFile(partial.as_posix())
         except Exception:
             pass
+    if not made or not partial.exists():
+        raise RuntimeError("no ESCALE node could be built: " + "; ".join(NOTES))
     partial.replace(path)
     return path

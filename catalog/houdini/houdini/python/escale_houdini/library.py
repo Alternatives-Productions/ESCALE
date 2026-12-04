@@ -1,4 +1,4 @@
-"""What the ESCALE Importer can import — the project's publishes.
+"""What the ESCALE nodes read and write — the project's publishes.
 
 No Houdini and no Qt here: this is ESCALE's own core (``escale.core``) asked
 a few simple questions, so the same answers serve the browser window, the
@@ -23,7 +23,9 @@ from escale.core import user_settings
 from escale.core.config import Config
 from escale.core.entity import Asset, Shot, is_asset
 from escale.core.project import Project
-from escale.core.publish import find_publish, list_publishes
+from escale.core import context as core_context
+from escale.core.publish import (create_product, find_publish, list_publishes, next_version,
+                                 product_ext, product_names, publish, set_published)
 
 VARIABLE = "ESCALE_PROJECT"
 RULE_PUBLISH = "publish"      # the PUBLISH-tagged version, else the latest
@@ -98,8 +100,12 @@ def recent_projects() -> list:
 
 # -- assets and shots ---------------------------------------------------------
 
-def entity_id(entity) -> str:
+def _id_of(entity) -> str:
     return Path(os.path.relpath(entity.path, entity.project.root)).as_posix()
+
+
+def entity_id(entity) -> str:
+    return _id_of(entity)
 
 
 def entity_from_id(project, ident: str):
@@ -214,8 +220,9 @@ def sequence_of(path, files) -> dict | None:
     "count": 40}``. ``None`` for a single file.
 
     The frame is the one number that changes from file to file — wherever it
-    sits in the name (ESCALE publishes ``smoke.0101_v003.vdb``: the version
-    is the same in every file, so it is never mistaken for the frame)."""
+    sits in the name (ESCALE publishes ``smoke_v003.0101.vdb``, and before
+    2026-12-02 ``smoke.0101_v003.vdb``: the version is the same in every
+    file, so it is never mistaken for the frame)."""
     path = Path(path)
     if _ext(path) not in SEQUENCE_EXTENSIONS:
         return None
@@ -300,3 +307,165 @@ def expand(text: str, root) -> Path:
         rest = text[m.end():].lstrip("/\\")
         return Path(root) / rest if rest else Path(root)
     return Path(text)
+
+
+# -- packages (ESC_assetPackage, ESC_shotPackage) -------------------------------
+
+# the product a package node reads, by kind (the names DERIVE publishes under)
+PACKAGE_PRODUCTS = {"asset": "usdAssetPackage", "shot": "usdShotPackage"}
+
+
+def package_entity(project, kind: str, entity_id: str = "", scene_path=""):
+    """The asset (or shot) whose package a node reads: the one named by
+    *entity_id*, else the one the scene belongs to. Raises
+    :class:`LibraryError` when there is none, or when it is the other kind
+    (a shot given to the asset node)."""
+    other = "shot" if kind == "asset" else "asset"
+    if str(entity_id or "").strip():
+        entity = entity_from_id(project, entity_id)
+        if kind_of(entity) != kind:
+            raise LibraryError(
+                f"{entity.full_name} is {'an' if other == 'asset' else 'a'} {other}: "
+                f"use ESC_{other}Package for it")
+        return entity
+    found = core_context.context_of(scene_path, project) if scene_path else None
+    entity = found.entity if found is not None else None
+    if entity is None or kind_of(entity) != kind:
+        where = (f"belongs to the {other} {entity.full_name}" if entity is not None
+                 else f"is not inside {'an' if kind == 'asset' else 'a'} {kind}")
+        raise LibraryError(f"This scene {where}: pick the {kind.capitalize()} on the node")
+    return entity
+
+
+def package_versions(entity, product: str) -> list:
+    """``[(version, label)]`` of a package, newest first — for the Version
+    menu: ``("v01.003", "v01.003 - PUBLISH - a comment")``."""
+    try:
+        found = sorted(list_publishes(entity, product), key=lambda p: p.version, reverse=True)
+    except Exception:
+        return []
+    out = []
+    for info in found:
+        label = info.version.text + (" - PUBLISH" if info.published else "")
+        comment = " ".join(str(info.comment or "").split())
+        if comment:
+            label += " - " + (comment if len(comment) <= 40 else comment[:39] + "…")
+        out.append((info.version.text, label))
+    return out
+
+
+def resolve_package(project, kind: str, entity_id: str = "", scene_path="",
+                    product: str = "", rule: str = RULE_PUBLISH, extensions=None) -> dict:
+    """What a package node reads: like :func:`resolve`, with the entity
+    found from the scene when none is named and the product being the
+    kind's package."""
+    entity = package_entity(project, kind, entity_id, scene_path)
+    product = str(product or "").strip() or PACKAGE_PRODUCTS[kind]
+    try:
+        return resolve(project, _id_of(entity), product, rule or RULE_PUBLISH,
+                       LOP_EXTENSIONS if extensions is None else extensions)
+    except LibraryError as exc:
+        if "has no publish" in str(exc):
+            raise LibraryError(
+                f"{entity.full_name} has no {product} yet: build it with DERIVE "
+                f"(or publish one), then press Update") from None
+        raise
+
+
+# -- writing a publish (ESC_write) ----------------------------------------------
+
+WRITE_SOP = ("usd", "usda", "usdc", "abc", "fbx", "obj", "bgeo.sc", "ply")
+WRITE_LOP = ("usd", "usda", "usdc")
+PER_FRAME = ("obj", "bgeo.sc", "bgeo", "ply")      # one file per frame over a range
+
+
+def scene_entity(project, entity_id: str = "", scene_path=""):
+    """The asset or shot a write is for: the one named by *entity_id*, else
+    the one the scene file belongs to (its ESCALE context). Raises
+    :class:`LibraryError` when neither gives one."""
+    if str(entity_id or "").strip():
+        return entity_from_id(project, entity_id)
+    found = core_context.context_of(scene_path, project) if scene_path else None
+    if found is None or found.entity is None:
+        raise LibraryError(
+            "This scene is not inside an asset or shot of the project. Save it "
+            "with ESCALE first, or pick the Entity on the node.")
+    return found.entity
+
+
+def write_extension(product: str, fmt: str = "auto", lop: bool = False) -> str:
+    """The extension a write uses (no dot): the format chosen, or with
+    ``auto`` the one the product's name says (``usdModeling`` → ``usd``,
+    ``abcLayout`` → ``abc``, ``bgeoFX`` → ``bgeo.sc``). Raises
+    :class:`LibraryError` for a format this kind of node cannot write."""
+    allowed = WRITE_LOP if lop else WRITE_SOP
+    fmt = str(fmt or "auto").strip().lstrip(".").lower()
+    if fmt == "auto":
+        fmt = product_ext(product).lstrip(".").lower()
+        if fmt not in allowed:
+            if lop:
+                fmt = "usd"                           # Solaris writes USD
+            else:
+                raise LibraryError(
+                    f"Cannot tell the format from the product name '{product}': "
+                    f"pick one in Format ({', '.join(allowed)})")
+    if fmt not in allowed:
+        where = "Solaris" if lop else "SOPs"
+        raise LibraryError(f".{fmt} cannot be written from {where} "
+                           f"(here: {', '.join(allowed)})")
+    return fmt
+
+
+def write_name(entity, product: str, ext: str, frames: bool = False) -> str:
+    """The working file name of a write: ``<entity>_<product>.<ext>``, with
+    Houdini's ``$F4`` before the extension when there is one file per
+    frame. The publish gives it its version."""
+    frame = ".$F4" if frames and ext in PER_FRAME else ""
+    return f"{entity.full_name}_{product}{frame}.{ext}"
+
+
+def next_write(entity, product: str, step: str = "minor") -> str:
+    """The version the next write of *product* gets (``v01.003``)."""
+    try:
+        return next_version(entity, product, step if step in ("minor", "major") else "minor").text
+    except Exception:
+        return ""
+
+
+def publish_written(project, entity, product: str, files, comment: str = "",
+                    user: str = "", step: str = "minor", tag: bool = False) -> dict:
+    """Turn the files a node just wrote into a publish: copied to
+    ``export/<product>/<version>/`` under their versioned names, with who,
+    when and the comment; the product's folder is made the first time.
+    Returns ``{"info", "file", "version", "label"}``."""
+    files = [Path(f) for f in files]
+    if not files:
+        raise LibraryError("Nothing was written (check the node's input)")
+    try:
+        if product not in product_names(entity):
+            create_product(entity, product)
+        info = publish(entity, product, files, comment=comment, user=user,
+                       bump=step if step in ("minor", "major") else "minor")
+        if tag:
+            info = set_published(entity, product, info.version, True, user=user) or info
+    except LibraryError:
+        raise
+    except Exception as exc:
+        raise LibraryError(str(exc)) from exc
+    main = info.main_files[0] if info.main_files else info.files[0]
+    sequence = None
+    try:
+        sequence = sequence_of(main, info.files)
+    except Exception:
+        sequence = None
+    target = Path(main).with_name(sequence["name"]) if sequence else Path(main)
+    return {"info": info, "file": contract(target, project.root),
+            "version": info.version.text, "label": describe(entity, info)}
+
+
+def write_products(entity) -> list:
+    """The products a write can go to, for the node's menu."""
+    try:
+        return list(product_names(entity))
+    except Exception:
+        return []

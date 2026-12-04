@@ -12,7 +12,7 @@ from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from escale.gui import theme
-from escale.gui.widgets import EmptyState, PathBar
+from escale.gui.widgets import EmptyState, PathBar, right_panels
 
 
 class PluginPage(QWidget):
@@ -45,14 +45,12 @@ class PluginPage(QWidget):
         self.side: QVBoxLayout | None = None
         if inspector:
             insp = QWidget()
-            insp.setFixedWidth(theme.INSPECTOR_W)
             insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             insp.setObjectName("insp")
-            insp.setStyleSheet(
-                f"#insp {{ background: {theme.PANEL};"
-                f"border-left: 1px solid {theme.LINE}; }}")
+            insp.setStyleSheet(f"#insp {{ background: {theme.PANEL}; }}")
             self.side = QVBoxLayout(insp)
             self.side.setContentsMargins(0, 0, 0, 0)
+            lay.addWidget(right_panels().grip_for(insp))    # its left edge: drag to resize
             lay.addWidget(insp)
         self.build()
 

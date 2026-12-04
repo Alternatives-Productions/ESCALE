@@ -272,3 +272,98 @@ def test_an_unreadable_folder_does_not_stop_the_search(tmp_path, monkeypatch):
     assert Config.find(root) is None
     assert prism.is_prism_project(root)
     assert prism.adopt(root).is_prism
+
+
+# -- pictures and media Prism already has ------------------------------------
+
+MEDIA = PRISM2 + [
+    "00_Pipeline/project.jpg",
+    "00_Pipeline/Assetinfo/hero_preview.jpg",
+    "00_Pipeline/Assetinfo/sword_preview.jpg",          # a nested asset: its bare name
+    "00_Pipeline/Shotinfo/sq01-sh010_preview.jpg",
+    "00_Pipeline/Shotinfo/seq_sq01_preview.jpg",
+    "03_Production/Assets/Characters/hero/Scenefiles/mod/Modeling/hero_Modeling_v0001preview.jpg",
+    # 3D renders: identifier / version / aov / frames (+ Prism's versioninfo in the version folder)
+    "03_Production/Shots/sq01/sh010/Renders/3dRender/beauty/v0001/beauty/sq01-sh010_beauty_v0001_beauty.1001.exr",
+    "03_Production/Shots/sq01/sh010/Renders/3dRender/beauty/v0002/beauty/sq01-sh010_beauty_v0002_beauty.1001.exr",
+    "03_Production/Shots/sq01/sh010/Renders/3dRender/beauty/v0002/beauty/sq01-sh010_beauty_v0002_beauty.1002.exr",
+    "03_Production/Shots/sq01/sh010/Renders/3dRender/beauty/v0002/depth/sq01-sh010_beauty_v0002_depth.1001.exr",
+    "03_Production/Shots/sq01/sh010/Renders/3dRender/beauty/v0002/versioninfo.json",
+    "03_Production/Shots/sq01/sh010/Renders/3dRender/beauty/master/beauty/sq01-sh010_beauty_master_beauty.1001.exr",
+    # 2D renders: no aov folder; the same name as a 3D identifier
+    "03_Production/Shots/sq01/sh010/Renders/2dRender/beauty/v0001/sq01-sh010_beauty_v0001.1001.exr",
+    "03_Production/Shots/sq01/sh010/Renders/2dRender/comp/v0003/sq01-sh010_comp_v0003.mov",
+    # playblasts: identifier / version
+    "03_Production/Shots/sq01/sh010/Playblasts/anim/v0001/sq01-sh010_anim_v0001.mp4",
+    "03_Production/Shots/sq01/sh010/Playblasts/anim/v0002/sq01-sh010_anim_v0002.mp4",
+    "03_Production/Shots/sq01/sh010/Playblasts/stray_review.mp4",
+]
+
+
+@pytest.fixture
+def media_show(tmp_path):
+    root = _tree(tmp_path / "MyShow", MEDIA,
+                 info={"comment": "second light", "user": "tsp", "date": 1796200000})
+    return prism.adopt(root)
+
+
+def test_prism_previews_become_the_thumbnails(media_show):
+    project = media_show
+    pipe = project.root / "00_Pipeline"
+    hero, sword = project.list_assets()
+    assert hero.thumbnail() == pipe / "Assetinfo" / "hero_preview.jpg"
+    assert sword.thumbnail() == pipe / "Assetinfo" / "sword_preview.jpg"
+    shot = project.list_shots()[0]
+    assert shot.thumbnail() == pipe / "Shotinfo" / "sq01-sh010_preview.jpg"
+    assert project.list_shots()[1].thumbnail() is None           # none saved: no picture
+    assert prism.sequence_preview(project, "sq01") == pipe / "Shotinfo" / "seq_sq01_preview.jpg"
+    assert prism.project_image(project) == pipe / "project.jpg"
+    scenes = hero.scenefiles_path("mod", "Modeling")
+    assert prism.scene_preview(scenes / "hero_Modeling_v0001.hip") == \
+        scenes / "hero_Modeling_v0001preview.jpg"
+    assert prism.scene_preview(scenes / "hero_Modeling_v0009.hip") is None
+
+
+def test_prism_media_is_read_where_prism_files_it(media_show):
+    from escale.core import media
+
+    shot = media_show.list_shots()[0]
+    families = media.identifier_families(shot)
+    assert families == {"beauty": "3D", "beauty (2D)": "2D", "comp": "2D", "anim": "Playblast"}
+    assert media.list_identifiers(shot) == ["anim", "beauty", "beauty (2D)", "comp"]
+    versions = {(v.identifier, v.text): v for v in media.list_media_versions(shot)}
+    assert sorted(versions) == [("anim", "v0001"), ("anim", "v0002"), ("beauty", "v0001"),
+                                ("beauty", "v0002"), ("beauty (2D)", "v0001"), ("comp", "v0003")]
+    second = versions[("beauty", "v0002")]                       # master is not a version
+    assert (second.comment, second.user, second.date.year) == ("second light", "tsp", 2026)
+    assert sorted((i.aov, i.frames, i.file_count) for i in second.items) == [
+        (["beauty"], (1001, 1002), 2), (["depth"], (1001, 1001), 1)]
+    assert versions[("comp", "v0003")].items[0].codec == "mov"
+    assert media.next_media_version(shot, "beauty") == 3
+    loose = media.loose_media(shot)                              # what is in no version folder
+    names = sorted(i.name for i in loose)
+    assert "stray_review" in names and "sq01-sh010_anim_v0001" not in names
+    # a new identifier made from ESCALE goes with Prism's external media
+    assert media._identifier_dir(shot, "plateRef") == \
+        shot.renders_path() / "external" / "plateRef"
+
+
+def test_thumbnail_tools_are_found_in_a_prism_install(tmp_path, monkeypatch):
+    from escale.core import thumbs
+
+    install = tmp_path / "Prism Pipeline"
+    exe = install / "Tools" / "FFmpeg" / "bin" / thumbs._exe("ffmpeg")
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    deep = install / "x" / "y" / thumbs._exe("oiiotool")
+    deep.parent.mkdir(parents=True)
+    deep.write_text("")
+    monkeypatch.setattr(thumbs.shutil, "which", lambda name: None)
+    monkeypatch.setattr(thumbs, "_tool_roots", lambda: [tmp_path / "missing", install])
+    monkeypatch.setattr(thumbs, "_TOOLS", {})
+    monkeypatch.delenv("ESCALE_FFMPEG", raising=False)
+    assert thumbs.tool_path("ffmpeg") == str(exe)                # the usual place
+    assert thumbs.tool_path("oiiotool") == str(deep)             # found by the short walk
+    assert thumbs.available_tool() == "ffmpeg"
+    monkeypatch.setenv("ESCALE_FFMPEG", str(deep))               # an explicit choice wins
+    assert thumbs.tool_path("ffmpeg") == str(deep)

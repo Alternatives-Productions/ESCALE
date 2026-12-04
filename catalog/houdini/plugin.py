@@ -139,12 +139,21 @@ def preset_items(window, dept: str, task: str) -> list:
     return items
 
 
-def _project_env(window) -> dict:
-    """``ESCALE_PROJECT`` for the Houdini being opened: the ESCALE Importer
-    browses that project and stores its files as ``$ESCALE_PROJECT/...``."""
+def _scene_env(window, path) -> dict:
+    """The environment of the Houdini being opened: the scene's **context**
+    (``ESCALE_PROJECT``, ``ESCALE_ENTITY``, ``ESCALE_DEPARTMENT``,
+    ``ESCALE_TASK``… — ``core/context.py``), read from where the scene is.
+    The ESCALE nodes use it to import and write at the right place."""
+    from escale.core import context as core_context
+
     try:
-        return {"ESCALE_PROJECT": Path(window.pvm.project.root).as_posix()}
+        project = window.pvm.project
     except AttributeError:
+        project = None
+    try:
+        return core_context.environment(path, project)
+    except Exception:
+        log.debug("no context for %s", path, exc_info=True)
         return {}
 
 
@@ -155,7 +164,7 @@ def open_in_houdini(window, path) -> bool:
         window.toast(_NO_HOUDINI)
         return False
     try:
-        houdini_app.open_scene(inst, path, env=_project_env(window))
+        houdini_app.open_scene(inst, path, env=_scene_env(window, path))
     except RuntimeError as exc:
         window.toast(f"Houdini: {exc}")
         return False

@@ -23,6 +23,7 @@ from qtpy.QtWidgets import (
     QStackedWidget,
     QVBoxLayout,
     QWidget,
+    QFrame,
 )
 
 from escale.core import layout as core_layout
@@ -66,8 +67,9 @@ from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import SHOW_PROTOCOL, Sidebar
 from escale.gui.viewmodel import ProjectVM, product_format
 from escale.gui import theme
-from escale.gui.widgets import (PanelGrip, Toast, btn, fit_to_screen, hline, label,
-                                restore_geometry, saved_geometry, vstr)
+from escale.gui.widgets import (PanelGrip, Toast, TopTabs, btn, fit_to_screen, hline,
+                                label, new_right_panels, restore_geometry, right_panels,
+                                saved_geometry, vstr)
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +80,10 @@ _TITLES = {
 
 # pages that keep showing when the selected entity changes
 _ENTITY_PAGES = ("production", "export", "media")
+# the core pages shown as tabs of the top bar; a plugin whose manifest says
+# ``tab: true`` adds its page after them (the Library does)
+CORE_TABS = [("production", "home", "Production"), ("export", "box", "Export"),
+             ("media", "film", "Media")]
 
 
 class MainWindow(QMainWindow):
@@ -134,7 +140,19 @@ class MainWindow(QMainWindow):
         tb = QHBoxLayout(topbar)
         tb.setContentsMargins(theme.GUTTER, 0, theme.GUTTER, 0)
         tb.setSpacing(8)
-        self._title = label("Production", "tb-title")
+        # the three main pages are tabs, as in Prism's Project Browser; the
+        # title only shows for the other pages (a plugin's, Settings)
+        self._tabs = TopTabs(CORE_TABS, "production")
+        self._tab_ids = {t[0] for t in CORE_TABS}
+        self._tabs.changed.connect(self.set_page)
+        tb.addWidget(self._tabs)
+        self._title_sep = QFrame()
+        self._title_sep.setFixedSize(1, 20)
+        self._title_sep.setStyleSheet(f"background: {theme.LINE2};")
+        tb.addSpacing(8)
+        tb.addWidget(self._title_sep)
+        tb.addSpacing(8)
+        self._title = label("", "tb-title")
         tb.addWidget(self._title)
         tb.addStretch(1)
         new_shot = btn("New shot", "plus")
@@ -146,6 +164,15 @@ class MainWindow(QMainWindow):
         self._new_buttons = (new_shot, new_asset)   # hidden on Settings
         frame.addWidget(topbar)
         frame.addWidget(hline())
+
+        # one width for every right-hand panel, remembered between sessions
+        panels = new_right_panels()
+        try:
+            panels.width = max(theme.INSPECTOR_MIN, min(
+                theme.INSPECTOR_MAX, int(ui.get("inspector_w") or theme.INSPECTOR_W)))
+        except (TypeError, ValueError):
+            panels.width = theme.INSPECTOR_W
+        panels.saved.connect(lambda w: self._remember_ui("inspector_w", w))
 
         self.stack = QStackedWidget()
         self.pages: dict[str, QWidget] = {}
@@ -179,6 +206,7 @@ class MainWindow(QMainWindow):
         self.inspector.open_requested.connect(self.open_path)
         self.inspector.publish_requested.connect(self.publish)
         self.inspector.save_requested.connect(self.save_version)
+        pl.addWidget(right_panels().grip_for(self.inspector))   # drag to resize
         pl.addWidget(self.inspector)
         self._add_page("production", prod)
 
@@ -227,15 +255,19 @@ class MainWindow(QMainWindow):
 
     def _remember_sidebar(self, width: int) -> None:
         """The folder panel was resized: keep its width for the next start."""
+        self._remember_ui("sidebar_w", width)
+
+    def _remember_ui(self, key: str, value) -> None:
+        """Keep a layout choice (a panel width…) in the user settings."""
         ui = self.user_settings.get("ui")
         if not isinstance(ui, dict):
             ui = self.user_settings["ui"] = {}
-        if ui.get("sidebar_w") != width:
-            ui["sidebar_w"] = width
+        if ui.get(key) != value:
+            ui[key] = value
             try:
                 core_user.save(self.user_settings)
             except OSError:
-                log.debug("sidebar width not saved", exc_info=True)
+                log.debug("%s not saved", key, exc_info=True)
 
     def closeEvent(self, event) -> None:
         """Remember where the window is, for the next start."""
@@ -280,6 +312,7 @@ class MainWindow(QMainWindow):
         self.file_actions = []
         self.file_menus = []
         mounted = []
+        tabs = []                # plugin pages shown as top tabs (manifest: ``tab: true``)
         for info in core_plugins.enabled(settings=self.user_settings):
             try:
                 module = core_plugins.load_module(info)
@@ -301,7 +334,8 @@ class MainWindow(QMainWindow):
                 continue
             if page is not None:
                 self._add_page(info.id, page)
-                mounted.append((info.id, info.icon, info.name))
+                (tabs if info.extra.get("tab") else mounted).append(
+                    (info.id, info.icon, info.name))
             self.plugins.append(info)
             self.plugin_modules[info.id] = module
         for plugin_id, module in previous.items():
@@ -316,6 +350,8 @@ class MainWindow(QMainWindow):
                  ", ".join(p.id for p in self.plugins) or "none",
                  ", ".join(m[0] for m in mounted) or "none")
         self.sidebar.set_plugin_pages(mounted)
+        self._tabs.set_options(CORE_TABS + tabs)
+        self._tab_ids = {t[0] for t in CORE_TABS + tabs}
         if self.page not in self.pages:
             self.page = "production"
 
@@ -503,7 +539,11 @@ class MainWindow(QMainWindow):
     def render(self) -> None:
         if self.page not in self.pages:
             self.page = "production"
-        self._title.setText(self.page_title(self.page))
+        core_page = self.page in self._tab_ids        # a tab says where we are
+        self._tabs.set_value(self.page if core_page else "")
+        self._title.setText("" if core_page else self.page_title(self.page))
+        self._title.setVisible(not core_page)
+        self._title_sep.setVisible(not core_page)
         for b in self._new_buttons:
             b.setVisible(self.page != "settings")
         self.sidebar.set_page(self.page)

@@ -29,6 +29,8 @@ from escale.core.status import INACTIVE
 from escale.gui import icons, theme
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
+    OlderRow,
+    fold,
     edge,
     Avatar,
     ColumnGrip,
@@ -387,9 +389,10 @@ class FileTable(QFrame):
         self._lay.addWidget(head)
 
     def add_row(self, row) -> None:
-        self.rows.append(row)
-        if self._name_width:
-            row.set_name_width(self._name_width)
+        if hasattr(row, "set_name_width"):      # a fold line has no columns
+            self.rows.append(row)
+            if self._name_width:
+                row.set_name_width(self._name_width)
         self._lay.addWidget(row)
 
     def _on_name_resized(self, px: int) -> None:
@@ -592,6 +595,8 @@ class BrowserPage(QWidget):
         self.win = window
         self._open_depts: set[str] = set()   # "<entity id>/<dept>" expanded in place
         self._closed_groups: set[str] = set()  # "<entity>/<dept>/<task>/<dcc>" folded
+        self._older_open: set[str] = set()     # groups whose older versions are shown
+        self._grid_older = False               # the grid shows every version, not only latest
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -791,6 +796,14 @@ class BrowserPage(QWidget):
             self._open_depts.discard(key)
         else:
             self._open_depts.add(key)
+        self.render()
+
+    def _toggle_grid_older(self, on: bool) -> None:
+        self._grid_older = bool(on)
+        self.render()
+
+    def _toggle_older(self, key: str, open_: bool) -> None:
+        (self._older_open.add if open_ else self._older_open.discard)(key)
         self.render()
 
     def _toggle_group(self, key: str) -> None:
@@ -1046,7 +1059,26 @@ class BrowserPage(QWidget):
         files = list(reversed(vm.files_for(dept, task, everything=self.show_all)))
         versions = [f for f in files if f.conforms]
         if self.win.view == "grid":
-            host = self._file_grid(vm, dept, task, files)
+            # the grid folds the same way: one card per software (its latest
+            # version) unless "Older versions" is ticked in the footer
+            chosen = (self.win.sel or {}).get("filename")
+            shown_files, hidden, seen = [], 0, set()
+            for f in files:                               # newest first
+                if (f.conforms and f.dcc in seen and f.filename != chosen
+                        and not self._grid_older):
+                    hidden += 1
+                    continue
+                if f.conforms:
+                    seen.add(f.dcc)
+                shown_files.append(f)
+            host = self._file_grid(vm, dept, task, shown_files)
+            if hidden or self._grid_older:
+                box = QCheckBox("Older versions" + (f"  {hidden}" if hidden else ""))
+                box.setCursor(Qt.CursorShape.PointingHandCursor)
+                box.setToolTip("Show every version, not only the latest of each software")
+                box.setChecked(self._grid_older)
+                box.toggled.connect(self._toggle_grid_older)
+                self._footer_add(box)
             self._all_files_switch()
             self._level_menu(host, self._files_items(vm, dept, task))
             return host
@@ -1094,7 +1126,20 @@ class BrowserPage(QWidget):
             table.add_row(head)
             if not open_:
                 continue
-            for f in group:
+            # the latest version stays in view (and the selected file); the
+            # older ones fold — files outside the naming rule are never hidden
+            chosen = sel.get("filename") if sel and sel.get("type") == "file" else None
+            versioned = [f for f in group if f.conforms]
+            keep, older = fold(versioned, lambda f: f.filename == chosen)
+            keep = keep + [f for f in group if not f.conforms]
+            opened = key in self._older_open
+            fold_mark = object()
+            for f in keep + ([fold_mark] if older else []) + (older if opened else []):
+                if f is fold_mark:
+                    fold_row = OlderRow(len(older), opened, indent=16 + 26)
+                    fold_row.toggled.connect(lambda o, k=key: self._toggle_older(k, o))
+                    table.add_row(fold_row)
+                    continue
                 row = FileRow(
                     filename=f.filename,
                     version_text=vstr(f.version, pad) if f.version is not None else "—",
@@ -1149,7 +1194,10 @@ class BrowserPage(QWidget):
             thumb_wrap = QWidget()
             tl = QVBoxLayout(thumb_wrap)
             tl.setContentsMargins(1, 1, 1, 0)
-            thumb = ThumbWidget(vm.hue, 16 / 10, image=vm.thumbnail_image())
+            # the scene's own preview when it has one (Prism saves one beside
+            # each scene file), else the asset's or shot's picture
+            thumb = ThumbWidget(vm.hue, 16 / 10,
+                                image=vm.file_preview(v.path) or vm.thumbnail_image())
             thumb.set_radius(11)
             tl.addWidget(thumb)
             cl.addWidget(thumb_wrap)
