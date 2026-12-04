@@ -429,7 +429,7 @@ _TEXTURE_RE = re.compile(
     r"^(?P<abbr>[A-Z]{3,})_(?P<cat>[a-z]+)_(?P<name>[a-z][a-zA-Z0-9]*)"
     r"(?:_(?P<variant>[0-4][A-Z]))?"
     r"_(?P<res>\d+K)"
-    r"_(?P<type>ISO_[A-Za-z0-9]+|[A-Z]+)"
+    r"_(?P<type>ISO_[A-Za-z0-9]+|[A-Z][A-Z0-9]*)"
     r"_(?P<cs>[A-Za-z0-9][A-Za-z0-9_-]*?)"
     r"(?:\.(?P<udim>\d{4}))?"
     r"\.(?P<ext>tiff?|exr|tx|rat)$"
@@ -439,9 +439,24 @@ MAX_TEXTURE_RESOLUTION = 4            # in K: the convention's ceiling
 HIGH_BIT_TEXTURE_TYPES = ("NRM", "BMP", "DISP")   # 32-bit; everything else 8-bit
 
 
-def is_texture_type(token: str) -> bool:
-    """A map token of the convention: ``DIFF`` … ``TCK``, or ``ISO_<name>``."""
-    return token in TEXTURE_TYPES or bool(re.fullmatch(r"ISO_[A-Za-z0-9]+", token or ""))
+# A map a project adds to the convention's own (``DIFF2``, ``DIRT``): capital
+# letters and digits, a letter first, 2 to 8 characters. ``ISO…`` stays the
+# mask's.
+_CUSTOM_TEXTURE_TYPE_RE = re.compile(r"^(?!ISO)[A-Z][A-Z0-9]{1,7}$")
+
+
+def is_custom_texture_type(token: str) -> bool:
+    """Can *token* be a map a project adds — the right shape, and not
+    already one of the convention's?"""
+    token = token or ""
+    return bool(_CUSTOM_TEXTURE_TYPE_RE.match(token)) and token not in TEXTURE_TYPES
+
+
+def is_texture_type(token: str, extra=()) -> bool:
+    """A map token: one of the convention's (``DIFF`` … ``TCK``),
+    ``ISO_<name>``, or one of *extra* — the maps the project added."""
+    return (token in TEXTURE_TYPES or token in (extra or ())
+            or bool(re.fullmatch(r"ISO_[A-Za-z0-9]+", token or "")))
 
 
 def build_texture_name(
@@ -465,7 +480,7 @@ def build_texture_name(
     return f"{abbr}_{cat}_{asset_name}_{resolution}_{tex_type}_{color_space}.{udim}.tif"
 
 
-def parse_texture_name(filename: str) -> dict:
+def parse_texture_name(filename: str, extra=()) -> dict:
     """Parse a texture filename into its components.
 
     Returns a dict with keys: abbreviation, category, asset_name, variant
@@ -479,7 +494,7 @@ def parse_texture_name(filename: str) -> dict:
     m = _TEXTURE_RE.match(filename)
     if not m:
         raise NamingError(f"Cannot parse texture name '{filename}'")
-    if not is_texture_type(m.group("type")):
+    if not is_texture_type(m.group("type"), extra):
         raise NamingError(f"Unknown texture type '{m.group('type')}' in '{filename}'")
     udim = m.group("udim")
     return {

@@ -485,14 +485,42 @@ def _stray_items(level: Level, set_name: str) -> list[LibraryItem]:
     return items
 
 
+def map_names(level: Level) -> dict:
+    """``{map name: what it is}`` for a level's textures: the convention's
+    22, then the ones the project added (``DIFF2``…)."""
+    from escale.core import naming, textures
+
+    known = getattr(textures, "texture_types", None)
+    if known is not None and level.entity is not None:
+        return dict(known(level.entity))
+    return dict(naming.TEXTURE_TYPES)
+
+
+def can_be_new_map(token: str) -> bool:
+    """Could *token* be added to the project as a map of its own?"""
+    from escale.core import naming
+
+    check = getattr(naming, "is_custom_texture_type", None)
+    return bool(check and check(str(token or "").strip()))
+
+
 def rename_to_rule(level: Level, item: LibraryItem, texture_type: str = "",
-                   resolution: str = "", color_space: str = "", user: str = "") -> list:
+                   resolution: str = "", color_space: str = "", user: str = "",
+                   new_map: str = "") -> list:
     """Rename a stray map of a texture set to the convention (every tile).
-    Its tags and note follow the new name. Returns ``[(old, new)]``."""
+    Its tags and note follow the new name. *new_map*: what a map name that
+    does not exist yet is (``"second base color"``, may be ``" "``) — the
+    name is then **added to the project** first, and the rule reads it from
+    there on. Returns ``[(old, new)]``."""
     from escale.core import textures
 
     if item.stray is None or level.entity is None:
         raise LibraryError(f"{item.name} is not a texture waiting for a name")
+    if new_map and texture_type not in map_names(level):
+        try:
+            textures.add_texture_type(level.entity.project, texture_type, new_map.strip())
+        except (textures.TextureError, OSError) as exc:
+            raise LibraryError(str(exc)) from exc
     try:
         done = textures.rename_stray(level.entity, item.stray, texture_type, resolution,
                                      color_space, user=user)

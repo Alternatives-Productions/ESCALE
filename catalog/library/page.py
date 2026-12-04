@@ -851,7 +851,7 @@ class RenameTextureDialog(Modal):
     present name says. ``result_data`` = ``{"type", "resolution",
     "color_space"}``."""
 
-    def __init__(self, parent, asset, item, resolution: str = ""):
+    def __init__(self, parent, asset, item, resolution: str = "", maps: dict | None = None):
         tiles = len(item.files)
         super().__init__(parent, "Rename to the convention",
                          f"{tiles} tile{'s' if tiles != 1 else ''}" if item.udim else "texture",
@@ -873,20 +873,27 @@ class RenameTextureDialog(Modal):
         bl = QVBoxLayout(box)
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(6)
-        tokens = list(core_naming.TEXTURE_TYPES)
+        self._maps = dict(maps or core_naming.TEXTURE_TYPES)   # the rule's, then the project's own
+        tokens = list(self._maps)
         self.types = PillRow([(t, t, None) for t in tokens],
                              guess.texture_type if guess.texture_type in tokens else "",
                              mono=True, wrap=True, cell=72)     # short words: many to a row
         for token, (pill, _hue) in getattr(self.types, "_buttons", {}).items():
-            pill.setToolTip(core_naming.TEXTURE_TYPES.get(token, ""))
+            pill.setToolTip(self._maps.get(token, "") or "a map added to this project")
         self.types.changed.connect(self._pick_type)
         bl.addWidget(self.types)
         self.type_edit = line_edit("DIFF", mono=True, text=guess.texture_type)
         self.type_edit.textChanged.connect(lambda _: self._sync())
         bl.addWidget(self.type_edit)
         self.meaning = label("", "faint small")       # "DIFF = Base color"
+        self.meaning.setWordWrap(True)
         bl.addWidget(self.meaning)
-        self.body.addWidget(field("Map", box, "what this texture is · ISO_<name> for a mask"))
+        # a name that is not a map yet: it can be added to the project
+        self.new_label = line_edit("what it is — second base color (optional)")
+        self.new_label.setVisible(False)
+        bl.addWidget(self.new_label)
+        self.body.addWidget(field(
+            "Map", box, "pick one · ISO_<name> for a mask · or type a new name (DIFF2)"))
 
         res = guess.resolution or resolution
         options = ["1K", "2K", "4K"] + ([res] if res and res not in ("1K", "2K", "4K") else [])
@@ -925,25 +932,35 @@ class RenameTextureDialog(Modal):
         self._cs_touched = True
         self._sync()
 
+    def is_new_map(self) -> bool:
+        """The name typed is not a map yet, and can become one of the project's."""
+        token = self.type_edit.text().strip()
+        return token not in self._maps and not token.startswith("ISO_") \
+            and core_library.can_be_new_map(token)
+
     def values(self) -> dict:
-        return {"type": self.type_edit.text().strip(), "resolution": self.res.value(),
-                "color_space": self.cs.value()}
+        out = {"type": self.type_edit.text().strip(), "resolution": self.res.value(),
+               "color_space": self.cs.value()}
+        if self.is_new_map():                       # " " = add it, without a description
+            out["new_map"] = self.new_label.text().strip() or " "
+        return out
 
     def check(self) -> tuple[str, str]:
         """``(new name, problem)`` for what is chosen now."""
         v = self.values()
         tile = core_textures.UDIM_TOKEN if self._stray.udims else None
+        allow = {"allow": [v["type"]]} if self.is_new_map() else {}
         try:
             name = core_textures.texture_filename(
                 self._asset, v["resolution"], v["type"], v["color_space"], tile,
-                self._stray.guess.extension)
+                self._stray.guess.extension, **allow)
         except core_textures.TextureError as exc:
             return "", str(exc)
         folder = Path(self._stray.files[0]).parent
         tiles = self._stray.udims or (None,)
         taken = [u for u in tiles if (folder / core_textures.texture_filename(
             self._asset, v["resolution"], v["type"], v["color_space"], u,
-            self._stray.guess.extension)).exists()]
+            self._stray.guess.extension, **allow)).exists()]
         if taken:
             return name, "already in this set" + (
                 f" (tile {', '.join(str(u) for u in taken[:4])})" if taken[0] else "")
@@ -951,20 +968,29 @@ class RenameTextureDialog(Modal):
 
     def _sync(self) -> None:
         token = self.type_edit.text().strip()
-        if not self._cs_touched and core_naming.is_texture_type(token):
+        known = token in self._maps or core_naming.is_texture_type(token)
+        new = self.is_new_map()
+        if not self._cs_touched and (known or new):
             want = core_textures.default_color_space(self._asset, token)
             if want != self.cs.value() and want in self.cs._buttons:
                 self.cs.set_value(want)
         mark_state(self.type_edit, "" if not token else
-                   ("valid" if core_naming.is_texture_type(token) else "invalid"))
-        if token in core_naming.TEXTURE_TYPES:
-            self.meaning.setText(f"{token} = {core_naming.TEXTURE_TYPES[token]}")
+                   ("valid" if known or new else "invalid"))
+        self.new_label.setVisible(new)
+        if token in self._maps:
+            self.meaning.setText(f"{token} = {self._maps[token] or 'a map added to this project'}")
         elif token.startswith("ISO_") and core_naming.is_texture_type(token):
             self.meaning.setText(f"{token} = a mask map called {token[4:]}")
+        elif new:
+            self.meaning.setText(
+                f"{token} is not a map yet: renaming adds it to the project, and every "
+                f"asset can then use it.")
         else:
-            self.meaning.setText("pick a map above, or type ISO_<name> for a mask")
-        if self.types.value() != (token if token in core_naming.TEXTURE_TYPES else ""):
-            self.types.set_value(token if token in core_naming.TEXTURE_TYPES else "")
+            self.meaning.setText("pick a map above, type ISO_<name> for a mask, or a new "
+                                 "name: capitals and digits, 2 to 8 (DIFF2, DIRT)")
+        self.go.setText(f"Add {token} and rename" if new else "Rename")
+        if self.types.value() != (token if token in self._maps else ""):
+            self.types.set_value(token if token in self._maps else "")
         name, problem = self.check()
         color = DANGER if problem else theme.OK
         self.becomes.setStyleSheet(
@@ -1984,13 +2010,15 @@ class LibraryPage(QWidget):
         if item.stray is None or level.entity is None:
             return
         res = "" if item.stray.guess.resolution else _image_resolution(item.stray.files[0])
-        dlg = RenameTextureDialog(self.window(), level.entity, item, res)
+        dlg = RenameTextureDialog(self.window(), level.entity, item, res,
+                                  maps=core_library.map_names(level))
         if not dlg.exec() or not dlg.result_data:
             return
         v = dlg.result_data
         try:
             done = core_library.rename_to_rule(level, item, v["type"], v["resolution"],
-                                               v["color_space"], user=self._login())
+                                               v["color_space"], user=self._login(),
+                                               new_map=v.get("new_map", ""))
         except (EscaleError, OSError) as exc:
             QMessageBox.warning(self, "Library", str(exc))
             return

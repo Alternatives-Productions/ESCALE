@@ -172,6 +172,8 @@ class _Job:
 
 
 class ConfirmDialog(Modal):
+    enter_accepts = False        # removing something is never one stray Enter away
+
     def __init__(self, parent, title: str, text: str, action: str):
         super().__init__(parent, title, "PLUGINS")
         msg = label(text, "dim")
