@@ -17,6 +17,15 @@ An asset's resources share its ``textures`` folder with its **texture sets**
 (``textures/v0003/`` — versioned as a whole, see ``core/textures.py``): the
 sets are listed first, the free sub-folders after.
 
+**Files a texture set holds that the naming rule does not recognise**
+(``_4K_DIFF2_ACEScg.1002.tif``, another software's ``…_BaseColor.1001.exr``,
+a stray ``reference.png``, a file in a sub-folder of the set) are in no
+Texture Array: nothing downstream sees them. So that no file ever
+disappears from the Library, they are listed right under the sets in an
+**Unrecognized** section (one per set, `category_title`), each with
+the reason and a proposed name; `rename_to_rule` gives a map its name in the
+convention, `move_item` sends what is not a texture to a category.
+
 Inside a level, the first sub-folders are **categories** (``HDRI``,
 ``references``, ``scans``…); deeper folders are part of the category's path.
 Files that are frames or UDIM tiles of one picture (``sky.1001.exr``,
@@ -69,6 +78,11 @@ log = logging.getLogger(__name__)
 
 LEVELS = ("entity", "sequence", "project")          # nearest first
 TEXTURE_SETS = "Texture sets"                        # the group of an asset's v#### folders
+UNRECOGNIZED = "Unrecognized"                        # what a texture set holds that the rule does not name
+_JUNK = ("thumbs.db", "desktop.ini", "ehthumbs.db")  # left by the system: never a resource
+# set when this plugin runs on an ESCALE too old to list unrecognized textures
+# (a downloaded plugin can be newer than the application it is put in)
+CORE_TOO_OLD = ""
 LOOSE = ""                                           # files sitting at the level's root
 MAX_DEPTH = 6
 
@@ -123,6 +137,7 @@ class Level:
     label: str                # "ADEPT", "sq0010", "ADP_char_hero"
     root: Path
     textures: bool = False    # an asset's: texture sets (v####) sit here too
+    entity: object = None     # the asset or shot, for an entity level
 
     @property
     def title(self) -> str:
@@ -158,8 +173,9 @@ def sequence_level(project, sequence: str) -> Level:
 
 def entity_level(entity) -> Level:
     if is_asset(entity):
-        return Level("entity", entity.full_name, entity.textures_path(), textures=True)
-    return Level("entity", entity.full_name, entity.path / SHOT_RESOURCES_DIR)
+        return Level("entity", entity.full_name, entity.textures_path(), textures=True,
+                     entity=entity)
+    return Level("entity", entity.full_name, entity.path / SHOT_RESOURCES_DIR, entity=entity)
 
 
 def levels_for(project, entity=None) -> list[Level]:
@@ -200,6 +216,8 @@ class LibraryItem:
     udim: bool = False                 # a sequence that is UDIM tiles, not frames
     missing_frames: int = 0            # holes in a frame range
     numbers: tuple = ()                # the frame or tile number of each of `files`
+    stray: object = None               # in a texture set but not named by the rule (a StrayTexture)
+    strays: int = 0                    # a texture set: how many of its maps are not named by the rule
 
     @property
     def preview(self) -> Path | None:
@@ -305,10 +323,13 @@ def _group_files(files: list[Path], textures: bool = False) -> list[tuple]:
     return out
 
 
+def _is_junk(path: Path) -> bool:
+    return path.name.startswith(".") or path.name.lower() in _JUNK
+
+
 def _files_in(folder: Path) -> list[Path]:
     try:
-        return sorted((f for f in folder.iterdir()
-                       if f.is_file() and not f.name.startswith(".")),
+        return sorted((f for f in folder.iterdir() if f.is_file() and not _is_junk(f)),
                       key=lambda p: p.name.lower())
     except OSError:
         return []
@@ -389,8 +410,7 @@ def _texture_sets(level: Level) -> list[LibraryItem]:
         m = _VERSION_DIR_RE.match(folder.name)
         if not m:
             continue
-        files = [f for f in sorted(folder.rglob("*"))
-                 if f.is_file() and not f.name.startswith(".")]
+        files = [f for f in sorted(folder.rglob("*")) if f.is_file() and not _is_junk(f)]
         stats = [s for s in (_stat(f) for f in files) if s is not None]
         stamp = max((s.st_mtime for s in stats), default=None)
         note = _sidecar(folder)
@@ -405,6 +425,140 @@ def _texture_sets(level: Level) -> list[LibraryItem]:
     return [item for _n, item in sorted(found, key=lambda e: e[0], reverse=True)]
 
 
+def is_set_name(category: str) -> bool:
+    """A category that is really a texture set's folder (``v0003``): the
+    **Unrecognized** section — what that set holds that the rule does not name."""
+    return bool(_VERSION_DIR_RE.match(str(category or "")))
+
+
+def category_title(level: Level, category: str) -> str:
+    """How a category is called on screen: its own name; ``Loose files`` for
+    the level's root; ``Unrecognized · v0001`` for a texture set's leftovers."""
+    if level.textures and is_set_name(category):
+        return f"{UNRECOGNIZED} · {category}"
+    return category or "Loose files"
+
+
+def _stray_items(level: Level, set_name: str) -> list[LibraryItem]:
+    """The maps of a texture set that the naming rule does not recognise —
+    they are in no Texture Array, so nothing downstream sees them. One
+    resource per map (its tiles together), carrying why and a proposed name
+    (``item.stray``, a ``core.textures.StrayTexture``)."""
+    global CORE_TOO_OLD
+    if level.entity is None:
+        return []
+    from escale.core import textures
+
+    if not hasattr(textures, "stray_textures"):      # never hide it: say it (see the page)
+        CORE_TOO_OLD = ("This Library is newer than the ESCALE it runs in: files a texture "
+                        "set does not recognise cannot be listed. Update ESCALE.")
+        log.warning(CORE_TOO_OLD)
+        return []
+    try:
+        found = textures.stray_textures(level.entity, set_name)
+    except textures.TextureError:
+        return []
+    except Exception:
+        log.exception("library: cannot list the unrecognized files of %s", set_name)
+        return []
+    folder = level.root / set_name
+    meta = _sidecar(folder)
+    tags, notes = _table(meta, _TAGS_KEY), _table(meta, _NOTES_KEY)
+    items = []
+    for stray in found:
+        files = [Path(f) for f in stray.files]
+        stats = [st for st in (_stat(f) for f in files) if st is not None]
+        if not stats:
+            continue
+        tiled = bool(stray.udims)
+        items.append(LibraryItem(
+            name=stray.name, kind="sequence" if tiled else kind_of(files[0]),
+            category=set_name,
+            path=files[0].parent / Path(stray.name).name if tiled else files[0],
+            first=files[0], ext=files[0].suffix.lower().lstrip("."),
+            size=sum(st.st_size for st in stats),
+            date=datetime.fromtimestamp(max(st.st_mtime for st in stats)),
+            count=len(files), frames=(stray.udims[0], stray.udims[-1]) if tiled else None,
+            comment=str(notes.get(stray.name, "") or ""), files=tuple(files),
+            tags=_tags_of(tags, stray.name), udim=tiled, numbers=tuple(stray.udims),
+            stray=stray))
+    return items
+
+
+def rename_to_rule(level: Level, item: LibraryItem, texture_type: str = "",
+                   resolution: str = "", color_space: str = "", user: str = "") -> list:
+    """Rename a stray map of a texture set to the convention (every tile).
+    Its tags and note follow the new name. Returns ``[(old, new)]``."""
+    from escale.core import textures
+
+    if item.stray is None or level.entity is None:
+        raise LibraryError(f"{item.name} is not a texture waiting for a name")
+    try:
+        done = textures.rename_stray(level.entity, item.stray, texture_type, resolution,
+                                     color_space, user=user)
+    except textures.TextureError as exc:
+        raise LibraryError(str(exc)) from exc
+    folder = level.root / item.category
+    meta = _sidecar(folder)
+    changed = {}
+    for key in (_TAGS_KEY, _NOTES_KEY):              # nothing reads them under the old name
+        table = _table(meta, key)
+        if item.name in table:
+            table.pop(item.name)
+            changed[key] = table
+    if changed:
+        try:
+            Config.set_entity_metadata(folder, changed)
+        except OSError:
+            pass
+    return done
+
+
+def move_item(level: Level, item: LibraryItem, category: str) -> list[Path]:
+    """Move a resource's files to another category of the same level (made
+    if needed) — what to do with a file that sits in a texture set and is
+    not a texture: a reference, a source file. Tags and note travel with it.
+    Nothing is overwritten: a name already there is refused before anything
+    moves. Returns the new paths."""
+    if item.linked or item.kind == "texture_set":
+        raise LibraryError(f"{item.name} cannot be moved from here")
+    parts = category_path(category)
+    if not parts:
+        raise LibraryError("Give the category a name")
+    target = level.root.joinpath(*parts)
+    source_folder = _folder_of(level, item)
+    if target == source_folder:
+        raise LibraryError(f"{item.name} is already in {'/'.join(parts)}")
+    files = [Path(f) for f in item.files]
+    taken = [f.name for f in files if (target / f.name).exists()]
+    if taken:
+        raise LibraryError(f"Already in {'/'.join(parts)}: {', '.join(taken[:3])}"
+                           + ("…" if len(taken) > 3 else ""))
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        moved = []
+        for f in files:
+            shutil.move(str(f), str(target / f.name))
+            moved.append(target / f.name)
+    except OSError as exc:
+        raise LibraryError(f"Cannot move {item.name}: {exc}") from exc
+    src_meta = _sidecar(source_folder)
+    for key in (_TAGS_KEY, _NOTES_KEY):
+        table = _table(src_meta, key)
+        if item.name not in table:
+            continue
+        value = table.pop(item.name)
+        try:
+            Config.set_entity_metadata(source_folder, {key: table})
+            there = _table(_sidecar(target), key)
+            there[item.name] = value
+            Config.set_entity_metadata(target, {key: there})
+        except OSError:
+            pass
+    log.info("library: moved %d file(s) of %s to %s", len(moved), item.name, target)
+    return moved
+
+
 def list_library(level: Level) -> list[tuple[str, list[LibraryItem]]]:
     """What a level holds, as ``[(category, [items])]``: an asset's texture
     sets first (newest first), then the loose files (category ``""``), then
@@ -416,8 +570,12 @@ def list_library(level: Level) -> list[tuple[str, list[LibraryItem]]]:
     out: list[tuple[str, list[LibraryItem]]] = []
     if level.textures:
         sets = _texture_sets(level)
+        strays = {item.name: _stray_items(level, item.name) for item in sets}
+        for item in sets:
+            item.strays = len(strays[item.name])
         if sets:
             out.append((TEXTURE_SETS, sets))
+        out += [(name, items) for name, items in strays.items() if items]
     loose = _items_of(root, LOOSE, level.textures)
     if loose:
         out.append((LOOSE, loose))
@@ -667,8 +825,8 @@ def frames_text(item: LibraryItem) -> str:
     if not item.frames:
         return ""
     a, b = item.frames
-    what = "tiles" if item.udim else "frames"
-    text = f"{a}–{b} · {item.count} {what}"
+    what = ("tile" if item.udim else "frame") + ("s" if item.count != 1 else "")
+    text = (f"{a}" if a == b else f"{a}–{b}") + f" · {item.count} {what}"
     return text + (f" · {item.missing_frames} missing" if item.missing_frames else "")
 
 

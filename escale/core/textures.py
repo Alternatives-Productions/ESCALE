@@ -22,12 +22,17 @@ into USD; other tools can read it the same way.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from escale.core import naming
+from escale.core.config import Config
 from escale.core.exceptions import EscaleError
+
+log = logging.getLogger(__name__)
 
 UDIM_TOKEN = "<UDIM>"                 # how USD (and Houdini, Maya) write a tile
 _VERSION_DIR_RE = re.compile(r"^v(\d+)$")
@@ -186,3 +191,353 @@ def texture_array(asset, version="latest", resolution: str = "") -> TextureArray
         raise TextureError(f"No texture following the naming convention in {folder}"
                            + (f" ({len(array.warnings)} file(s) skipped)" if array.warnings else ""))
     return array
+
+
+# ---------------------------------------------------------------------------
+# Files outside the naming rule: found, guessed, renamed
+# ---------------------------------------------------------------------------
+
+COLOR_SPACES = ("ACEScg", "raw", "sRGB")          # the convention's three words
+# maps that hold a colour (they take the project's colour space; the others are data: raw)
+COLOR_TYPES = ("DIFF", "SPCC", "SSC", "TRAC", "TRLC", "EMIC")
+RENAMED_KEY = "renamed"                           # sidecar of a set: {new name: {from, user, date}}
+# files the system leaves behind: never listed, never counted
+JUNK_FILES = ("thumbs.db", "desktop.ini", "ehthumbs.db", ".ds_store")
+
+_CS_WORDS = {"acescg": "ACEScg", "aces": "ACEScg", "srgb": "sRGB", "raw": "raw",
+             "data": "raw", "noncolor": "raw", "utilityraw": "raw"}
+# what other softwares call the maps (lowercase, no separator) -> the convention's token
+_TYPE_WORDS = {
+    "basecolor": "DIFF", "albedo": "DIFF", "diffuse": "DIFF", "color": "DIFF", "col": "DIFF",
+    "ambientocclusion": "AO", "occlusion": "AO", "ao": "AO", "curvature": "CUR",
+    "specular": "SPC", "spec": "SPC", "specularcolor": "SPCC", "speccolor": "SPCC",
+    "roughness": "SPCR", "rough": "SPCR", "specularroughness": "SPCR",
+    "metallic": "MTL", "metalness": "MTL", "metal": "MTL",
+    "normal": "NRM", "nor": "NRM", "nrml": "NRM", "bump": "BMP",
+    "height": "DISP", "displacement": "DISP", "disp": "DISP",
+    "opacity": "OPA", "alpha": "OPA",
+    "subsurface": "SSS", "scattering": "SSS", "subsurfacecolor": "SSC", "sssc": "SSC",
+    "subsurfaceradius": "SSR", "transmission": "TRA", "transmissioncolor": "TRAC",
+    "translucency": "TRL", "translucencycolor": "TRLC",
+    "emission": "EMI", "emissive": "EMIC", "emissioncolor": "EMIC", "emissivecolor": "EMIC",
+    "position": "POS", "thickness": "TCK",
+}
+_PIXELS = {1024: "1K", 2048: "2K", 4096: "4K", 8192: "8K"}
+_UDIM_END_RE = re.compile(r"[._](1\d{3})$")
+_UV_END_RE = re.compile(r"[._]u(\d{1,2})_v(\d{1,2})$", re.IGNORECASE)
+_NUMBERED_TYPE_RE = re.compile(r"^([A-Za-z]+?)(\d+)$")
+_CS_OK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+
+
+@dataclass
+class TextureGuess:
+    """What can be read in a file name that does not follow the rule."""
+    resolution: str = ""              # "4K", or "" when the name does not say
+    texture_type: str = ""            # the convention's token it most likely is, or ""
+    said_type: str = ""               # the word the name really carries ("DIFF2", "BaseColor")
+    color_space: str = ""             # "ACEScg" / "raw" / "sRGB", or ""
+    udim: int | None = None
+    extension: str = ""
+
+
+def _split_ext(filename: str) -> tuple[str, str]:
+    ext = Path(filename).suffix
+    return (filename[: -len(ext)], ext.lower()) if ext else (filename, "")
+
+
+def _tile_of(stem: str) -> tuple[str, int | None]:
+    """``("name", 1002)`` from ``name.1002`` / ``name_1002`` / ``name_u2_v1``."""
+    m = _UDIM_END_RE.search(stem)
+    if m:
+        return stem[: m.start()], int(m.group(1))
+    m = _UV_END_RE.search(stem)
+    if m:
+        u, v = int(m.group(1)), int(m.group(2))
+        base = 0 if (u == 0 or v == 0) else 1
+        return stem[: m.start()], 1001 + (u - base) + 10 * (v - base)
+    return stem, None
+
+
+def _type_word(word: str) -> tuple[str, str]:
+    """``(token, said)`` for one word of a name: an exact token, another
+    software's name for a map, or a token with a number stuck to it."""
+    if word in naming.TEXTURE_TYPES:
+        return word, word
+    low = word.lower()
+    if low in _TYPE_WORDS:
+        return _TYPE_WORDS[low], word
+    if word.isalpha() and len(word) >= 3 and word.upper() in naming.TEXTURE_TYPES:
+        return word.upper(), word                    # "diff", "Nrm"
+    m = _NUMBERED_TYPE_RE.match(word)
+    if m:
+        token, _said = _type_word(m.group(1))
+        if token:
+            return token, word                       # "DIFF2": most likely a DIFF
+    return "", ""
+
+
+def guess_texture(filename: str, prefix: str = "") -> TextureGuess:
+    """Read what a wrongly named texture most likely is: its resolution,
+    map, colour space and tile — tolerant of other softwares' words
+    (``BaseColor``, ``Roughness``), of pixel sizes (``4096``) and of a number
+    stuck to the map (``DIFF2``). The words are read **from the right**, so
+    an asset called ``metalCrate`` is not taken for a metalness map;
+    *prefix* (the asset's full name) is set aside when the name starts with it."""
+    stem, ext = _split_ext(Path(filename).name)
+    stem, udim = _tile_of(stem)
+    if prefix and stem.startswith(prefix + "_"):
+        stem = stem[len(prefix) + 1:]
+    guess = TextureGuess(udim=udim, extension=ext)
+    words = [w for w in re.split(r"[_\-. ]+", stem) if w]
+    used: set = set()
+    for i in range(len(words) - 1, -1, -1):
+        word, low = words[i], words[i].lower()
+        if not guess.resolution:
+            m = re.fullmatch(r"(\d+)[kK]", word)
+            if m:
+                guess.resolution = f"{int(m.group(1))}K"
+                used.add(i)
+                continue
+            if word.isdigit() and int(word) in _PIXELS:
+                guess.resolution = _PIXELS[int(word)]
+                used.add(i)
+                continue
+        if not guess.color_space and low in _CS_WORDS:
+            guess.color_space = _CS_WORDS[low]
+            used.add(i)
+            continue
+    for i in range(len(words) - 1, -1, -1):
+        if i in used:
+            continue
+        if i > 0 and words[i - 1] == "ISO" and re.fullmatch(r"[A-Za-z0-9]+", words[i]):
+            guess.texture_type = guess.said_type = f"ISO_{words[i]}"
+            break
+        if i > 0 and (i - 1) not in used:            # "Base_Color", "Specular_Roughness"
+            token, _said = _type_word(words[i - 1] + words[i])
+            if token and (words[i - 1] + words[i]).lower() in _TYPE_WORDS:
+                guess.texture_type, guess.said_type = token, f"{words[i - 1]}_{words[i]}"
+                break
+        token, said = _type_word(words[i])
+        if token:
+            guess.texture_type, guess.said_type = token, said
+            break
+    if not guess.said_type:                          # an all-caps word nobody knows: say it
+        for i in range(len(words) - 1, -1, -1):
+            if i not in used and re.fullmatch(r"[A-Z]{2,}\d*", words[i]):
+                guess.said_type = words[i]
+                break
+    return guess
+
+
+def default_color_space(asset, texture_type: str) -> str:
+    """A colour map takes the project's colour space, a data map is ``raw``."""
+    if texture_type in COLOR_TYPES:
+        try:
+            return str(asset.project.config.get("colorspace", "") or "ACEScg")
+        except AttributeError:
+            return "ACEScg"
+    return "raw"
+
+
+def texture_filename(asset, resolution: str, texture_type: str, color_space: str,
+                     udim=None, extension: str = ".tif") -> str:
+    """The convention's name of one of *asset*'s textures:
+    ``ADP_char_hero_4K_DIFF_ACEScg.1001.tif``. *udim* may be a tile number,
+    a token (``"<UDIM>"``) or None (a map without tiles). Raises
+    :class:`TextureError` for a part the rule refuses."""
+    resolution = str(resolution or "").strip().upper()
+    texture_type = str(texture_type or "").strip()
+    color_space = str(color_space or "").strip()
+    extension = str(extension or "").lower()
+    if not re.fullmatch(r"\d+K", resolution):
+        raise TextureError(f"The resolution must be like 4K (got '{resolution}')")
+    if not naming.is_texture_type(texture_type):
+        raise TextureError(f"'{texture_type}' is not a texture type "
+                           f"(DIFF, SPCR, NRM… or ISO_<name>)")
+    if not _CS_OK_RE.match(color_space):
+        raise TextureError(f"The colour space must be one word (got '{color_space}')")
+    if extension not in naming.TEXTURE_EXTENSIONS:
+        raise TextureError(f"{extension or 'no extension'} is not a texture format "
+                           f"({', '.join(naming.TEXTURE_EXTENSIONS)})")
+    tile = "" if udim in (None, "") else f".{udim}"
+    return f"{asset.full_name}_{resolution}_{texture_type}_{color_space}{tile}{extension}"
+
+
+@dataclass
+class StrayTexture:
+    """Files of a texture set that the Texture Array does not take: one map
+    (every tile of it), why, and what it could be called."""
+    name: str                         # as it is on disk; tiles as "<UDIM>"
+    files: tuple = ()
+    udims: tuple = ()                 # (1001, 1002…); () for a map without tiles
+    reason: str = ""                  # "does not start with ADP_char_hero · DIFF2 is not a texture type"
+    guess: TextureGuess = field(default_factory=TextureGuess)
+    proposed: str = ""                # the convention's name for it ("…<UDIM>.tif"), "" if unsure
+    renamable: bool = True            # False: a format the convention has no name for
+    folder: Path | None = None        # the set's folder (the file may sit in a sub-folder of it)
+
+
+def _why(asset, filename: str, guess: TextureGuess) -> str:
+    try:
+        parsed = naming.parse_texture_name(filename)
+    except naming.NamingError:
+        parsed = None
+    if parsed is not None and _belongs(parsed, asset):
+        return "named by the rule"
+    if parsed is not None:                           # a good name… for another asset
+        other = "_".join(p for p in (parsed["abbreviation"], parsed["category"],
+                                     parsed["asset_name"], parsed["variant"]) if p)
+        return f"named for {other}, not for {asset.full_name}"
+    if guess.extension not in naming.TEXTURE_EXTENSIONS:
+        return (f"{guess.extension or 'no extension'} is not a texture format "
+                f"({', '.join(e.lstrip('.') for e in naming.TEXTURE_EXTENSIONS)})")
+    why = []
+    if not Path(filename).name.startswith(asset.full_name + "_"):
+        why.append(f"does not start with {asset.full_name}")
+    if not guess.resolution:
+        why.append("no resolution (4K)")
+    if not guess.said_type:
+        why.append("no texture type (DIFF, SPCR…)")
+    elif guess.said_type != guess.texture_type:
+        why.append(f"{guess.said_type} is not a texture type"
+                   + (f" (closest: {guess.texture_type})" if guess.texture_type else ""))
+    if not guess.color_space:
+        why.append("no colour space (ACEScg, raw, sRGB)")
+    return " · ".join(why) or "not in the order the rule asks"
+
+
+def propose_name(asset, stray: StrayTexture, texture_type: str = "", resolution: str = "",
+                 color_space: str = "") -> str:
+    """The convention's name for a stray map (tiles as ``<UDIM>``), from what
+    its name says, completed by what is given. ``""`` when a part is still
+    missing or the format has no name in the rule."""
+    g = stray.guess
+    texture_type = texture_type or g.texture_type
+    resolution = resolution or g.resolution
+    if not (texture_type and resolution and stray.renamable):
+        return ""
+    color_space = color_space or g.color_space or default_color_space(asset, texture_type)
+    try:
+        return texture_filename(asset, resolution, texture_type, color_space,
+                                UDIM_TOKEN if stray.udims else None, g.extension)
+    except TextureError:
+        return ""
+
+
+def is_junk(path) -> bool:
+    """A file the system left there (``Thumbs.db``, ``.DS_Store``) or a
+    hidden one: not a resource."""
+    name = Path(path).name
+    return name.startswith(".") or name.lower() in JUNK_FILES
+
+
+def stray_textures(asset, version="latest") -> list[StrayTexture]:
+    """Everything a texture set holds that the Texture Array skips — a name
+    off the rule, a name for another asset, another file format, a file in
+    a sub-folder of the set — one entry per map (its tiles together), with
+    the reason and a proposed name. **Every file of the set is either in
+    the array or here**: nothing disappears. Empty when the set is clean.
+    Raises :class:`TextureError` when there is no such set."""
+    _name, folder = version_folder(asset, version)
+    groups: dict = {}
+    for f in sorted(folder.rglob("*"), key=lambda p: str(p).lower()):
+        if not f.is_file() or is_junk(f) or any(
+                part.startswith(".") for part in f.relative_to(folder).parts[:-1]):
+            continue
+        deep = f.parent != folder
+        if not deep:
+            try:
+                if _belongs(naming.parse_texture_name(f.name), asset):
+                    continue                         # a texture of the array
+            except naming.NamingError:
+                pass
+        stem, ext = _split_ext(f.name)
+        base, udim = _tile_of(stem)
+        groups.setdefault((f.parent, base, ext), []).append((udim, f))
+    out: list[StrayTexture] = []
+    for (parent, base, ext), members in groups.items():
+        members.sort(key=lambda m: (m[0] or 0, m[1].name))
+        udims = tuple(u for u, _f in members if u is not None)
+        tiled = len(udims) == len(members)
+        first = members[0][1]
+        guess = guess_texture(first.name, asset.full_name)
+        sub = "" if parent == folder else parent.relative_to(folder).as_posix() + "/"
+        stray = StrayTexture(
+            name=sub + (f"{base}.{UDIM_TOKEN}{ext}" if tiled else first.name),
+            files=tuple(f for _u, f in members), udims=udims if tiled else (),
+            guess=guess, renamable=ext in naming.TEXTURE_EXTENSIONS, folder=folder)
+        stray.reason = _why(asset, first.name, guess)
+        if sub:                                      # the array only reads the set's own folder
+            where = (f"in the sub-folder {sub.rstrip('/')} (a set's textures sit "
+                     f"directly in {folder.name})")
+            stray.reason = where if stray.reason == "named by the rule" \
+                else f"{where} · {stray.reason}"
+        stray.proposed = propose_name(asset, stray)
+        out.append(stray)
+    return out
+
+
+def rename_stray(asset, stray: StrayTexture, texture_type: str = "", resolution: str = "",
+                 color_space: str = "", user: str = "") -> list[tuple[Path, Path]]:
+    """Give a stray map its name in the convention — every tile of it, on
+    disk. The parts not given are the ones its name says. **Nothing is ever
+    overwritten**: a name already taken, or the same map already there in
+    another colour space or format, is refused before anything moves; a
+    rename that fails half-way is undone. What each file was called is kept
+    in the set's sidecar. Returns ``[(old, new)]``."""
+    g = stray.guess
+    texture_type = texture_type or g.texture_type
+    resolution = resolution or g.resolution
+    color_space = color_space or g.color_space or default_color_space(asset, texture_type)
+    if not stray.files:
+        raise TextureError("Nothing to rename")
+    folder = Path(stray.folder) if stray.folder else Path(stray.files[0]).parent
+    tiles = list(stray.udims) if stray.udims else [None] * len(stray.files)
+    if len(stray.files) > 1 and not stray.udims:
+        raise TextureError(f"{stray.name}: several files and no tile number to tell them apart")
+    pairs = [(Path(f), folder / texture_filename(asset, resolution, texture_type, color_space,
+                                                 udim, g.extension))
+             for f, udim in zip(stray.files, tiles)]
+    taken = [new.name for _old, new in pairs if new.exists()]
+    if taken:
+        raise TextureError(f"Already there: {', '.join(taken[:3])}"
+                           + ("…" if len(taken) > 3 else ""))
+    mine = {new.name for _old, new in pairs}
+    for other in folder.iterdir():                   # the same map, spelled another way
+        if not other.is_file() or other.name in mine:
+            continue
+        try:
+            parsed = naming.parse_texture_name(other.name)
+        except naming.NamingError:
+            continue
+        if _belongs(parsed, asset) and parsed["texture_type"] == texture_type \
+                and parsed["resolution"] == resolution.upper() \
+                and (parsed["color_space"], parsed["extension"]) != (color_space, g.extension):
+            raise TextureError(
+                f"{texture_type} {resolution} is already in this set as "
+                f"{parsed['color_space']}{parsed['extension']} ({other.name})")
+    done: list[tuple[Path, Path]] = []
+    try:
+        for old, new in pairs:
+            old.rename(new)
+            done.append((old, new))
+    except OSError as exc:
+        for old, new in reversed(done):              # put everything back
+            try:
+                new.rename(old)
+            except OSError:
+                pass
+        raise TextureError(f"Cannot rename {old.name}: {exc}") from exc
+    try:
+        meta = Config.get_entity_metadata(folder)
+        table = meta.get(RENAMED_KEY) if isinstance(meta, dict) else None
+        table = dict(table) if isinstance(table, dict) else {}
+        stamp = datetime.now().isoformat(timespec="seconds")
+        for old, new in done:
+            table[new.name] = {"from": old.name, "user": user, "date": stamp}
+        Config.set_entity_metadata(folder, {RENAMED_KEY: table})
+    except Exception:                                # the note is a comfort, not a condition
+        log.debug("could not note the renames in %s", folder, exc_info=True)
+    log.info("renamed %d texture file(s) of %s to the convention", len(done), asset.full_name)
+    return done
+

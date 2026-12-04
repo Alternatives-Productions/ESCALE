@@ -67,8 +67,8 @@ from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import SHOW_PROTOCOL, Sidebar
 from escale.gui.viewmodel import ProjectVM, product_format
 from escale.gui import theme
-from escale.gui.widgets import (PanelGrip, Toast, TopTabs, btn, fit_to_screen, hline,
-                                label, new_right_panels, restore_geometry, right_panels,
+from escale.gui.widgets import (IconButton, PanelGrip, Toast, TopTabs, btn, fit_to_screen,
+                                hline, label, new_right_panels, restore_geometry, right_panels,
                                 saved_geometry, vstr)
 
 log = logging.getLogger(__name__)
@@ -155,13 +155,21 @@ class MainWindow(QMainWindow):
         self._title = label("", "tb-title")
         tb.addWidget(self._title)
         tb.addStretch(1)
+        # one Refresh for every tab and every plugin page (also F5)
+        self.refresh_btn = IconButton("refresh")
+        self.refresh_btn.setToolTip(
+            "Refresh (F5) — read the project from disk again. Use it when a file or "
+            "folder added outside ESCALE, or on a slow share, is not showing yet.")
+        self.refresh_btn.clicked.connect(lambda *_: self.refresh())
+        tb.addWidget(self.refresh_btn)
+        tb.addSpacing(4)
         new_shot = btn("New shot", "plus")
         new_shot.clicked.connect(self.new_shot)
         tb.addWidget(new_shot)
         new_asset = btn("New asset", "plus")
         new_asset.clicked.connect(self.new_asset)
         tb.addWidget(new_asset)
-        self._new_buttons = (new_shot, new_asset)   # hidden on Settings
+        self._new_buttons = (new_shot, new_asset, self.refresh_btn)   # hidden on Settings
         frame.addWidget(topbar)
         frame.addWidget(hline())
 
@@ -198,7 +206,6 @@ class MainWindow(QMainWindow):
         self.browser.dept_add_requested.connect(self.add_department)
         self.browser.status_change_requested.connect(self.set_status)
         self.browser.file_action_requested.connect(self.run_file_action)
-        self.browser.refresh_requested.connect(self.refresh)
         QShortcut(QKeySequence("F5"), self).activated.connect(self.refresh)
         pl.addWidget(self.browser, 1)
         self.inspector = Inspector(self)
@@ -457,9 +464,11 @@ class MainWindow(QMainWindow):
 
     def refresh(self) -> None:
         """Re-read the project from disk and redraw where the user is: the
-        refresh button in the browser's path bar / F5. Everything is
-        re-listed (assets, shots, the selected entity's folders and files);
-        the selection, the level and the page stay put."""
+        Refresh button of the top bar / F5, on every tab and plugin page.
+        Everything is re-listed (assets, shots, the selected entity's folders
+        and files); the selection, the level and the page stay put. A page
+        that keeps something of its own between redraws (pictures, what the
+        plugin sources offer) drops it in ``on_refresh(current)``."""
         log.info("refresh: re-reading %s", self.pvm.project.root)
         current = self.entity.id if self.entity is not None else None
         self.pvm.reload()
@@ -470,6 +479,13 @@ class MainWindow(QMainWindow):
                                 if e.id == current), None)
             if self.entity is None:          # gone from disk meanwhile
                 self.nav, self.sel = {}, None
+        for name, page in list(self.pages.items()):
+            hook = getattr(page, "on_refresh", None)
+            if callable(hook):
+                try:
+                    hook(name == self.page)
+                except Exception:            # a plugin page must not break Refresh
+                    log.exception("refresh: page %s", name)
         self.render()
         self.toast("Refreshed")
 

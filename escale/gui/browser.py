@@ -38,7 +38,6 @@ from escale.gui.widgets import (
     ElidedLabel,
     EmptyState,
     FlowGridLayout,
-    IconButton,
     LatestTag,
     PathBar,
     Pill,
@@ -588,7 +587,6 @@ class BrowserPage(QWidget):
     dept_add_requested = Signal()
     status_change_requested = Signal(str, object, object)   # dept, task | None, status | None
     file_action_requested = Signal(object, str, str)   # plugin handler, dept, task
-    refresh_requested = Signal()         # re-read the project from disk
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
@@ -606,12 +604,6 @@ class BrowserPage(QWidget):
         self.show_all = False   # every file of the folder, not only software files
         self._all_key = None    # (entity, dept, task) the switch was last used in
         self._name_width: int | None = None   # dragged width of the NAME column
-        refresh = IconButton("refresh")
-        refresh.setToolTip("Refresh — re-read the project from disk (F5). Use it when "
-                           "a file or folder added outside ESCALE, or on a slow share, "
-                           "is not showing yet.")
-        refresh.clicked.connect(self.refresh_requested.emit)
-        self.pathbar.add_right(refresh)
         self._seg = Seg2([("list", "list"), ("grid", "grid")], "list")
         self._seg.changed.connect(self.view_changed.emit)
         self.pathbar.add_right(self._seg)

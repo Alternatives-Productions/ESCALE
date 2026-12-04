@@ -206,7 +206,8 @@ class PillRow(QWidget):
     changed = Signal(str)
 
     def __init__(self, options: list[tuple[str, str, str | None]],
-                 value: str, mono: bool = False, wrap: bool = False, parent=None):
+                 value: str, mono: bool = False, wrap: bool = False, parent=None,
+                 cell: int = 150):
         super().__init__(parent)
         self._value = value
         self._mono = mono
@@ -215,7 +216,7 @@ class PillRow(QWidget):
         if wrap:
             # many options (the product catalog): a uniform grid that folds
             # into as many rows as the dialog width needs
-            lay = FlowGridLayout(150, 6, self)
+            lay = FlowGridLayout(cell, 6, self)      # *cell*: the least width of a pill
         else:
             lay = QHBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)
