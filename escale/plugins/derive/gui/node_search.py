@@ -40,8 +40,8 @@ class _Rows(QStyledItemDelegate):
         r = option.rect
         if option.state & QStyle.StateFlag.State_Selected:
             painter.setPen(Qt.PenStyle.NoPen)
-            sel = QColor(theme.RED)
-            sel.setAlphaF(0.26)
+            sel = QColor(255, 255, 255)           # selected: a neutral lift
+            sel.setAlphaF(0.12)
             painter.setBrush(sel)
             painter.drawRoundedRect(r.adjusted(2, 1, -2, -1), 7, 7)
         elif option.state & QStyle.StateFlag.State_MouseOver:

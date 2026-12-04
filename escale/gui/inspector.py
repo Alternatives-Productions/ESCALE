@@ -49,7 +49,7 @@ class TimelineEntry(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
-            f"TimelineEntry {{ background: {theme.RED_SOFT if selected else 'transparent'};"
+            f"TimelineEntry {{ background: {theme.SELECT if selected else 'transparent'};"
             f"border-radius: 8px; }}"
             + ("" if selected else
                f"TimelineEntry:hover {{ background: {theme.HOVER}; }}"))
@@ -232,7 +232,7 @@ class Inspector(QWidget):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
                 f"QPushButton {{ background: transparent; border: none;"
-                f"border-bottom: 2px solid {theme.RED if on else 'transparent'};"
+                f"border-bottom: 2px solid {theme.ACCENT if on else 'transparent'};"
                 f"color: {theme.INK if on else theme.MUTE}; font-weight: 600;"
                 f"padding: 9px 10px; }}"
                 f"QPushButton:hover {{ color: {theme.INK}; }}")

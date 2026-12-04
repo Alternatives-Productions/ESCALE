@@ -48,6 +48,7 @@ from escale.gui.widgets import (
     clear_layout,
     fmt_bytes,
     label,
+    mark_selected,
     rel_time,
     set_cls,
     status_menu,
@@ -171,13 +172,14 @@ class FileRow(DragOut, QFrame):
         self._sync()
 
     def _sync(self) -> None:
-        bg = theme.RED_SOFT if self._selected else "transparent"
+        bg = theme.SELECT if self._selected else "transparent"
         self.setStyleSheet(
             f"FileRow {{ background: {bg}; border-bottom: 1px solid {theme.LINE}; }}"
             + ("" if self._selected else
                f"FileRow:hover {{ background: {theme.HOVER}; }}"))
+        mark_selected(self, self._selected)
         self._ico.setPixmap(icons.icon_pixmap(
-            "file", theme.RED if self._selected else theme.FAINT, 16))
+            "file", theme.INK if self._selected else theme.FAINT, 16))
 
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
@@ -514,10 +516,11 @@ class FolderLine(QFrame):
             self._chev.setPixmap(chev)
         else:
             self._chev.clear()
-        color = theme.RED if self._selected else (self._hue or theme.FAINT)
+        color = self._hue or (theme.INK if self._selected else theme.FAINT)
         self._ico.setPixmap(icons.icon_pixmap(
             "folderOpen" if self._open else "folder", color, 16))
-        bg = theme.RED_SOFT if self._selected else "transparent"
+        mark_selected(self, self._selected)
+        bg = theme.SELECT if self._selected else "transparent"
         self.setStyleSheet(
             f"FolderLine {{ background: {bg}; border-bottom: 1px solid {theme.LINE}; }}"
             + ("" if self._selected else
@@ -607,7 +610,8 @@ class BrowserPage(QWidget):
         self._seg = Seg2([("list", "list"), ("grid", "grid")], "list")
         self._seg.changed.connect(self.view_changed.emit)
         self.pathbar.add_right(self._seg)
-        save = btn("Save version", "save", primary=True)
+        # plain here: the red one is in the panel's footer (one main action a screen)
+        save = btn("Save version", "save")
         save.clicked.connect(self.save_requested.emit)
         self.pathbar.add_right(save)
 
@@ -1175,9 +1179,9 @@ class BrowserPage(QWidget):
             selected = bool(sel and sel.get("type") == "file"
                             and sel.get("filename") == v.filename)
             card.setStyleSheet(
-                f"#fcard {{ background: {theme.PANEL};"
+                f"#fcard {{ background: {theme.PANEL2 if selected else theme.PANEL};"
                 f"border: {2 if selected else 1}px solid "
-                f"{theme.RED if selected else theme.LINE}; border-radius: 12px; }}"
+                f"{theme.SELECT_LINE if selected else theme.LINE}; border-radius: 12px; }}"
                 + ("" if selected else
                    f"#fcard:hover {{ background: {theme.PANEL2}; }}"))
             cl = QVBoxLayout(card)

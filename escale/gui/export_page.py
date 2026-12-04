@@ -41,6 +41,8 @@ from escale.gui.widgets import (
     FmtTag,
     GroupHeader,
     label,
+    mark_selected,
+    path_label,
     LatestTag,
     PathBar,
     PublishedTag,
@@ -77,10 +79,11 @@ class VersionRow(DragOut, QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(48)
         self.setStyleSheet(
-            f"VersionRow {{ background: {theme.RED_SOFT if selected else 'transparent'};"
+            f"VersionRow {{ background: {theme.SELECT if selected else 'transparent'};"
             f"border-bottom: 1px solid {theme.LINE}; }}"
             + ("" if selected else
                f"VersionRow:hover {{ background: {theme.HOVER}; }}"))
+        mark_selected(self, selected)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(*_ROW_MARGINS)
         lay.setSpacing(_ROW_SPACING)
@@ -89,7 +92,7 @@ class VersionRow(DragOut, QFrame):
         # VERSION — major.minor, as the scene files
         ico = QLabel()
         ico.setPixmap(icons.icon_pixmap(
-            "box", theme.RED if selected else theme.FMT_COLORS.get(fmt, theme.FAINT), 16))
+            "box", theme.INK if selected else theme.FAINT, 16))
         lay.addWidget(ico)
         name_wrap = QHBoxLayout()
         name_wrap.setContentsMargins(0, 0, 0, 0)
@@ -585,7 +588,7 @@ class ExportPage(QWidget):
             card.setStyleSheet(
                 f"#pv2 {{ background: {theme.PANEL2};"
                 f"border: {2 if info.version == picked else 1}px solid "
-                f"{'rgba(224,37,44,0.4)' if latest else theme.LINE};"
+                f"{theme.SELECT_LINE if info.version == picked else theme.LINE};"
                 f"border-radius: 10px; }}")
             cl = QVBoxLayout(card)
             cl.setContentsMargins(12, 12, 12, 12)
@@ -607,9 +610,8 @@ class ExportPage(QWidget):
                 msg = label(info.comment, "dim small")
                 msg.setWordWrap(True)
                 cl.addWidget(msg)
-            path_box = QLabel(str(info.path))
-            path_box.setWordWrap(True)
-            path_box.setStyleSheet(
+            path_box = path_label(
+                info.path,
                 f'font-family: "{theme.MONO}"; font-size: 10.5px;'
                 f"color: {theme.FAINT}; background: {theme.BG};"
                 f"border-radius: 6px; padding: 6px 8px;")

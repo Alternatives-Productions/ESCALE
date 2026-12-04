@@ -258,10 +258,11 @@ class PillRow(QWidget):
     def _sync(self) -> None:
         for oid, (b, hue) in self._buttons.items():
             on = oid == self._value
-            accent = hue or theme.RED
             font = f'font-family: "{theme.MONO}"; font-size: 12px;' if self._mono else ""
             if on:
-                bg = theme.mix(theme.PANEL2, accent, 0.16)
+                # the chosen pill: a neutral lift (its own hue when it has one)
+                bg = theme.mix(theme.PANEL2, hue, 0.16) if hue else "rgba(255,255,255,0.12)"
+                accent = hue or theme.SELECT_LINE
                 b.setStyleSheet(
                     f"QPushButton {{ background: {bg}; color: {theme.INK};"
                     f"border: 1px solid {accent}; border-radius: 8px;"
@@ -444,7 +445,7 @@ class NewDepartmentDialog(Modal):
         self.body.addWidget(field("Department", self.name,
                                   "letters and digits · e.g. Groom, FX, Lookdev"))
         self.hint = label("", "faint small")
-        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
         self.body.addWidget(self.hint)
         plural = "assets" if kind == "asset" else "shots"
         self.scope = PillRow([("entity", f"This {kind} only", None),
@@ -496,7 +497,7 @@ class NewTaskDialog(Modal):
         self.name.textChanged.connect(lambda _: self._sync())
         self.body.addWidget(field("Task", self.name, "camelCase · e.g. main, review, layoutA"))
         self.hint = label("", "faint small")
-        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
         self.body.addWidget(self.hint)
         cancel = btn("Cancel", ghost=True)
         cancel.clicked.connect(self.reject)
@@ -541,7 +542,7 @@ class NewProductDialog(Modal):
         self.fmt.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
         self.hint = label("", "faint small")
-        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
         self.body.addWidget(field("Product", _stack(self.name, self.fmt, self.hint),
                                   "camelCase · format first, then what: usdGroom, abcCrowd"))
         self.dept = None
@@ -702,7 +703,7 @@ class NewProjectDialog(Modal):
         scroll.setWidget(self.editor)
         self.body.addWidget(scroll)
         self._problems = label("", "small")
-        self._problems.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self._problems.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
         self._problems.setWordWrap(True)
         self._problems.hide()
         self.body.addWidget(self._problems)
@@ -915,7 +916,7 @@ class NewIdentifierDialog(Modal):
         self.name = line_edit("QC", mono=True)
         self.name.textChanged.connect(lambda _: self._sync())
         self.hint = label("", "faint small")
-        self.hint.setStyleSheet(f"color: {theme.RED}; font-size: 12px;")
+        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
         self.body.addWidget(field(
             "Identifier", _stack(self.name, self.hint),
             "letters and digits · saved for every asset and shot"))

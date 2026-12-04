@@ -180,7 +180,7 @@ class PluginPopover(QWidget):
         ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ico.setPixmap(icons.icon_pixmap(
             info.icon if info.icon in icons.names() else "cube",
-            theme.RED if on else theme.FAINT, 15))
+            theme.INK if on else theme.FAINT, 15))
         ico.setStyleSheet(f"background: {theme.PANEL2}; border-radius: 8px;")
         lay.addWidget(ico)
         txt = QVBoxLayout()
@@ -192,7 +192,7 @@ class PluginPopover(QWidget):
         error = info.error or self.win.plugin_errors.get(info.id, "")
         if error:
             sub = label(error, "small")
-            sub.setStyleSheet(f"color: {theme.RED}; font-size: 11.5px;")
+            sub.setStyleSheet(f"color: {theme.DANGER}; font-size: 11.5px;")
         else:
             text = self.win.plugin_status(info.id) if on else info.description
             sub = label(text or ("on" if on else "off"), "faint small")

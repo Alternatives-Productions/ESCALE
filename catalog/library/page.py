@@ -48,6 +48,7 @@ from escale.core import thumbs as core_thumbs
 from escale.core.exceptions import EscaleError
 from escale.gui import icons, theme
 from escale.gui.dialogs import Modal, PillRow, field, line_edit, mark_state
+from escale.gui import widgets as _widgets
 from escale.gui.widgets import (
     Avatar,
     ChipRow,
@@ -87,12 +88,32 @@ _PICTURE_KINDS = ("image", "hdri", "movie")
 _KIND_ICONS = {"image": "image", "hdri": "sun", "movie": "film", "sequence": "layers",
                "geometry": "cube", "scene": "file", "document": "file", "audio": "file",
                "texture_set": "stack", "link": "open", "other": "file"}
+# The colour roles of the application (theme.py, 2026-12-04). A downloaded
+# plugin may be put in an older ESCALE: each role falls back to what that
+# one has, so the page still opens there.
+ACCENT = getattr(theme, "ACCENT", theme.RED)                 # the one main action, marks
+SELECT = getattr(theme, "SELECT", theme.RED_SOFT)            # a selected row or card
+SELECT_LINE = getattr(theme, "SELECT_LINE", theme.RED)       # the border of a selected card
+DANGER = getattr(theme, "DANGER", theme.RED_HOVER)           # something is wrong
+_VIOLET = getattr(theme, "VIOLET", "#A98BF5")
+_BLUE = getattr(theme, "BLUE", "#7FA8F5")
+_TEAL = getattr(theme, "TEAL", "#4CC2C9")
+_FLAG_DANGER = "#A8323A"   # the ground of a flag saying something is wrong (white text)
+
 KIND_COLORS = {"image": theme.TYPE_COLORS["still"], "hdri": theme.WARN,
                "movie": theme.TYPE_COLORS["mov"], "sequence": theme.TYPE_COLORS["render"],
-               "geometry": theme.SHOT_HUE, "scene": "#A98BF5", "texture_set": "#A371F7",
+               "geometry": theme.SHOT_HUE, "scene": _VIOLET, "texture_set": _VIOLET,
                "link": theme.TYPE_COLORS["playblast"]}
-LEVEL_COLORS = {"project": theme.RED, "sequence": theme.SHOT_HUE, "entity": theme.WARN}
-TAG_HUE = "#7FA8F5"
+LEVEL_COLORS = {"project": _TEAL, "sequence": theme.SHOT_HUE, "entity": theme.WARN}
+TAG_HUE = _BLUE
+
+
+def _mark_selected(row, on: bool) -> None:
+    """The accent bar of a selected row, when the application has it."""
+    mark = getattr(_widgets, "mark_selected", None)
+    if mark is not None:
+        mark(row, on)
+
 
 
 def _global_pos(event):
@@ -253,7 +274,7 @@ class Picture(QWidget):
         self._at: int | None = None
         self.badge = ""                  # bottom right: a frame range
         self.flag = ""                   # top left: LINK / MISSING
-        self.flag_color = theme.RED
+        self.flag_color = _FLAG_DANGER
         if samples > 1:
             self.setMouseTracking(True)
 
@@ -323,10 +344,10 @@ class Picture(QWidget):
             p.drawText(box, int(Qt.AlignmentFlag.AlignCenter), self.flag)
         if self._at is not None and self._samples > 1:      # where in the range we are
             x = (self._at + 0.5) / self._samples * w
-            p.setPen(QPen(QColor(theme.RED), 2))
+            p.setPen(QPen(QColor(theme.INK), 2))
             p.drawLine(QPointF(x, h - 3), QPointF(x, h))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(theme.hexa(theme.RED, 0.9)))
+            p.setBrush(QColor(theme.hexa(theme.INK, 0.85)))
             p.drawRect(QRectF(0, h - 2, x, 2))
         p.end()
 
@@ -468,7 +489,7 @@ class TileMapView(QWidget):
                 partial = number in self._tiles.partial
                 active = number in (self._over, self._picked)
                 if active or partial:
-                    color = theme.RED if active else theme.WARN
+                    color = theme.INK if active else theme.WARN
                     p.setPen(QPen(QColor(color), 1.5))
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.drawRoundedRect(rect.adjusted(0.75, 0.75, -0.75, -0.75), 4, 4)
@@ -528,9 +549,9 @@ class ResourceCard(_Clickable):
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("libCard")
-        border = theme.RED if selected else theme.LINE
+        border = SELECT_LINE if selected else theme.LINE
         self.setStyleSheet(
-            f"#libCard {{ background: {theme.RED_SOFT if selected else theme.PANEL};"
+            f"#libCard {{ background: {theme.PANEL2 if selected else theme.PANEL};"
             f"border: 1px solid {border}; border-radius: 11px; }}"
             + ("" if selected else
                f"#libCard:hover {{ border-color: {theme.LINE2}; background: {theme.PANEL2}; }}"))
@@ -548,7 +569,7 @@ class ResourceCard(_Clickable):
             self.picture.badge = f"{item.count} files"
         if item.linked:
             self.picture.flag = "MISSING" if item.missing else "LINK"
-            self.picture.flag_color = theme.RED if item.missing else KIND_COLORS["link"]
+            self.picture.flag_color = _FLAG_DANGER if item.missing else KIND_COLORS["link"]
         elif item.stray is not None:
             self.picture.flag, self.picture.flag_color = "UNRECOGNIZED", _FLAG_WARN
         elif item.strays:
@@ -588,9 +609,10 @@ class LibraryRow(_Clickable):
         self.setFixedHeight(44)
         self.setObjectName("libRow")
         self.setStyleSheet(
-            f"#libRow {{ background: {theme.RED_SOFT if selected else 'transparent'};"
+            f"#libRow {{ background: {SELECT if selected else 'transparent'};"
             f"border-bottom: 1px solid {theme.LINE}; }}"
             + ("" if selected else f"#libRow:hover {{ background: {theme.HOVER}; }}"))
+        _mark_selected(self, selected)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(*_ROW_MARGINS)
         lay.setSpacing(_ROW_SPACING)
@@ -601,7 +623,7 @@ class LibraryRow(_Clickable):
         ico.setFixedSize(_ICON_W, _ICON_H)
         ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ico.setPixmap(icons.icon_pixmap(_KIND_ICONS.get(item.kind, "file"),
-                                        theme.RED if selected else hue, 16))
+                                        theme.INK if selected else hue, 16))
         lay.addWidget(ico)
         self.icon_label = ico
 
@@ -622,7 +644,7 @@ class LibraryRow(_Clickable):
             nl.addWidget(more)
         if item.linked:
             nl.addWidget(Tag("MISSING" if item.missing else "LINK",
-                             theme.RED if item.missing else KIND_COLORS["link"], mono=True))
+                             DANGER if item.missing else KIND_COLORS["link"], mono=True))
         lay.addWidget(name_host, 30)
 
         type_host = QWidget()
@@ -691,8 +713,9 @@ class _Chip(QPushButton):
         accent = color or theme.INK
         if on:
             self.setStyleSheet(
-                f"QPushButton {{ background: {theme.hexa(color or theme.RED, 0.18)};"
-                f"color: {theme.INK}; border: 1px solid {color or theme.RED};"
+                f"QPushButton {{ background: "
+                f"{theme.hexa(color, 0.18) if color else 'rgba(255,255,255,0.12)'};"
+                f"color: {theme.INK}; border: 1px solid {color or SELECT_LINE};"
                 f"border-radius: 13px; padding: 0 11px; font-weight: 700; font-size: 12px; }}")
         else:
             self.setStyleSheet(
@@ -943,7 +966,7 @@ class RenameTextureDialog(Modal):
         if self.types.value() != (token if token in core_naming.TEXTURE_TYPES else ""):
             self.types.set_value(token if token in core_naming.TEXTURE_TYPES else "")
         name, problem = self.check()
-        color = theme.RED_HOVER if problem else theme.OK
+        color = DANGER if problem else theme.OK
         self.becomes.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: 12px; color: {color};')
         self.becomes.setText(breakable(name) + (f"  —  {problem}" if name and problem
@@ -1119,7 +1142,7 @@ class LibraryPage(QWidget):
         self._drop_hint = QLabel("Drop files or folders to import them", self.scroll)
         self._drop_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._drop_hint.setStyleSheet(
-            f"background: {theme.hexa(theme.RED, 0.10)}; border: 2px dashed {theme.RED};"
+            f"background: {theme.hexa(ACCENT, 0.10)}; border: 2px dashed {ACCENT};"
             f"border-radius: 14px; color: {theme.INK}; font-weight: 700; font-size: 15px;")
         self._drop_hint.hide()
 
@@ -1342,7 +1365,7 @@ class LibraryPage(QWidget):
         is_sets = category == core_library.TEXTURE_SETS
         off_rule = _is_off_rule(level, category)
         title = category or "Loose files"
-        hue = "#A371F7" if is_sets else theme.FAINT if not category \
+        hue = _VIOLET if is_sets else theme.FAINT if not category \
             else LEVEL_COLORS.get(level.kind, theme.FAINT)
         n = len(items)
         count = f"{n} item{'s' if n != 1 else ''}" if n else "empty — drop files here"
@@ -1596,7 +1619,7 @@ class LibraryPage(QWidget):
             tags_row.addWidget(Tag(item.category, theme.MUTE))
         if item.linked:
             tags_row.addWidget(Tag("missing" if item.missing else "link",
-                                   theme.RED if item.missing else KIND_COLORS["link"]))
+                                   DANGER if item.missing else KIND_COLORS["link"]))
         if item.stray is not None:
             tags_row.addWidget(Tag("unrecognized", theme.WARN))
         tags_row.addStretch(1)
@@ -1669,7 +1692,7 @@ class LibraryPage(QWidget):
         folderb.setEnabled(not item.missing)
         folderb.clicked.connect(lambda *_: self._open_folder(item))
         al.addWidget(folderb)
-        copyb = btn("Copy path", "copy", primary=True)
+        copyb = btn("Copy path", "copy")      # plain: Import is this page's main action
         copyb.clicked.connect(lambda *_: self._copy_path(item))
         al.addWidget(copyb, 1)
         self._insp_lay.addWidget(actions)

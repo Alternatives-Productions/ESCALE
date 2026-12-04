@@ -461,3 +461,64 @@ def test_one_refresh_button_serves_every_tab(app, win, tmp_path):
     _pump(app)
     assert not win.refresh_btn.isVisibleTo(win)               # unsaved settings are not redrawn
     win.set_page("production")
+
+
+def test_a_windows_path_cannot_push_a_panel_out_of_the_window(app):
+    """A Windows path has no space and no "/" to wrap at: shown raw, it
+    made the version cards wider than the right panel (seen on Export)."""
+    from qtpy.QtWidgets import QFrame, QLabel, QVBoxLayout
+
+    from escale.gui import theme, widgets
+
+    path = r"D:\SHOWS\DEMO\03_production\assets\character\ADP_char_spaceMarine" \
+           r"\export\usdAssetPackage\v01"
+
+    def card(label):
+        frame = QFrame()
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.addWidget(label)
+        return frame
+
+    raw = QLabel(path)
+    raw.setWordWrap(True)
+    raw_card = card(raw)                       # kept: a dropped card takes its label with it
+    assert raw_card.minimumSizeHint().width() > theme.INSPECTOR_W        # the bug: wider than the panel
+    fixed = widgets.path_label(path)
+    frame = card(fixed)
+    assert frame.minimumSizeHint().width() < theme.INSPECTOR_MIN - 36    # fits the narrowest panel
+    assert fixed.toolTip() == path and "\u200b" in fixed.text()
+    frame.setFixedWidth(theme.INSPECTOR_MIN - 36)
+    frame.show()
+    _pump(app)
+    assert fixed.width() <= theme.INSPECTOR_MIN - 36 and fixed.height() > 30   # wrapped on lines
+    frame.close()
+
+
+def test_colour_has_one_job_each(app, win):
+    """Red is the accent (main action, tab line, selection mark); what is
+    selected is a neutral lift; LATEST is neutral; an error has its own colour."""
+    from escale.gui import theme, widgets
+
+    assert theme.ACCENT == theme.RED and theme.DANGER != theme.RED
+    assert "255,255,255" in theme.SELECT and "224,37,44" not in theme.SELECT
+    assert theme.RED not in widgets.LatestTag().styleSheet()
+    assert theme.OK in widgets.PublishedTag().styleSheet()
+    assert theme.CHIP in widgets.Pill("Done", "done").styleSheet()      # colour in the dot only
+    assert theme.STATUS_COLORS["done"] in widgets.Pill("Done", "done").text()
+    hero = next(a for a in win.pvm.assets)
+    win.select_entity(hero)
+    win.set_page("production")
+    _pump(app)
+    # one red button on the screen: the panel's Save version
+    from qtpy.QtWidgets import QPushButton
+    red = [b for b in win.findChildren(QPushButton)
+           if b.isVisibleTo(win) and "primary" in str(b.property("cls") or "").split()]
+    assert [b.text() for b in red] == ["Save version"]
+    # a selected row: neutral ground + the accent mark
+    row = widgets.QFrame()
+    widgets.mark_selected(row, True)
+    assert isinstance(row._selection_mark, widgets.SelectionMark)
+    assert theme.ACCENT in row._selection_mark.styleSheet()
+    widgets.mark_selected(row, False)
+    assert not row._selection_mark.isVisibleTo(row)

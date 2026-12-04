@@ -26,16 +26,42 @@ HOVER = "rgba(255,255,255,0.045)"
 LINE = "rgba(255,255,255,0.08)"
 LINE2 = "rgba(255,255,255,0.14)"
 INK = "#ECEDEF"
+SOFT = "#C8CAD0"       # text on a chip: between the ink and the muted grey
 MUTE = "#A2A5AC"
-FAINT = "#6E7178"
+FAINT = "#8E9199"      # the quietest text — still 4.5:1 on every background
+
+# -- colour has jobs, one each (the 2026-12-04 pass; see the vault's Design system).
+#
+# ACCENT   the brand. The ONE main action of a screen, the active tab's line,
+#          the thin mark of a selected row, keyboard focus. Nothing else.
+# SELECT   what is selected: a neutral lift, never a red fill.
+# DANGER   something went wrong, or will destroy something. Only that.
+# the QUIET palette below — states and kinds (statuses, formats, categories):
+#          low saturation, one lightness, so none shouts and all stay readable
+#          as text (5:1 or more on the panels).
 RED = "#E0252C"
 RED_HOVER = "#E9424E"
-RED_SOFT = "rgba(224,37,44,0.16)"
-OK = "#5CBF6E"
-OK_HOVER = "#6FCD80"
-WARN = "#E2B34A"
+RED_SOFT = "rgba(224,37,44,0.16)"                # a drop zone's wash
+ACCENT, ACCENT_HOVER = RED, RED_HOVER
+SELECT = "rgba(255,255,255,0.075)"               # a selected row or card
+SELECT_LINE = "rgba(255,255,255,0.30)"           # the border of a selected card
+CHIP = "rgba(255,255,255,0.07)"                  # the ground of a tag or a pill
+DANGER = "#F26A70"
 
-SHOT_HUE = "#5B8DEF"
+BLUE = "#86A3D6"
+VIOLET = "#A99BD8"
+AMBER = "#CFAE6B"
+GREEN = "#7DB58B"
+LIME = "#A9BE7B"
+TEAL = "#74B5B8"
+ROSE = "#D98287"
+ON_GREEN = "#10241A"   # text on a green ground (PUBLISH, Set as publish)
+
+OK = GREEN
+OK_HOVER = "#8FC29B"
+WARN = AMBER
+
+SHOT_HUE = BLUE
 
 # -- measures (px). One scale for the whole app: a page never invents its own.
 GUTTER = 20            # left / right edge of every page, bar and panel
@@ -60,31 +86,31 @@ SCREEN_SHARE = 0.92    # a window never opens larger than this share of the scre
 # quiet ones (muted text on the panel color, no tint).
 STATUS_COLORS = {
     "todo": MUTE,
-    "ready": "#5B8DEF",
-    "wip": WARN,
-    "review": "#A98BF5",
-    "retake": RED,
-    "cbb": "#9FCF5C",
-    "done": OK,
+    "ready": BLUE,
+    "wip": AMBER,
+    "review": VIOLET,
+    "retake": ROSE,
+    "cbb": LIME,
+    "done": GREEN,
     "omit": FAINT,
 }
 STATUS_QUIET = ("todo", "omit")
 CATEGORY_HUES = {
-    "char": "#D6A53C",
-    "prop": "#A371F7",
-    "env": "#3FB950",
-    "clus": "#39C5CF",
+    "char": AMBER,
+    "prop": VIOLET,
+    "env": GREEN,
+    "clus": TEAL,
     "lib": "#9A9AA0",
 }
-_EXTRA_HUES = ["#D6A53C", "#A371F7", "#3FB950", "#39C5CF", "#E2B34A", "#4CC2C9"]
+_EXTRA_HUES = [AMBER, VIOLET, GREEN, TEAL, BLUE, LIME]
 
-TYPE_COLORS = {"render": "#E2B34A", "playblast": "#4CC2C9", "mov": "#E0252C", "still": "#5CBF6E"}
+TYPE_COLORS = {"render": AMBER, "playblast": TEAL, "mov": VIOLET, "still": GREEN}
 TYPE_LABELS = {"render": "Render", "playblast": "Playblast", "mov": "Movie", "still": "Still"}
 FMT_COLORS = {
-    "usd": "#5B8DEF", "abc": "#A98BF5", "exr": "#E2B34A", "tex": "#5CBF6E",
-    "mov": "#E0252C", "ma": "#4CC2C9", "fbx": "#E2B34A", "bgeo": "#A371F7",
+    "usd": BLUE, "abc": VIOLET, "exr": AMBER, "tex": GREEN,
+    "mov": VIOLET, "ma": TEAL, "fbx": AMBER, "bgeo": VIOLET,
 }
-SCOPE_COLORS = {"project": "#5B8DEF", "context": "#E2B34A", "derived": "#A98BF5", "user": "#5CBF6E"}
+SCOPE_COLORS = {"project": BLUE, "context": AMBER, "derived": VIOLET, "user": GREEN}
 
 
 def category_hue(code: str, index: int = 0) -> str:
@@ -295,11 +321,11 @@ QPushButton[cls~="accent"] {{
 QPushButton[cls~="accent"]:hover {{ background: {RED_HOVER}; }}
 QPushButton[cls~="accent"]:disabled {{ background: {hexa(RED, 0.4)}; border-color: transparent; color: rgba(255,255,255,0.5); }}
 QPushButton[cls~="good"] {{
-    background: {OK}; border: 1px solid {OK}; border-radius: 8px; color: white;
+    background: {OK}; border: 1px solid {OK}; border-radius: 8px; color: {ON_GREEN};
     padding: 0 18px; min-height: 34px; font-weight: 700;
 }}
 QPushButton[cls~="good"]:hover {{ background: {OK_HOVER}; }}
-QPushButton[cls~="good"]:disabled {{ background: {hexa(OK, 0.4)}; border-color: transparent; color: rgba(255,255,255,0.5); }}
+QPushButton[cls~="good"]:disabled {{ background: {hexa(OK, 0.4)}; border-color: transparent; color: rgba(16,36,26,0.6); }}
 
 /* -- inputs ---------------------------------------------------------- */
 QLineEdit {{

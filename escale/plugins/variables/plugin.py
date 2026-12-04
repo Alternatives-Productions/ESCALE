@@ -19,6 +19,7 @@ from escale.gui import icons, theme
 from escale.gui.browser import cap
 from escale.gui.dialogs import NewVariableDialog, line_edit
 from escale.gui.widgets import (
+    mark_selected,
     right_panels,
     edge,
     btn,
@@ -41,15 +42,16 @@ class VarRow(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(48)
         self.setStyleSheet(
-            f"VarRow {{ background: {theme.RED_SOFT if selected else 'transparent'};"
+            f"VarRow {{ background: {theme.SELECT if selected else 'transparent'};"
             f"border-bottom: 1px solid {theme.LINE}; }}"
             + ("" if selected else f"VarRow:hover {{ background: {theme.HOVER}; }}"))
+        mark_selected(self, selected)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(16, 0, 16, 0)
         lay.setSpacing(12)
         ico = QLabel()
         ico.setPixmap(icons.icon_pixmap(
-            "var", theme.RED if selected else theme.FAINT, 15))
+            "var", theme.INK if selected else theme.FAINT, 15))
         lay.addWidget(ico)
         key = ElidedLabel(f"${var.key}")
         key.setStyleSheet(

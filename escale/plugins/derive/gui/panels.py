@@ -36,7 +36,7 @@ _GEOMETRY = {"Mesh", "Cube", "Sphere", "Cylinder", "Cone", "Capsule", "Plane",
 KIND_COLORS = {"component": CATEGORY_HUES["Package"], "assembly": CATEGORY_HUES["Layer"],
                "group": CATEGORY_HUES["Layer"], "subcomponent": theme.MUTE}
 ROLE = Qt.ItemDataRole.UserRole
-LEVEL_COLORS = {"error": theme.RED, "warning": theme.WARN, "info": theme.MUTE}
+LEVEL_COLORS = {"error": theme.DANGER, "warning": theme.WARN, "info": theme.MUTE}
 ARC_COLORS = {"root": theme.INK, "sublayer": CATEGORY_HUES["Layer"],
               "reference": CATEGORY_HUES["Import"]}
 
@@ -109,7 +109,7 @@ def _tree(name: str, headers: list[str], decorated: bool = True, cls=QTreeWidget
         f"alternate-background-color: {theme.PANEL}; }}"
         f"#{name}::item {{ height: 24px; color: {theme.INK}; border: none; padding-right: 8px; }}"
         f"#{name}::item:hover {{ background: {theme.HOVER}; }}"
-        f"#{name}::item:selected {{ background: {theme.RED_SOFT}; color: {theme.INK}; }}"
+        f"#{name}::item:selected {{ background: {theme.SELECT}; color: {theme.INK}; }}"
         f"#{name} QHeaderView::section {{ background: {theme.PANEL2}; color: {theme.FAINT};"
         f"border: none; border-bottom: 1px solid {theme.LINE}; padding: 5px 8px;"
         f"font-size: 10.5px; font-weight: 700; }}")
@@ -253,7 +253,7 @@ class BottomPane(QWidget):
         text = report.headline() if report else ""
         self.headline.setText(text if len(text) < 90 else text[:88] + "…")
         self.headline.setToolTip(text)
-        color = theme.RED_HOVER if report is not None and report.errors else theme.MUTE
+        color = theme.DANGER if report is not None and report.errors else theme.MUTE
         self.headline.setStyleSheet(f"color: {color};")
         if via and rows is not None:             # the input's scene, drawn as a healthy one
             self._fill_prims(via, rows, opaque, None)
@@ -341,7 +341,7 @@ class BottomPane(QWidget):
             info = prim_details(self._stage, path)
         except Exception as exc:              # a USD error must not take the pane down
             item = QTreeWidgetItem([f"{type(exc).__name__}: {exc}"])
-            item.setForeground(0, QColor(theme.RED_HOVER))
+            item.setForeground(0, QColor(theme.DANGER))
             self.details.addTopLevelItem(item)
             return
         if info is None:
