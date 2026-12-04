@@ -40,8 +40,9 @@ from escale.core.exceptions import MediaError
 
 log = logging.getLogger(__name__)
 
-_MOVIE_EXTENSIONS = {".mov", ".mp4", ".avi", ".mkv", ".webm"}
-_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr"}
+_MOVIE_EXTENSIONS = {".mov", ".mp4", ".avi", ".mkv", ".webm", ".m4v", ".mxf"}
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr",
+                     ".tga", ".dpx", ".hdr", ".bmp"}
 _SEQ_RE = re.compile(r"^(?P<stem>.+?)\.(?P<frame>\d{3,6})(?P<ext>\.[A-Za-z0-9]+)$")
 _VERSION_RE = re.compile(r"_v(\d{2,6})(?:[._]|$)")
 
@@ -276,12 +277,35 @@ def add_identifier(project, name: str) -> str:
     return name
 
 
+def _prism(entity) -> bool:
+    return bool(getattr(getattr(entity, "project", None), "is_prism", False))
+
+
 def _identifier_dir(entity, identifier: str) -> Path:
+    if _prism(entity):
+        from escale.core import prism
+        return prism.media_identifier_dir(entity, identifier)
     return entity.renders_path() / identifier
+
+
+def identifier_families(entity) -> dict[str, str]:
+    """``{identifier: family}`` for the identifiers of *entity* that are on
+    disk: THE PROTOCOL's catalog (3D / 2D / Review / Custom, ``folder`` for
+    an unknown one) — or, in a Prism project, where Prism filed it (3D, 2D,
+    External, Playblast)."""
+    if _prism(entity):
+        from escale.core import prism
+        return {name: family for name, (family, _dir)
+                in prism.media_identifiers(entity).items()}
+    catalog = identifier_catalog(entity.project)
+    return {name: catalog.get(name, "folder") for name in list_identifiers(entity)}
 
 
 def list_identifiers(entity) -> list[str]:
     """The identifier folders on disk (empty ones included), sorted."""
+    if _prism(entity):
+        from escale.core import prism
+        return sorted(prism.media_identifiers(entity), key=str.lower)
     root = entity.renders_path()
     if not root.is_dir():
         return []
@@ -323,9 +347,31 @@ def _version_dirs(ident_dir: Path) -> dict[int, Path]:
     return out
 
 
+def _loose_media_prism(entity) -> list[MediaItem]:
+    """Prism project: every media file that is not inside a version folder
+    of one of its identifiers."""
+    from escale.core import prism
+
+    owned = [vdir for _family, folder in prism.media_identifiers(entity).values()
+             for vdir in prism.version_dirs(folder).values()]
+    items: list[MediaItem] = []
+    for root, kind in ((entity.playblasts_path(), "playblast"),
+                       (entity.renders_path(), "mov")):
+        stray = [f for f in _walk_files(root)
+                 if f.name != _META_FILENAME and "versioninfo" not in f.name
+                 and not any(vdir in f.parents for vdir in owned)]
+        items += _scan_folder(entity, root, kind, files=stray)
+    items.sort(key=lambda m: m.date, reverse=True)
+    return items
+
+
 def next_media_version(entity, identifier: str) -> int:
     """The version the next publish under *identifier* gets (1 for the
     first)."""
+    if _prism(entity):
+        from escale.core import prism
+        found = prism.version_dirs(_identifier_dir(entity, identifier))
+        return (max(found) + 1) if found else 1
     found = _version_dirs(_identifier_dir(entity, identifier))
     return (max(found) + 1) if found else 1
 
@@ -377,7 +423,8 @@ def publish_media(entity, identifier: str, sources, comment: str = "",
 
 def _read_version(entity, identifier: str, version: int, vdir: Path,
                   versions_meta: dict) -> MediaVersion:
-    files = [f for f in _walk_files(vdir) if f.name != _META_FILENAME]
+    files = [f for f in _walk_files(vdir)
+             if f.name != _META_FILENAME and not f.name.startswith("versioninfo.")]
     items = _scan_folder(entity, vdir, "mov", files=files)
     for item in items:                     # the version folder is the truth
         item.dept = identifier
@@ -390,6 +437,10 @@ def _read_version(entity, identifier: str, version: int, vdir: Path,
         date = datetime.fromisoformat(raw) if isinstance(raw, str) else None
     except ValueError:
         date = None
+    if not entry and _prism(entity):          # what Prism wrote for this version
+        from escale.core import prism
+        entry = prism.media_info(vdir)
+        date = prism.resolve_date(entry, None) if entry else None
     if date is None:
         stamps = [f.stat().st_mtime for f in files]
         date = datetime.fromtimestamp(max(stamps) if stamps else vdir.stat().st_mtime)
@@ -408,7 +459,12 @@ def list_media_versions(entity, identifier: str | None = None) -> list[MediaVers
         ident_dir = _identifier_dir(entity, name)
         meta = Config.get_entity_metadata(ident_dir) if ident_dir.is_dir() else {}
         versions_meta = meta.get("versions") if isinstance(meta, dict) else {}
-        for version, vdir in _version_dirs(ident_dir).items():
+        if _prism(entity):                     # v0003, and older v0003_comment_user
+            from escale.core import prism
+            found = prism.version_dirs(ident_dir)
+        else:
+            found = _version_dirs(ident_dir)
+        for version, vdir in found.items():
             out.append(_read_version(entity, name, version, vdir, versions_meta or {}))
     out.sort(key=lambda v: (v.identifier, v.version))
     return out
@@ -418,6 +474,8 @@ def loose_media(entity) -> list[MediaItem]:
     """Everything watchable that is NOT inside an identifier's version
     folder: the playblasts folder, and render files lying outside a
     ``renders/<identifier>/v####/``. Shown so nothing is hidden."""
+    if _prism(entity):
+        return _loose_media_prism(entity)
     items = _scan_folder(entity, entity.playblasts_path(), "playblast")
     root = entity.renders_path()
     stray = []

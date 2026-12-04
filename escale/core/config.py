@@ -24,6 +24,7 @@ ENTITY_META_FILENAME = ".escale.yaml"
 FOLDER_ROLES = (
     ("pipeline",   "00_pipeline",   "root",       "project_config.yaml, plugins, hooks, presets"),
     ("production", "03_production", "root",       "the folder ESCALE browses"),
+    ("library",    "04_ressources", "root",       "the project's Library: HDRIs, texture packs, references"),
     ("assets",     "assets",        "production", "one folder per asset category"),
     ("shots",      "shots",         "production", "shots, grouped by sequence"),
     ("scenefiles", "scenefiles",    "entity",     "work files: <department>/<task>/"),
@@ -47,6 +48,15 @@ EXPORT_DIR = DEFAULT_FOLDERS["export"]
 PLAYBLASTS_DIR = DEFAULT_FOLDERS["playblasts"]
 RENDERS_DIR = DEFAULT_FOLDERS["renders"]
 TEXTURES_DIR = DEFAULT_FOLDERS["textures"]
+
+LIBRARY_DIR = DEFAULT_FOLDERS["library"]
+
+# The Library's two other homes (free folders, no role — their names are
+# fixed): a shot's own resources, and a sequence's, kept beside its shots
+# (the underscore keeps it from being read as a shot). An asset's resources
+# live in its ``textures`` folder, with its texture sets.
+SHOT_RESOURCES_DIR = "resources"
+SEQUENCE_LIBRARY_DIR = "_library"
 
 # A free pipeline subfolder (no role — its name is fixed): the template
 # scenes the DCC plugins offer from a task folder's right-click menu, one
@@ -83,7 +93,8 @@ def normalize_layout(config: dict) -> dict:
         folders[role] = str(folders.get(role, "") or "").strip() or default
     config["folders"] = folders
     config["folder_hierarchy"] = _ensure_listed(
-        config.get("folder_hierarchy") or [], [folders["pipeline"], folders["production"]])
+        config.get("folder_hierarchy") or [],
+        [folders["pipeline"], folders["production"], folders["library"]])
     config["pipeline_subfolders"] = [
         str(x) for x in (config.get("pipeline_subfolders") or []) if str(x).strip()]
     config["production_subfolders"] = _ensure_listed(

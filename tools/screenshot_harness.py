@@ -2,7 +2,8 @@
 
     QT_QPA_PLATFORM=offscreen python tools/screenshot_harness.py [out_dir]
 
-Builds a demo project under /tmp, walks the main states, and saves PNGs.
+Builds a demo project under /tmp, walks the main states (the pages, the
+Plugins store, the dialogs, the landing), and saves PNGs.
 """
 
 from __future__ import annotations
@@ -45,6 +46,8 @@ def main() -> None:
     settings = core_user.load()
     settings.update(login="a.rourke", display_name="Aiden Rourke",
                     email="a.rourke@studio.tld", role="Lookdev / Lighting")
+    # the Plugins page reads the repository's own catalog: no network
+    settings["plugin_sources"] = [str(Path(__file__).resolve().parent.parent / "catalog")]
     core_user.save(settings)
 
     project = Project.load(DEMO)
@@ -115,6 +118,21 @@ def main() -> None:
     pump(app)
     win._plugin_popover.grab().save(str(OUT / "v02_plugin_popover.png"))
     win._plugin_popover.close()
+
+    # 7c — the Plugins page: the store, then one plugin's details
+    import time
+    win.set_page("plugins")
+    for _ in range(200):                   # the sources are read on a worker thread
+        pump(app, 2)
+        if win.plugins_page.results is not None:
+            break
+        time.sleep(0.02)
+    shot("plugins")
+    offered = [r.id for r in win.plugins_page.rows() if r.state == "available"]
+    if offered:
+        win.plugins_page.select(offered[0])
+        shot("plugins_details")
+        win.plugins_page.select(None)
 
     # 8 — Settings: project general
     win.set_page("settings")

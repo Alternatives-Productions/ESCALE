@@ -200,7 +200,17 @@ def test_publish_filename_replaces_any_version_token():
     assert publish_filename("hero_modeling_main_v01.004.hip", 1) == "hero_modeling_main_v001.hip"
     assert publish_filename("geo.usd", 12) == "geo_v012.usd"
     assert publish_filename("debris_v2.0.1.bgeo.sc", 2) == "debris_v002.bgeo.sc"
-    assert publish_filename("beauty.1001.exr", 1) == "beauty.1001_v001.exr"
+    # a frame or a UDIM tile stays last, after the version
+    assert publish_filename("beauty.1001.exr", 1) == "beauty_v001.1001.exr"
+    assert publish_filename("skin_diff.<UDIM>.tif", 2) == "skin_diff_v002.<UDIM>.tif"
+    assert publish_filename("smoke.$F4.vdb", 2) == "smoke_v002.$F4.vdb"
+    assert publish_filename("beauty_v003.1001.exr", 4) == "beauty_v004.1001.exr"   # published again
+    assert publish_filename("hero_main_v01.004.hip", 3) == "hero_main_v003.hip"    # a scene version: no frame
+    assert publish_filename("tool_v2.0.1.abc", 1) == "tool_v001.abc"
+    from escale.core.publish import split_frame
+    assert split_frame("beauty.1001") == ("beauty", ".1001") and split_frame("hero_02") == ("hero_02", "")
+    assert file_minor("beauty_v003.1001.exr") == 3
+    assert file_minor("beauty.1001_v003.exr") == 3            # the name written before 2026-12-02
 
 
 def test_file_minor():

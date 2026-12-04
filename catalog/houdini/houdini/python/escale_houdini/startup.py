@@ -101,29 +101,48 @@ def load_nodes(may_build: bool) -> bool:
 
 
 def sync_project(event_type=None) -> None:
-    """Point ``$ESCALE_PROJECT`` at the project of the open scene (when the
-    scene is inside one). Called at start-up and after every scene load."""
+    """Put the open scene's **context** in the environment: the project
+    (``$ESCALE_PROJECT``) and, when the scene is inside an asset or shot,
+    which one, its department and task (``$ESCALE_ENTITY``,
+    ``$ESCALE_DEPARTMENT``… — see ``escale/core/context.py``). Called at
+    start-up and after every scene load, so a scene opened by hand has the
+    same context as one opened from ESCALE."""
     import hou
 
     if event_type is not None and event_type != hou.hipFileEventType.AfterLoad:
         return
+    from escale.core import context as core_context
+
     from . import library
 
     try:
-        root = library.project_root_of(hou.hipFile.path())
+        path = hou.hipFile.path()
+        root = library.project_root_of(path)
     except Exception:
-        root = None
-    if root is None and not hou.getenv(library.VARIABLE):
-        project = library.find_project()
-        root = project.root if project is not None else None
-    if root is None:
-        return
-    value = str(root).replace("\\", "/")
-    if hou.getenv(library.VARIABLE) != value:
-        hou.putenv(library.VARIABLE, value)
-        os.environ[library.VARIABLE] = value
+        path, root = "", None
+    values: dict = {}
+    if root is not None:
         try:
-            hou.hscript(f"varchange {library.VARIABLE}")
+            values = core_context.environment(path)
+        except Exception:
+            values = {library.VARIABLE: str(root).replace("\\", "/")}
+    elif not hou.getenv(library.VARIABLE):
+        project = library.find_project()
+        if project is not None:
+            values = {library.VARIABLE: str(project.root).replace("\\", "/")}
+    if not values:
+        return
+    if root is not None:                    # a scene of a project: wipe the last one's context
+        values = {**core_context.cleared(), **values}
+    changed = []
+    for name, value in values.items():
+        if (hou.getenv(name) or "") != value:
+            hou.putenv(name, value)
+            os.environ[name] = value
+            changed.append(name)
+    for name in changed:
+        try:
+            hou.hscript(f"varchange {name}")
         except Exception:
             pass
 

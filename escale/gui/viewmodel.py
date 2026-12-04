@@ -190,12 +190,13 @@ class EntityVM:
 
         self.media = core_media.list_media(entity)
         catalog = core_media.identifier_catalog(entity.project)
+        families = core_media.identifier_families(entity)
         by_ident: dict[str, list] = {}
         for v in core_media.list_media_versions(entity):
             by_ident.setdefault(v.identifier, []).append(v)
         self.identifiers = [
-            IdentifierVM(n, catalog.get(n, "folder"), by_ident.get(n, []),
-                         known=n in catalog)
+            IdentifierVM(n, families.get(n, catalog.get(n, "folder")),
+                         by_ident.get(n, []), known=n in catalog)
             for n in core_media.list_identifiers(entity)]
         self.loose_media = core_media.loose_media(entity)
         meta = Config.get_entity_metadata(entity.path)
@@ -250,6 +251,15 @@ class EntityVM:
 
     def thumbnail_image(self) -> Path | None:
         return self.entity.thumbnail()
+
+    def file_preview(self, path) -> Path | None:
+        """The picture saved beside a scene file (``<scene>preview.jpg`` —
+        what Prism writes at each save), when there is one."""
+        from escale.core import prism
+        try:
+            return prism.scene_preview(path)
+        except OSError:
+            return None
 
 
 class ProjectVM:
@@ -307,6 +317,16 @@ class ProjectVM:
     @property
     def version_padding(self) -> int:
         return int(self.project.config.get("versioning", {}).get("padding", 4))
+
+    def project_image(self):
+        """The project's own picture (a Prism project keeps one), or None."""
+        if not self.project.is_prism:
+            return None
+        from escale.core import prism
+        try:
+            return prism.project_image(self.project)
+        except OSError:
+            return None
 
     def category_label(self, code: str) -> str:
         for c in self.categories:

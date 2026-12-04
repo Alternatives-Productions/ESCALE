@@ -90,6 +90,11 @@ _FILE_MINOR_RE = re.compile(r"_v(\d+)$")
 # Any trailing version token to strip before renaming a source file:
 # ``_v0001``, ``_v01.003``, ``_v2.0.1``.
 _ANY_VERSION_RE = re.compile(r"_v\d+(?:\.\d+)*$")
+# A frame or a UDIM tile at the very end of a name: ``.1001`` (three digits
+# or more), or the token a software writes for it (``.<UDIM>``, ``.$F4``).
+_FRAME_RE = re.compile(r"\.(?:\d{3,}|<UDIM>|<UVTILE>|\$F\d?)$")
+# … which a scene version's minor is not: ``_v01.004`` is one version.
+_SCENE_VERSION_RE = re.compile(rf"_v\d{{1,{MAJOR_PAD}}}\.\d{{{MINOR_PAD}}}$")
 # The extension(s) of a file name: ``.abc``, ``.bgeo.sc`` — letters first,
 # so a frame number (``.1001.exr``) is not taken for an extension.
 _EXT_RE = re.compile(r"((?:\.[A-Za-z][A-Za-z0-9]{0,7})+)$")
@@ -132,7 +137,8 @@ def main_files(files) -> list:
         return files
 
     def base(f) -> str:
-        return _FILE_MINOR_RE.sub("", Path(f).stem)
+        stem, _ext = split_extension(Path(f).name)
+        return _FILE_MINOR_RE.sub("", split_frame(stem)[0])
 
     for f in files:
         b = base(f) + "_"
@@ -279,21 +285,38 @@ def split_extension(filename: str) -> tuple[str, str]:
     return filename[: m.start()], m.group(1)
 
 
+def split_frame(stem: str) -> tuple[str, str]:
+    """Cut the frame (or UDIM tile) off the end of a name without its
+    extension: ``beauty.1001`` → ``("beauty", ".1001")``; ``("hero", "")``
+    when there is none. A scene version (``hero_v01.004``) has no frame."""
+    if _SCENE_VERSION_RE.search(stem):
+        return stem, ""
+    m = _FRAME_RE.search(stem)
+    return (stem[:m.start()], m.group(0)) if m else (stem, "")
+
+
 def publish_filename(source_name: str, minor: int) -> str:
     """The name a source file gets once published: its own name with any
     trailing version token replaced by the publish minor — ``_v003``.
     ``Char_Joel_Modeling_v0001.abc`` -> ``Char_Joel_Modeling_v003.abc``,
-    ``hero_modeling_main_v01.004.hip`` -> ``hero_modeling_main_v003.hip``."""
+    ``hero_modeling_main_v01.004.hip`` -> ``hero_modeling_main_v003.hip``.
+
+    A frame number or UDIM tile **stays last**, after the version, the way
+    every software reads a sequence: ``beauty.1001.exr`` ->
+    ``beauty_v003.1001.exr`` (so the whole range is ``beauty_v003.####.exr``)."""
     stem, ext = split_extension(source_name)
+    stem, frame = split_frame(stem)
     stem = _ANY_VERSION_RE.sub("", stem) or stem
-    return f"{stem}_v{int(minor):0{MINOR_PAD}d}{ext}"
+    return f"{stem}_v{int(minor):0{MINOR_PAD}d}{frame}{ext}"
 
 
 def file_minor(filename: str) -> int | None:
-    """The minor a published file carries (``hero_v003.abc`` -> 3), or
-    ``None`` for a file with no ``_vNNN`` at the end of its name."""
+    """The minor a published file carries (``hero_v003.abc`` -> 3,
+    ``beauty_v003.1001.exr`` -> 3), or ``None`` for a file with no
+    ``_vNNN``. Publishes made before 2026-12-02 wrote the frame first
+    (``beauty.1001_v003.exr``): still read."""
     stem, _ext = split_extension(filename)
-    m = _FILE_MINOR_RE.search(stem)
+    m = _FILE_MINOR_RE.search(stem) or _FILE_MINOR_RE.search(split_frame(stem)[0])
     return int(m.group(1)) if m else None
 
 

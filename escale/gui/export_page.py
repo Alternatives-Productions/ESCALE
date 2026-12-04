@@ -27,6 +27,9 @@ from escale.core.publish import products_for
 from escale.gui.browser import DATE_FMT, _global_pos, cap
 from escale.gui.viewmodel import file_formats
 from escale.gui.widgets import (
+    OlderRow,
+    fold,
+    right_panels,
     Avatar,
     btn,
     ChipRow,
@@ -196,6 +199,7 @@ class ExportPage(QWidget):
         self.sel_name = None                 # selected product
         self.sel_version = None              # selected publish Version or None
         self._open_groups: dict[str, bool] = {}
+        self._older_open: set[str] = set()      # products whose history is unfolded
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -221,12 +225,8 @@ class ExportPage(QWidget):
         wl = QHBoxLayout(insp_wrap)
         wl.setContentsMargins(0, 0, 0, 0)
         wl.setSpacing(0)
-        line = QFrame()
-        line.setFixedWidth(1)
-        line.setStyleSheet(f"background: {theme.LINE};")
-        wl.addWidget(line)
         self.insp = QWidget()
-        self.insp.setFixedWidth(theme.INSPECTOR_W)
+        wl.addWidget(right_panels().grip_for(self.insp))    # its left edge: drag to resize
         self.insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.insp.setObjectName("insp")
         self.insp.setStyleSheet(f"#insp {{ background: {theme.PANEL}; }}")
@@ -405,7 +405,7 @@ class ExportPage(QWidget):
             tl.addWidget(gh)
             if not open_:
                 continue
-            for info in reversed(p.versions):          # newest first
+            def add_row(info, p=p):
                 selected = (cur is p and (self.sel_version == info.version or
                                           (self.sel_version is None and info is p.latest)))
                 row = VersionRow(info, p.fmt, latest=info is p.latest, selected=selected)
@@ -416,10 +416,30 @@ class ExportPage(QWidget):
                 row.menu_requested.connect(
                     lambda pos, pr=p, inf=info: self._version_menu(pos, vm, pr, inf))
                 tl.addWidget(row)
+
+            # in view: the latest, the PUBLISH-tagged ones (what is in use)
+            # and the selected one; the rest of the history folds
+            picked = self.sel_version if cur is p else None
+            shown_v, older = fold(list(reversed(p.versions)),
+                                  lambda i: i.published or i.version == picked)
+            for info in shown_v:
+                add_row(info)
+            if older:
+                opened = p.name in self._older_open
+                fold_row = OlderRow(len(older), opened, indent=_ROW_MARGINS[0])
+                fold_row.toggled.connect(lambda o, name=p.name: self._toggle_older(name, o))
+                tl.addWidget(fold_row)
+                if opened:
+                    for info in older:
+                        add_row(info)
         lay.addWidget(table)
         lay.addStretch(1)
         swap_widget(self.scroll, host)
         self._render_insp(vm, cur)
+
+    def _toggle_older(self, name: str, open_: bool) -> None:
+        (self._older_open.add if open_ else self._older_open.discard)(name)
+        self.render_content()
 
     def _toggle(self, name: str, open_: bool) -> None:
         self._open_groups[name] = open_
@@ -555,9 +575,12 @@ class ExportPage(QWidget):
         sec.addLayout(count_head)
 
         picked = self.sel_version if self.sel_version is not None else product.latest.version
-        for i, info in enumerate(reversed(product.versions)):
+        shown_v, older = fold(list(reversed(product.versions)),
+                              lambda i: i.published or i.version == picked)
+        opened = product.name in self._older_open
+        for info in shown_v + (older if opened else []):
             card = QFrame()
-            latest = i == 0
+            latest = info is product.latest
             card.setObjectName("pv2")
             card.setStyleSheet(
                 f"#pv2 {{ background: {theme.PANEL2};"
@@ -612,6 +635,11 @@ class ExportPage(QWidget):
             act.addStretch(1)
             cl.addLayout(act)
             sec.addWidget(card)
+        if older:
+            fold_row = OlderRow(len(older), opened, indent=10, card=True)
+            fold_row.toggled.connect(
+                lambda o, name=product.name: self._toggle_older(name, o))
+            sec.addWidget(fold_row)
         lay.addLayout(sec)
         lay.addStretch(1)
         scroll.setWidget(host)
