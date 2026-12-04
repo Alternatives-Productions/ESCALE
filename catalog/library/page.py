@@ -42,6 +42,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from escale.core import naming as core_naming
+from escale.core import textures as core_textures
 from escale.core import thumbs as core_thumbs
 from escale.core.exceptions import EscaleError
 from escale.gui import icons, theme
@@ -107,6 +109,11 @@ def _local_x(event) -> float:
         return float(event.x())
 
 
+def _is_off_rule(level, category: str) -> bool:
+    """The section of a texture set's files that are not named by the rule."""
+    return bool(getattr(level, "textures", False)) and core_library.is_set_name(category)
+
+
 def _range_badge(item) -> str:
     """What a picture says in its corner: ``1001–1120`` for frames,
     ``UDIM · 4`` for tiles."""
@@ -141,6 +148,7 @@ def _type_text(item) -> str:
     return f"{item.label} · {item.ext}" if item.ext else item.label
 
 
+_FLAG_WARN = "#9A6B00"     # the amber of a flag drawn on a picture (white text reads on it)
 _TILE_PICTURES = 60        # tiles of one map that get a picture (the rest show their number)
 
 
@@ -185,6 +193,10 @@ class PictureJobs(QObject):
         self._pending: set[str] = set()
         self._made: dict[str, QPixmap] = {}
         self.ready.connect(self._keep)
+
+    def clear(self) -> None:
+        """Forget the pictures made so far (a refresh: files may have changed)."""
+        self._made.clear()
 
     def get(self, source) -> QPixmap | None:
         return self._made.get(str(source))
@@ -537,6 +549,11 @@ class ResourceCard(_Clickable):
         if item.linked:
             self.picture.flag = "MISSING" if item.missing else "LINK"
             self.picture.flag_color = theme.RED if item.missing else KIND_COLORS["link"]
+        elif item.stray is not None:
+            self.picture.flag, self.picture.flag_color = "UNRECOGNIZED", _FLAG_WARN
+        elif item.strays:
+            self.picture.flag = f"{item.strays} UNRECOGNIZED"
+            self.picture.flag_color = _FLAG_WARN
         lay.addWidget(self.picture)
 
         text = QVBoxLayout()
@@ -793,6 +810,202 @@ class ImportDialog(Modal):
         self.accept()
 
 
+def _image_resolution(path) -> str:
+    """``4K`` from a picture's width, when the name does not say ("" if
+    the picture cannot be read)."""
+    try:
+        size = QImageReader(str(path)).size()
+    except Exception:
+        return ""
+    if not size.isValid() or size.width() < 512:
+        return ""
+    return f"{max(1, round(size.width() / 1024))}K"
+
+
+class RenameTextureDialog(Modal):
+    """Give a file of a texture set its name in the convention: which map
+    it is, its resolution, its colour space — pre-filled with what its
+    present name says. ``result_data`` = ``{"type", "resolution",
+    "color_space"}``."""
+
+    def __init__(self, parent, asset, item, resolution: str = ""):
+        tiles = len(item.files)
+        super().__init__(parent, "Rename to the convention",
+                         f"{tiles} tile{'s' if tiles != 1 else ''}" if item.udim else "texture",
+                         wide=True)
+        self.result_data = None
+        self._asset, self._stray = asset, item.stray
+        guess = item.stray.guess
+        self._cs_touched = bool(guess.color_space)
+        now = ElidedLabel(item.name)
+        now.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
+        now.setToolTip(item.name)
+        self.body.addWidget(now)
+        why = label(item.stray.reason, "small")
+        why.setWordWrap(True)
+        why.setStyleSheet(f"color: {theme.WARN};")
+        self.body.addWidget(why)
+
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(6)
+        tokens = list(core_naming.TEXTURE_TYPES)
+        self.types = PillRow([(t, t, None) for t in tokens],
+                             guess.texture_type if guess.texture_type in tokens else "",
+                             mono=True, wrap=True, cell=72)     # short words: many to a row
+        for token, (pill, _hue) in getattr(self.types, "_buttons", {}).items():
+            pill.setToolTip(core_naming.TEXTURE_TYPES.get(token, ""))
+        self.types.changed.connect(self._pick_type)
+        bl.addWidget(self.types)
+        self.type_edit = line_edit("DIFF", mono=True, text=guess.texture_type)
+        self.type_edit.textChanged.connect(lambda _: self._sync())
+        bl.addWidget(self.type_edit)
+        self.meaning = label("", "faint small")       # "DIFF = Base color"
+        bl.addWidget(self.meaning)
+        self.body.addWidget(field("Map", box, "what this texture is · ISO_<name> for a mask"))
+
+        res = guess.resolution or resolution
+        options = ["1K", "2K", "4K"] + ([res] if res and res not in ("1K", "2K", "4K") else [])
+        self.res = PillRow([(r, r, None) for r in options], res, mono=True)
+        self.res.changed.connect(lambda _: self._sync())
+        self.body.addWidget(field(
+            "Resolution", self.res,
+            "" if guess.resolution else ("read from the picture" if resolution
+                                         else "the name does not say")))
+
+        spaces = list(core_textures.COLOR_SPACES)
+        cs = guess.color_space or core_textures.default_color_space(asset, guess.texture_type)
+        if cs not in spaces:
+            spaces.append(cs)
+        self.cs = PillRow([(c, c, None) for c in spaces], cs, mono=True)
+        self.cs.changed.connect(self._pick_cs)
+        self.body.addWidget(field("Colour space", self.cs,
+                                  "a colour map: the project's · anything else: raw"))
+
+        self.becomes = label("", "small")
+        self.becomes.setWordWrap(True)
+        self.body.addWidget(field("Becomes", self.becomes))
+
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.go = btn("Rename", accent=True)
+        self.go.clicked.connect(self._rename)
+        self.foot.addWidget(self.go)
+        self._sync()
+
+    def _pick_type(self, token: str) -> None:
+        self.type_edit.setText(token)
+
+    def _pick_cs(self, _value: str) -> None:
+        self._cs_touched = True
+        self._sync()
+
+    def values(self) -> dict:
+        return {"type": self.type_edit.text().strip(), "resolution": self.res.value(),
+                "color_space": self.cs.value()}
+
+    def check(self) -> tuple[str, str]:
+        """``(new name, problem)`` for what is chosen now."""
+        v = self.values()
+        tile = core_textures.UDIM_TOKEN if self._stray.udims else None
+        try:
+            name = core_textures.texture_filename(
+                self._asset, v["resolution"], v["type"], v["color_space"], tile,
+                self._stray.guess.extension)
+        except core_textures.TextureError as exc:
+            return "", str(exc)
+        folder = Path(self._stray.files[0]).parent
+        tiles = self._stray.udims or (None,)
+        taken = [u for u in tiles if (folder / core_textures.texture_filename(
+            self._asset, v["resolution"], v["type"], v["color_space"], u,
+            self._stray.guess.extension)).exists()]
+        if taken:
+            return name, "already in this set" + (
+                f" (tile {', '.join(str(u) for u in taken[:4])})" if taken[0] else "")
+        return name, ""
+
+    def _sync(self) -> None:
+        token = self.type_edit.text().strip()
+        if not self._cs_touched and core_naming.is_texture_type(token):
+            want = core_textures.default_color_space(self._asset, token)
+            if want != self.cs.value() and want in self.cs._buttons:
+                self.cs.set_value(want)
+        mark_state(self.type_edit, "" if not token else
+                   ("valid" if core_naming.is_texture_type(token) else "invalid"))
+        if token in core_naming.TEXTURE_TYPES:
+            self.meaning.setText(f"{token} = {core_naming.TEXTURE_TYPES[token]}")
+        elif token.startswith("ISO_") and core_naming.is_texture_type(token):
+            self.meaning.setText(f"{token} = a mask map called {token[4:]}")
+        else:
+            self.meaning.setText("pick a map above, or type ISO_<name> for a mask")
+        if self.types.value() != (token if token in core_naming.TEXTURE_TYPES else ""):
+            self.types.set_value(token if token in core_naming.TEXTURE_TYPES else "")
+        name, problem = self.check()
+        color = theme.RED_HOVER if problem else theme.OK
+        self.becomes.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: 12px; color: {color};')
+        self.becomes.setText(breakable(name) + (f"  —  {problem}" if name and problem
+                                                else problem if problem else ""))
+        self.go.setEnabled(not problem)
+
+    def _rename(self) -> None:
+        self.result_data = self.values()
+        self.accept()
+
+
+class MoveDialog(Modal):
+    """Send a resource to another category of its level (an existing one or
+    a new name). ``result_data`` = ``{"category"}``."""
+
+    def __init__(self, parent, level, item):
+        super().__init__(parent, "Move to a category", f"{level.title} · {level.label}")
+        self.result_data = None
+        what = ElidedLabel(item.name)
+        what.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
+        self.body.addWidget(what)
+        if item.stray is not None:
+            hint = label("Out of the texture set: it stays with the asset, beside the sets.",
+                         "dim small")
+            hint.setWordWrap(True)
+            self.body.addWidget(hint)
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(6)
+        existing = [c for c in core_library.categories(level) if c != item.category]
+        self.category = line_edit("references", mono=True)
+        if existing:
+            pills = PillRow([(c, c, None) for c in existing], "", wrap=True)
+            pills.changed.connect(self.category.setText)
+            bl.addWidget(pills)
+        bl.addWidget(self.category)
+        self.category.textChanged.connect(lambda _: self._sync())
+        self.body.addWidget(field("Category", box, "pick one or type a new name"))
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.go = btn("Move", accent=True)
+        self.go.clicked.connect(self._move)
+        self.foot.addWidget(self.go)
+        self._sync()
+        self.category.setFocus()
+
+    def _sync(self) -> None:
+        text = self.category.text().strip()
+        try:
+            ok = bool(core_library.category_path(text))
+        except core_library.LibraryError:
+            ok = False
+        mark_state(self.category, "" if not text else ("valid" if ok else "invalid"))
+        self.go.setEnabled(ok)
+
+    def _move(self) -> None:
+        self.result_data = {"category": self.category.text().strip()}
+        self.accept()
+
+
 class LibraryPage(QWidget):
     """The wall (or the list) of a level's resources + the details panel."""
 
@@ -996,10 +1209,17 @@ class LibraryPage(QWidget):
         self.pathbar.set_crumbs(crumbs)
         self.render_content()
 
+    def on_refresh(self, current: bool) -> None:
+        """The window's Refresh (F5): the files are re-listed by the next
+        render anyway; the pictures kept for the session are made again."""
+        self.pictures.clear()
+
     def _matches(self, item) -> bool:
         q = self.query.lower()
-        if q and q not in item.name.lower() and q not in item.category.lower() \
-                and not any(q in t.lower() for t in item.tags):
+        words = [item.name, item.category, *item.tags]
+        if item.stray is not None:                   # found by typing "unrecognized"
+            words.append(core_library.UNRECOGNIZED)
+        if q and not any(q in w.lower() for w in words):
             return False
         have = {t.lower() for t in item.tags}
         return all(t.lower() in have for t in self.tags_on)
@@ -1090,7 +1310,7 @@ class LibraryPage(QWidget):
         chip.clicked.connect(lambda *_: self._set_category(ALL))
         row.addWidget(chip)
         for category, items in groups:
-            text = category or "Loose files"
+            text = core_library.category_title(self.level(), category)
             chip = _Chip(f"{text}  {len(items)}", self.category == category)
             chip.clicked.connect(lambda *_, c=category: self._set_category(c))
             row.addWidget(chip)
@@ -1120,6 +1340,7 @@ class LibraryPage(QWidget):
 
     def _section_head(self, level, category: str, items) -> GroupHeader:
         is_sets = category == core_library.TEXTURE_SETS
+        off_rule = _is_off_rule(level, category)
         title = category or "Loose files"
         hue = "#A371F7" if is_sets else theme.FAINT if not category \
             else LEVEL_COLORS.get(level.kind, theme.FAINT)
@@ -1127,6 +1348,12 @@ class LibraryPage(QWidget):
         count = f"{n} item{'s' if n != 1 else ''}" if n else "empty — drop files here"
         if is_sets:
             count = f"{n} version{'s' if n != 1 else ''} · versioned as a whole"
+            if core_library.CORE_TOO_OLD:            # said, never hidden
+                count, hue = core_library.CORE_TOO_OLD, theme.WARN
+        if off_rule:                             # in a texture set, not named by the rule
+            title, hue = core_library.category_title(level, category), theme.WARN
+            count = (f"{n} file{'s' if n != 1 else ''} the naming rule does not recognise — "
+                     f"rename them, or move what is not a texture")
         head = GroupHeader(title, count, hue, category not in self._closed, flat=True)
         head.setProperty("category", category)        # a drop on it targets the category
         head.toggled.connect(lambda o, c=category: self._toggle(c, o))
@@ -1370,9 +1597,16 @@ class LibraryPage(QWidget):
         if item.linked:
             tags_row.addWidget(Tag("missing" if item.missing else "link",
                                    theme.RED if item.missing else KIND_COLORS["link"]))
+        if item.stray is not None:
+            tags_row.addWidget(Tag("unrecognized", theme.WARN))
         tags_row.addStretch(1)
         head.addLayout(tags_row)
         lay.addLayout(head)
+
+        if item.stray is not None:
+            lay.addLayout(self._naming_block(level, item))
+        elif item.strays:
+            lay.addLayout(self._strays_block(level, item))
 
         tiles, maps = self._tiles_of(level, item)
         if tiles is not None:
@@ -1439,6 +1673,77 @@ class LibraryPage(QWidget):
         copyb.clicked.connect(lambda *_: self._copy_path(item))
         al.addWidget(copyb, 1)
         self._insp_lay.addWidget(actions)
+
+    def _strays_of(self, level, set_name: str) -> list:
+        """The maps of a texture set that are not named by the rule (read
+        from disk: the wall may be filtered)."""
+        return [i for i in dict(core_library.list_library(level)).get(set_name, [])
+                if i.stray is not None]
+
+    def _naming_block(self, level, item) -> QVBoxLayout:
+        """A file of a texture set the rule does not recognise: why, what it
+        would be called, and the two ways out."""
+        block = QVBoxLayout()
+        block.setContentsMargins(18, 10, 18, 6)
+        block.setSpacing(8)
+        block.addWidget(label("UNRECOGNIZED", "insp-kind"))
+        why = label(f"Not recognised as a texture of {level.label}: {item.stray.reason}. "
+                    f"It is in no Texture Array, so nothing downstream sees it.", "small")
+        why.setWordWrap(True)
+        why.setStyleSheet(f"color: {theme.WARN};")
+        block.addWidget(why)
+        proposed, _res = self._proposal(level, item)
+        if proposed:
+            would = QLabel(breakable(proposed))
+            would.setWordWrap(True)
+            would.setToolTip(proposed)
+            would.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12px;'
+                                f"color: {theme.INK};")
+            block.addWidget(label("would be", "faint small"))
+            block.addWidget(would)
+        elif item.stray.renamable:
+            block.addWidget(label("Its name does not say enough to propose one: "
+                                  "Rename asks what it is.", "dim small"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        if item.stray.renamable:
+            rename = btn("Rename…", "tag", sm=True)
+            rename.setToolTip("Give it its name in the convention (every tile)")
+            rename.clicked.connect(lambda *_: self._rename_stray(level, item))
+            row.addWidget(rename)
+        move = btn("Move to a category…", "folder", sm=True)
+        move.setToolTip("Out of the texture set, into a category of the asset "
+                        "(a reference, a source file)")
+        move.clicked.connect(lambda *_: self._move(level, item))
+        row.addWidget(move)
+        row.addStretch(1)
+        block.addLayout(row)
+        return block
+
+    def _strays_block(self, level, item) -> QVBoxLayout:
+        """On a texture set: how many of its maps are not named by the rule."""
+        block = QVBoxLayout()
+        block.setContentsMargins(18, 10, 18, 6)
+        block.setSpacing(8)
+        n = item.strays
+        warn = label(f"{n} file{'s' if n != 1 else ''} of this set {'are' if n != 1 else 'is'} "
+                     f"not recognised by the naming rule — listed under "
+                     f"“{core_library.UNRECOGNIZED} · {item.name}”. Nothing downstream "
+                     f"sees {'them' if n != 1 else 'it'}.", "small")
+        warn.setWordWrap(True)
+        warn.setStyleSheet(f"color: {theme.WARN};")
+        block.addWidget(warn)
+        ready = [i for i in self._strays_of(level, item.name) if self._proposal(level, i)[0]]
+        if ready:
+            every = btn(f"Rename {len(ready)} as proposed", "tag", sm=True)
+            every.setToolTip("\n".join(f"{i.name}  →  {self._proposal(level, i)[0]}"
+                                       for i in ready[:12]))
+            every.clicked.connect(lambda *_: self._rename_all(level, item.name))
+            row = QHBoxLayout()
+            row.addWidget(every)
+            row.addStretch(1)
+            block.addLayout(row)
+        return block
 
     def _tiles_of(self, level, item):
         """``(tile map or None, the maps of a texture set)`` of a resource."""
@@ -1599,6 +1904,12 @@ class LibraryPage(QWidget):
             sub = menu.addMenu("Remove tag")
             for tag in item.tags:
                 sub.addAction(tag, lambda t=tag: self._remove_tag(level, item, t))
+        if item.stray is not None or (not item.linked and item.kind != "texture_set"):
+            menu.addSeparator()
+            if item.stray is not None and item.stray.renamable:
+                menu.addAction("Rename to the convention…",
+                               lambda: self._rename_stray(level, item))
+            menu.addAction("Move to a category…", lambda: self._move(level, item))
         if item.linked:
             menu.addSeparator()
             menu.addAction("Forget this link", lambda: self._forget(level, item))
@@ -1609,6 +1920,17 @@ class LibraryPage(QWidget):
             return
         menu = QMenu(self)
         menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        if _is_off_rule(self.level(), category):     # a texture set: nothing is imported here
+            level = self.level()
+            ready = [i for i in self._strays_of(level, category) if self._proposal(level, i)[0]]
+            act = menu.addAction(f"Rename {len(ready)} as proposed",
+                                 lambda: self._rename_all(level, category))
+            act.setEnabled(bool(ready))
+            menu.addSeparator()
+            menu.addAction("Open folder", lambda: self.open_requested.emit(
+                str(level.root / category)))
+            menu.exec(pos)
+            return
         menu.addAction("Import here…", lambda: self.import_files(category=category))
         menu.addAction("Import a folder here…",
                        lambda: self.import_files(category=category, folder=True))
@@ -1616,6 +1938,94 @@ class LibraryPage(QWidget):
         menu.addAction("Open folder", lambda: self.open_requested.emit(
             str(self.level().root.joinpath(*[p for p in category.split("/") if p]))))
         menu.exec(pos)
+
+    # -- names and places ------------------------------------------------------
+
+    def _login(self) -> str:
+        try:
+            return str(self.win.user_settings.get("login", "") or "")
+        except AttributeError:
+            return ""
+
+    def _proposal(self, level, item) -> tuple[str, str]:
+        """``(the convention's name for a stray map, the resolution used)``:
+        what its name says, the resolution read from the picture when the
+        name is silent. ``("", "")`` when a part is still missing."""
+        stray = item.stray
+        if stray is None or level.entity is None or not stray.renamable:
+            return "", ""
+        res = stray.guess.resolution or _image_resolution(stray.files[0])
+        return core_textures.propose_name(level.entity, stray, resolution=res), res
+
+    def _rename_stray(self, level, item) -> None:
+        if item.stray is None or level.entity is None:
+            return
+        res = "" if item.stray.guess.resolution else _image_resolution(item.stray.files[0])
+        dlg = RenameTextureDialog(self.window(), level.entity, item, res)
+        if not dlg.exec() or not dlg.result_data:
+            return
+        v = dlg.result_data
+        try:
+            done = core_library.rename_to_rule(level, item, v["type"], v["resolution"],
+                                               v["color_space"], user=self._login())
+        except (EscaleError, OSError) as exc:
+            QMessageBox.warning(self, "Library", str(exc))
+            return
+        self.sel = (core_library.TEXTURE_SETS, item.category)     # back on its set
+        n = len(done)
+        self.win.toast(f"Renamed {n} file{'s' if n != 1 else ''} · {v['type']} {v['resolution']}")
+        self.render_content()
+
+    def _rename_all(self, level, set_name: str) -> None:
+        """Every stray map of a set whose proposed name is complete."""
+        todo = [(i, self._proposal(level, i)) for i in self._strays_of(level, set_name)]
+        todo = [(i, name, res) for i, (name, res) in todo if name]
+        if not todo:
+            return
+        if not self._confirm_renames([(i.name, name) for i, name, _res in todo]):
+            return
+        todo = [(i, res) for i, _name, res in todo]
+        done, failed = 0, []
+        for item, res in todo:
+            try:
+                done += len(core_library.rename_to_rule(level, item, resolution=res,
+                                                        user=self._login()))
+            except (EscaleError, OSError) as exc:
+                failed.append(f"{item.name}: {exc}")
+        self.sel = (core_library.TEXTURE_SETS, set_name)
+        self.render_content()
+        if failed:
+            QMessageBox.warning(self, "Library", "Not renamed:\n\n" + "\n".join(failed[:8]))
+        if done:
+            self.win.toast(f"Renamed {done} file{'s' if done != 1 else ''} to the convention")
+
+    def _confirm_renames(self, pairs: list) -> bool:
+        """Files are about to be renamed on disk: show old → new, ask once."""
+        lines = [f"{old}\n    →  {new}" for old, new in pairs[:10]]
+        if len(pairs) > 10:
+            lines.append(f"… and {len(pairs) - 10} more")
+        n = len(pairs)
+        answer = QMessageBox.question(
+            self, "Rename to the convention",
+            f"Rename {n} map{'s' if n != 1 else ''} (every tile) in the texture set?\n\n"
+            + "\n".join(lines) + "\n\nThe old names are kept in the set's notes.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _move(self, level, item) -> None:
+        dlg = MoveDialog(self.window(), level, item)
+        if not dlg.exec() or not dlg.result_data:
+            return
+        category = dlg.result_data["category"]
+        try:
+            core_library.move_item(level, item, category)
+        except (EscaleError, OSError) as exc:
+            QMessageBox.warning(self, "Library", str(exc))
+            return
+        self.sel = ("/".join(core_library.category_path(category)), item.name)
+        self.win.toast(f"Moved to {category} · {item.name}")
+        self.render_content()
 
     def _forget(self, level, item) -> None:
         try:
@@ -1710,7 +2120,8 @@ class LibraryPage(QWidget):
         w = self.childAt(pos)
         while w is not None and w is not self:
             value = w.property("category")
-            if value is not None and value != core_library.TEXTURE_SETS:
+            if value is not None and value != core_library.TEXTURE_SETS \
+                    and not core_library.is_set_name(str(value)):
                 return str(value)
             w = w.parentWidget()
         return ""

@@ -325,6 +325,12 @@ class PluginsPage(QWidget):
         self._timer.start()
         self.render()
 
+    def on_refresh(self, current: bool) -> None:
+        """The window's Refresh (F5): read the sources again — only when this
+        page is the one in view (no network for a refresh made elsewhere)."""
+        if current:
+            self.reload()
+
     def _poll(self) -> None:
         changed = False
         if self._reading is not None and self._reading.done:

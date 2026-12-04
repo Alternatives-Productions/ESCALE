@@ -288,3 +288,61 @@ def test_a_texture_set_says_which_map_lacks_a_tile(project):
     (hero.textures_path() / "detail.1001.exr").write_text("t")
     loose = {i.name: i for _c, group in library.list_library(level) for i in group}
     assert loose["detail.<UDIM>.exr"].udim and loose["detail.<UDIM>.exr"].numbers == (1001,)
+
+
+def test_a_texture_set_shows_the_files_the_rule_does_not_name(project, tmp_path):
+    hero = Asset.create(project, "char", "hero")
+    folder = hero.textures_path() / "v0001"
+    folder.mkdir(parents=True)
+    good = f"{hero.full_name}_4K_DIFF_ACEScg"
+    for name in (f"{good}.1001.tif", "_4K_DIFF2_ACEScg.1002.tif", "_4K_DIFF2_ACEScg.1003.tif",
+                 "hero_Roughness.1001.tif", "reference.png"):
+        (folder / name).write_text("t")
+    level = library.entity_level(hero)
+    listed = library.list_library(level)
+    assert [c for c, _i in listed] == [library.TEXTURE_SETS, "v0001"]     # right under the sets
+    assert library.is_set_name("v0001") and not library.is_set_name("references")
+    assert listed[0][1][0].strays == 3                                    # said on the set
+    strays = {i.name: i for i in listed[1][1]}
+    assert set(strays) == {"_4K_DIFF2_ACEScg.<UDIM>.tif", "hero_Roughness.<UDIM>.tif",
+                           "reference.png"}
+    diff2 = strays["_4K_DIFF2_ACEScg.<UDIM>.tif"]
+    assert diff2.udim and diff2.numbers == (1002, 1003) and diff2.stray.proposed == \
+        f"{good}.<UDIM>.tif"
+    assert library.tile_map(diff2).numbers == [1002, 1003]                # read like any UDIM
+    library.set_tags(level, diff2, ["skin"])                              # it can be tagged meanwhile
+
+    # the proposed name: the missing tiles join the map
+    done = library.rename_to_rule(level, diff2, user="tester")
+    assert [new.name for _o, new in done] == [f"{good}.1002.tif", f"{good}.1003.tif"]
+    # the user completes what the name does not say
+    with pytest.raises(library.LibraryError, match="resolution"):
+        library.rename_to_rule(level, strays["hero_Roughness.<UDIM>.tif"])
+    library.rename_to_rule(level, strays["hero_Roughness.<UDIM>.tif"], resolution="2K")
+    assert (folder / f"{hero.full_name}_2K_SPCR_raw.1001.tif").exists()
+    # what is not a texture goes to a category
+    with pytest.raises(library.LibraryError, match="not a texture format"):
+        library.rename_to_rule(level, strays["reference.png"], "DIFF", "4K")
+    with pytest.raises(library.LibraryError, match="texture-set version"):
+        library.move_item(level, strays["reference.png"], "v0002")
+    moved = library.move_item(level, strays["reference.png"], "references/skin")
+    assert moved == [hero.textures_path() / "references" / "skin" / "reference.png"]
+    listed = library.list_library(level)
+    assert [c for c, _i in listed] == [library.TEXTURE_SETS, "references", "references/skin"]
+    assert listed[0][1][0].strays == 0
+    rows, _tiles = library.texture_tiles(hero, listed[0][1][0])
+    assert {r.token: r.udims for r in rows} == {"DIFF": (1001, 1002, 1003), "SPCR": (1001,)}
+
+
+def test_moving_a_resource_keeps_its_tags_and_never_overwrites(project, outside):
+    level = library.project_level(project)
+    library.import_items(level, [outside / "ref_01.jpg"], category="inbox")
+    library.import_items(level, [outside / "ref_01.jpg"], category="references")
+    item = dict(library.list_library(level))["inbox"][0]
+    library.set_tags(level, item, ["hero"])
+    with pytest.raises(library.LibraryError, match="Already in references"):
+        library.move_item(level, item, "references")
+    library.move_item(level, item, "refs/armor")
+    there = dict(library.list_library(level))["refs/armor"][0]
+    assert there.name == "ref_01.jpg" and there.tags == ("hero",)
+    assert dict(library.list_library(level))["inbox"] == []

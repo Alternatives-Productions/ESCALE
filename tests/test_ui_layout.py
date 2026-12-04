@@ -366,3 +366,98 @@ def test_the_library_shows_udim_tiles_where_they_sit(app, win, tmp_path):
     assert page._preview.badge == "1002"
     view.hovered.emit(-1)
     assert page._preview.badge == "UDIM · 3"
+
+
+def test_the_library_shows_and_renames_textures_off_the_rule(app, win, monkeypatch):
+    hero = next(a for a in win.pvm.assets)
+    asset = hero.entity
+    folder = asset.textures_path() / "v0001"
+    folder.mkdir(parents=True)
+    good = f"{asset.full_name}_4K_DIFF_ACEScg"
+    for name in (f"{good}.1001.tif", "_4K_DIFF2_ACEScg.1002.tif", "hero_Roughness_2K.1001.tif",
+                 "reference.png"):
+        (folder / name).write_text("t")
+    win.select_entity(hero)
+    win._tabs._pick("library")
+    _pump(app)
+    page, lp, library = _library(win)
+    level = page.level()
+    assert [i.name for i in page._items if i.stray is not None] == [
+        "_4K_DIFF2_ACEScg.<UDIM>.tif", "hero_Roughness_2K.<UDIM>.tif", "reference.png"]
+    flags = {c.picture.flag for c in page.findChildren(lp.ResourceCard)}
+    assert flags == {"3 UNRECOGNIZED", "UNRECOGNIZED"}      # said on the set and on each file
+    assert library.category_title(level, "v0001") == "Unrecognized · v0001"
+    page._search("unrecog")                                  # found by the word, too
+    assert len([i for i in page._items if i.stray is not None]) == 3 and \
+        all(i.stray is not None for i in page._items)
+    page._search("")
+    assert lp._is_off_rule(level, "v0001") and not lp._is_off_rule(level, "references")
+
+    # the dialog: pre-filled from the name, refuses a name already taken
+    item = next(i for i in page._items if i.name == "_4K_DIFF2_ACEScg.<UDIM>.tif")
+    dlg = lp.RenameTextureDialog(win, asset, item)
+    assert dlg.values() == {"type": "DIFF", "resolution": "4K", "color_space": "ACEScg"}
+    assert dlg.check() == (f"{good}.<UDIM>.tif", "") and dlg.go.isEnabled()
+    dlg.type_edit.setText("DIFF2")
+    assert not dlg.go.isEnabled()
+    dlg.type_edit.setText("SPCR")                           # the name says ACEScg: kept
+    assert dlg.values()["color_space"] == "ACEScg" and dlg.go.isEnabled()
+    dlg.close()
+    # a name that says no colour space: it follows the map (data = raw, colour = the project's)
+    rough = next(i for i in page._items if i.name == "hero_Roughness_2K.<UDIM>.tif")
+    dlg = lp.RenameTextureDialog(win, asset, rough)
+    assert dlg.values() == {"type": "SPCR", "resolution": "2K", "color_space": "raw"}
+    dlg.type_edit.setText("DIFF")
+    assert dlg.values()["color_space"] == "ACEScg"
+    dlg.close()
+
+    # rename all as proposed: asked once, then done
+    asked = []
+    monkeypatch.setattr(page, "_confirm_renames", lambda pairs: asked.append(pairs) or True)
+    page._rename_all(level, "v0001")
+    _pump(app)
+    assert [new for _old, new in asked[0]] == [f"{good}.<UDIM>.tif",
+                                               f"{asset.full_name}_2K_SPCR_raw.<UDIM>.tif"]
+    assert (folder / f"{good}.1002.tif").exists() and \
+        (folder / f"{asset.full_name}_2K_SPCR_raw.1001.tif").exists()
+    assert [i.name for i in page._items if i.stray is not None] == ["reference.png"]
+
+    # what is not a texture: moved to a category, out of the set
+    class _Move:
+        def __init__(self, *a, **k):
+            self.result_data = {"category": "references"}
+        def exec(self):
+            return 1
+
+    monkeypatch.setattr(lp, "MoveDialog", _Move)
+    page._move(level, next(i for i in page._items if i.name == "reference.png"))
+    _pump(app)
+    assert (asset.textures_path() / "references" / "reference.png").exists()
+    assert not [i for i in page._items if i.stray is not None]
+    assert page.sel == ("references", "reference.png")
+
+
+def test_one_refresh_button_serves_every_tab(app, win, tmp_path):
+    hero = next(a for a in win.pvm.assets)
+    win.select_entity(hero)
+    assert win.refresh_btn.isVisibleTo(win)
+    for tab in ("production", "export", "media", "library"):
+        win._tabs._pick(tab)
+        _pump(app)
+        assert win.page == tab and win.refresh_btn.isVisibleTo(win)
+    # a file put there outside ESCALE shows after Refresh, on the tab we are on
+    page, lp, library = _library(win)
+    folder = hero.entity.textures_path() / "references"
+    folder.mkdir(parents=True)
+    (folder / "new_ref.jpg").write_text("x")
+    page.pictures._made["stale"] = None
+    assert "new_ref.jpg" not in [i.name for i in page._items]
+    win.refresh_btn.click()
+    _pump(app)
+    assert win.page == "library" and "new_ref.jpg" in [i.name for i in page._items]
+    assert win.entity is not None and win.entity.full_name == hero.full_name   # selection kept
+    assert "stale" not in page.pictures._made                 # pictures are made again
+    win.set_page("settings")
+    _pump(app)
+    assert not win.refresh_btn.isVisibleTo(win)               # unsaved settings are not redrawn
+    win.set_page("production")
