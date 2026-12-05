@@ -26,6 +26,7 @@ from escale.gui.dialogs import PillRow, line_edit
 from escale.gui.sidebar import NavItem
 from escale.gui.layout_editor import LayoutEditor
 from escale.gui.widgets import (
+    Switch,
     edge,
     ElidedLabel,
     Avatar,
@@ -49,7 +50,7 @@ def _section(title: str) -> QVBoxLayout:
     lay.setSpacing(14)
     head = label(title)
     head.setStyleSheet(
-        f"font-size: 15px; font-weight: 800; padding-bottom: 8px;"
+        f"font-size: {theme.FS_BASE}px; font-weight: 700; padding-bottom: 8px;"
         f"border-bottom: 1px solid {theme.LINE};")
     lay.addWidget(head)
     return lay
@@ -162,8 +163,6 @@ class SettingsPage(QWidget):
 
     def render(self) -> None:
         self.pathbar.set_crumbs([
-            {"label": self.win.pvm.name, "icon": "home"},
-            {"label": "Settings", "icon": "gear"},
             {"label": "User" if self.cat == "user" else "Project"},
             {"label": _SUBS[self.sub]},
         ])
@@ -187,8 +186,6 @@ class SettingsPage(QWidget):
             self._render_profile()
         elif self.sub == "apps":
             self._render_apps()
-        elif self.sub == "plugins":
-            self._render_plugins()
         else:
             self._render_prefs()
         swap_widget(self.scroll, host)
@@ -196,8 +193,10 @@ class SettingsPage(QWidget):
     def _render_nav(self) -> None:
         clear_layout(self._nav)
         for cat, title, subs in (
+                # plugins are not here: their one door is the plug button of
+                # the left panel
                 ("user", "USER", [("profile", "user"), ("apps", "cube"),
-                                  ("prefs", "gear"), ("plugins", "plug")]),
+                                  ("prefs", "gear")]),
                 ("project", "PROJECT", [("general", "info"), ("folders", "folder")])):
             box = QVBoxLayout()
             box.setSpacing(2)
@@ -216,7 +215,7 @@ class SettingsPage(QWidget):
         self.render()
 
     def show_section(self, cat: str, sub: str) -> None:
-        """Jump to one section (the plugin popover opens User → Plugins)."""
+        """Jump to one section."""
         self._go(cat, sub)
 
     def note_plugin_switch(self, plugin_id: str, on: bool) -> None:
@@ -341,7 +340,7 @@ class SettingsPage(QWidget):
         table.setObjectName("card")
         table.setStyleSheet(
             f"#card {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
-            f"border-radius: 12px; }}")
+            f"border-radius: {theme.RADIUS_LG}px; }}")
         tl = QVBoxLayout(table)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(0)
@@ -350,7 +349,7 @@ class SettingsPage(QWidget):
         head.setFixedHeight(38)
         head.setStyleSheet(
             f"background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE};"
-            f"border-top-left-radius: 12px; border-top-right-radius: 12px;")
+            f"border-top-left-radius: {theme.RADIUS_LG}px; border-top-right-radius: {theme.RADIUS_LG}px;")
         hl = QHBoxLayout(head)
         hl.setContentsMargins(16, 0, 16, 0)
         hl.setSpacing(12)
@@ -390,7 +389,7 @@ class SettingsPage(QWidget):
             rl.addWidget(edit, 15)
             example = ElidedLabel("", "faint small")   # takes its column, never pushes it
             example.setStyleSheet(
-                f'font-family: "{theme.MONO}"; font-size: 11px; color: {theme.FAINT};')
+                f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px; color: {theme.FAINT};')
             self._tpl_examples[key] = example
             rl.addWidget(example, 12)
             tl.addWidget(row)
@@ -425,7 +424,7 @@ class SettingsPage(QWidget):
         self._layout_editor.changed.connect(self._layout_changed)
         sec.addWidget(self._layout_editor)
         self._layout_problems = label("", "small")
-        self._layout_problems.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
+        self._layout_problems.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         self._layout_problems.setWordWrap(True)
         self._layout_problems.hide()
         sec.addWidget(self._layout_problems)
@@ -524,6 +523,20 @@ class SettingsPage(QWidget):
                        str(int(float(prefs.get("text_size", 14.5)))), mono=True)
         size.changed.connect(lambda v: prefs.update(text_size=float(v)))
         sec.addWidget(_field("Base text size", size, "applies on restart"))
+        moves = Switch(bool(prefs.get("motion", True)))
+        moves.changed.connect(lambda on: prefs.update(motion=bool(on)))
+        moves_row = QHBoxLayout()
+        moves_row.addWidget(moves)
+        moves_row.addStretch(1)
+        sec.addWidget(_field("Animations", self._wrap(moves_row),
+                             "fades between pages, the selection line, the refresh sweep"))
+        news = Switch(bool(prefs.get("update_notice", True)))
+        news.changed.connect(lambda on: prefs.update(update_notice=bool(on)))
+        news_row = QHBoxLayout()
+        news_row.addWidget(news)
+        news_row.addStretch(1)
+        sec.addWidget(_field("Tell me about updates at start", self._wrap(news_row),
+                             "a newer ESCALE, or a newer version of a plugin that is on"))
         self._content.addLayout(sec)
 
         sec = _section("Protocol tab")
@@ -549,46 +562,6 @@ class SettingsPage(QWidget):
                                                 edit.text() or str(Path.home()))
         if path:
             edit.setText(path)
-
-    def _render_plugins(self) -> None:
-        sec = _section("Plugins")
-        blurb = label(
-            "A plugin adds a page to the sidebar, hooks into the shell (file "
-            "types it opens, right-click entries in a task folder), or both. "
-            "Download, update, switch on or off and uninstall them on the "
-            "Plugins page (in the sidebar, or the plug button). DERIVE and "
-            "Variables ship with ESCALE; the others are downloaded.", "dim")
-        blurb.setWordWrap(True)
-        sec.addWidget(blurb)
-        go = btn("Open the Plugins page", "plug", primary=True)
-        go.clicked.connect(lambda: self.win.set_page("plugins"))
-        sec.addWidget(go, 0, Qt.AlignmentFlag.AlignLeft)
-        self._content.addLayout(sec)
-
-        sec = _section("Your plugins folder")
-        folder = core_plugins.user_dir()
-        hint = label(
-            "Drop a plugin folder here (see the README inside), then save "
-            "Settings to load it. Every folder in $ESCALE_PLUGIN_PATH is "
-            "scanned too.", "dim")
-        hint.setWordWrap(True)
-        sec.addWidget(hint)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        path = line_edit(text=str(folder), mono=True)
-        path.setEnabled(False)
-        row.addWidget(path, 1)
-        open_btn = btn("Open folder", "open", sm=True)
-        open_btn.clicked.connect(lambda: self._open_plugins_dir(folder))
-        row.addWidget(open_btn)
-        sec.addWidget(_field("Location", self._wrap(row)))
-        self._content.addLayout(sec)
-
-    def _open_plugins_dir(self, folder) -> None:
-        if core_plugins.ensure_user_dir() is None:
-            self.toast.emit(f"Cannot create {folder}")
-            return
-        self.win.open_path(str(folder))
 
     # ------------------------------------------------------------------
 

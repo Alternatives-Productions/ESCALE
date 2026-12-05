@@ -10,7 +10,8 @@ from datetime import datetime
 
 from qtpy.QtCore import (QEvent, QMimeData, QObject, QPoint, QRect, QSize, Qt, QTimer, QUrl,
                          Signal)
-from qtpy.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPixmap, QTransform
+from qtpy.QtGui import (QColor, QDesktopServices, QDrag, QFont, QFontMetrics, QIcon, QPainter,
+                        QPixmap, QTransform)
 from qtpy.QtWidgets import (
     QApplication,
     QMenu,
@@ -27,7 +28,7 @@ from qtpy.QtWidgets import (
 
 from escale.core.naming import Version
 from escale.core.status import STATUS_LABELS, STATUS_MEANING, STATUSES
-from escale.gui import icons, theme
+from escale.gui import icons, motion, theme
 
 # ---------------------------------------------------------------------------
 # Windows that fit the screen
@@ -164,21 +165,52 @@ class ColumnGrip(QWidget):
         self._press_x = None
 
 
+EXACT_FMT = "%Y-%m-%d %H:%M"      # the exact date, kept for tooltips and detail panels
+
+
 def rel_time(date: datetime | None) -> str:
+    """A date the way people say it: *12 min ago*, *yesterday*, *3 weeks
+    ago*. A date in the future (a clock that is off) is shown as it is."""
     if not date:
         return "—"
-    days = round((datetime.now() - date).total_seconds() / 86400)
+    now = datetime.now()
+    secs = (now - date).total_seconds()
+    if secs < -90:
+        return date.strftime("%Y-%m-%d")
+    if secs < 60:
+        return "just now"
+    if secs < 3600:
+        return f"{int(secs // 60)} min ago"
+    days = (now.date() - date.date()).days
     if days <= 0:
-        return "today"
+        return f"{int(secs // 3600)} h ago"
     if days == 1:
         return "yesterday"
     if days < 7:
-        return f"{days}d ago"
-    if days < 30:
-        return f"{round(days / 7)}w ago"
+        return f"{days} days ago"
+    if days < 35:
+        weeks = days // 7
+        return f"{weeks} week{'s' if weeks != 1 else ''} ago"
     if days < 365:
-        return f"{round(days / 30)}mo ago"
-    return f"{round(days / 365)}y ago"
+        months = max(1, round(days / 30.4))
+        return f"{months} month{'s' if months != 1 else ''} ago"
+    years = days // 365
+    return f"{years} year{'s' if years != 1 else ''} ago"
+
+
+def exact_time(date: datetime | None) -> str:
+    return date.strftime(EXACT_FMT) if date else ""
+
+
+def when_label(date: datetime | None, cls: str = "dim") -> QLabel:
+    """A date in a table or on a card: said the way people say it, the exact
+    date and hour one hover away."""
+    lab = QLabel(rel_time(date) if date else "—")
+    if cls:
+        lab.setProperty("cls", cls)
+    if date:
+        lab.setToolTip(exact_time(date))
+    return lab
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +229,7 @@ def local_pos(event) -> QPoint:
 def drag_pixmap(text: str) -> QPixmap:
     """The little mono pill that follows the cursor during a file drag."""
     font = QFont(theme.MONO)
-    font.setPixelSize(12)
+    font.setPixelSize(theme.FS_SM)
     font.setWeight(QFont.Weight.DemiBold)
     fm = QFontMetrics(font)
     w, h = fm.horizontalAdvance(text) + 24, fm.height() + 12
@@ -462,15 +494,32 @@ def hline() -> QFrame:
     return line
 
 
-def swap_widget(scroll, widget: QWidget) -> None:
+_UNSET = object()
+
+
+def swap_widget(scroll, widget: QWidget, key=None) -> None:
     """Replace a scroll area's content without deleting the old one on the
     spot: ``setWidget`` would ``delete`` it immediately, and the click that
-    triggered the rebuild may still be running inside that very widget."""
+    triggered the rebuild may still be running inside that very widget.
+
+    The scroll position is **kept** when the same view is redrawn (a row was
+    selected, a status changed): pages are rebuilt on every change, and
+    jumping back to the top each time lost the user's place. *key* names the
+    view; a different key (another folder level, another asset) starts at
+    the top."""
+    bar = scroll.verticalScrollBar()
+    keep = bar.value() if getattr(scroll, "_swap_key", _UNSET) == key else 0
+    scroll._swap_key = key
     old = scroll.takeWidget()
     if old is not None:
         old.setParent(None)
         old.deleteLater()
     scroll.setWidget(widget)
+    if keep:
+        # the new content is not laid out yet: hold the range open so the
+        # value sticks; Qt clamps it when the real height is known
+        bar.setMaximum(max(bar.maximum(), keep))
+        bar.setValue(keep)
 
 
 def clear_layout(layout) -> None:
@@ -487,12 +536,36 @@ def clear_layout(layout) -> None:
             item.layout().deleteLater()
 
 
+def elide_path(text: str, metrics: QFontMetrics, width: int) -> str:
+    """A path shortened to *width* the way a path is read: its **end** is
+    what it is, its start is where it lives — so the start stays, the end
+    keeps as many folders as fit, and the middle becomes "…"
+    (``/mnt/prod/…/export/usdModeling/v02``)."""
+    if metrics.horizontalAdvance(text) <= width:
+        return text
+    sep = "\\" if "\\" in text and "/" not in text else "/"
+    parts = text.split(sep)
+    if len(parts) > 3:
+        head = sep.join(parts[:2])                     # "" + first folder, or a drive + folder
+        best = ""
+        for keep in range(1, len(parts) - 2):
+            candidate = f"{head}{sep}…{sep}{sep.join(parts[-keep:])}"
+            if metrics.horizontalAdvance(candidate) > width:
+                break
+            best = candidate
+        if best:
+            return best
+    return metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, width)
+
+
 class ElidedLabel(QLabel):
     """Single-line label that elides with …; keeps the full text as tooltip."""
 
-    def __init__(self, text: str = "", cls: str = "", parent=None):
+    def __init__(self, text: str = "", cls: str = "", parent=None, middle: bool = False):
+        """*middle*: shorten in the middle, the way a path is (`elide_path`)."""
         super().__init__(text, parent)
         self._full = text
+        self._middle = bool(middle)
         if cls:
             set_cls(self, cls)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -503,7 +576,8 @@ class ElidedLabel(QLabel):
 
     def paintEvent(self, event) -> None:
         metrics = QFontMetrics(self.font())
-        elided = metrics.elidedText(self._full, Qt.TextElideMode.ElideRight, self.width())
+        elided = (elide_path(self._full, metrics, self.width()) if self._middle else
+                  metrics.elidedText(self._full, Qt.TextElideMode.ElideRight, self.width()))
         if elided != self._full:
             self.setToolTip(self._full)
         painter = QPainter(self)
@@ -526,12 +600,14 @@ _PILL_QUIET = ("faint",) + theme.STATUS_QUIET   # no tint behind the text
 class SelectionMark(QFrame):
     """The thin accent bar on the left edge of a selected row — with the
     neutral lift behind the row (`theme.SELECT`), the whole of "selected".
-    It follows the row's height by itself."""
+    It follows the row's height by itself. When the selection is new it
+    *traces* itself from the middle of the row (see `motion`)."""
 
     WIDTH = 3
 
     def __init__(self, row: QWidget):
         super().__init__(row)
+        self._grow = 1.0
         self.setStyleSheet(f"background: {theme.ACCENT}; border: none; border-radius: 0;")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         row.installEventFilter(self)
@@ -541,8 +617,21 @@ class SelectionMark(QFrame):
     def _fit(self) -> None:
         row = self.parentWidget()
         if row is not None:
-            self.setGeometry(0, 0, self.WIDTH, max(row.height(), 1))
+            full = max(row.height(), 1)
+            h = max(1, round(full * self._grow))
+            self.setGeometry(0, (full - h) // 2, self.WIDTH, h)
             self.raise_()
+
+    def _set_grow(self, value: float) -> None:
+        self._grow = value
+        self._fit()
+
+    def play(self, gesture: str) -> None:
+        """``trace``: draw the bar from the middle; ``pulse``: and glow."""
+        self._set_grow(0.0)
+        motion.animate(self, 0.0, 1.0, motion.FAST + 40, self._set_grow)
+        if gesture == "pulse":
+            motion.pulse(self.parentWidget())
 
     def eventFilter(self, obj, event) -> bool:
         if event.type() == QEvent.Type.Resize:
@@ -555,6 +644,9 @@ def mark_selected(row: QWidget, on: bool) -> None:
     mark = getattr(row, "_selection_mark", None)
     if on and mark is None:
         row._selection_mark = SelectionMark(row)
+        gesture = motion.take()
+        if gesture:
+            row._selection_mark.play(gesture)
     elif mark is not None:
         try:
             mark.setVisible(on)
@@ -585,7 +677,7 @@ class Pill(QLabel):
         self.setStyleSheet(
             f"color: {theme.MUTE if quiet else theme.SOFT}; background: {theme.CHIP};"
             f"border-radius: {theme.PILL_H // 2}px;"
-            f"padding: 0 9px; font-weight: 700; font-size: 11px;"
+            f"padding: 0 9px; font-weight: 700; font-size: {theme.FS_XS}px;"
         )
         _chip(self, theme.PILL_H)
 
@@ -601,6 +693,15 @@ class StatusPill(Pill):
         super().__init__(text, kind, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(f"{STATUS_MEANING.get(status, '')}\nClick to change the status")
+        # room for the small arrow that says "this opens a list"
+        self.setStyleSheet(self.styleSheet() + "padding-right: 21px;")
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        arrow = icons.icon_pixmap("down", theme.MUTE, 10)
+        painter.drawPixmap(self.width() - 17, (self.height() - 10) // 2, arrow)
+        painter.end()
 
     def _global(self, event):
         try:
@@ -643,49 +744,46 @@ def status_menu(parent: QWidget, current: str, forced: bool, pick,
 
 
 class Tag(QLabel):
-    """Tinted tag (category, sequence, dept…): 6px radius, 700 weight."""
+    """THE tag of the app — a category, a format, a kind, LATEST, PUBLISH:
+    one height, one radius, one text size. The colour is the word's; the
+    ground is neutral unless *ground* is given (PUBLISH is the one tag with
+    a ground of its own)."""
 
-    def __init__(self, text: str, color: str, parent=None, mono: bool = False):
+    def __init__(self, text: str, color: str, parent=None, mono: bool = False,
+                 ground: str | None = None, caps: bool = False):
         super().__init__(text, parent)
         font = f'font-family: "{theme.MONO}";' if mono else ""
+        spacing = "letter-spacing: 0.5px;" if caps else ""
         self.setStyleSheet(
-            f"color: {color}; background: {theme.CHIP};"
+            f"color: {color}; background: {ground or theme.CHIP};"
             f"border-radius: {theme.RADIUS_SM}px; padding: 0 8px; font-weight: 700;"
-            f"font-size: 11px; {font}"
+            f"font-size: {theme.FS_XS}px; {font}{spacing}"
         )
         _chip(self, theme.TAG_H)
 
 
 class FmtTag(Tag):
+    """A file format (USD, ABC, EXR…) in its colour. (*lg* is accepted for
+    older callers; every tag is one size now.)"""
+
     def __init__(self, fmt: str, lg: bool = False, parent=None):
-        color = theme.FMT_COLORS.get(fmt, theme.MUTE)
-        super().__init__(fmt.upper(), color, parent, mono=True)
-        if lg:
-            self.setStyleSheet(self.styleSheet() + "font-size: 12.5px; padding: 0 10px;")
-            _chip(self, theme.TAG_H + 6)
+        super().__init__(fmt.upper(), theme.FMT_COLORS.get(fmt, theme.MUTE), parent, mono=True)
 
 
-class LatestTag(QLabel):
+class LatestTag(Tag):
+    """LATEST — neutral: "the newest" is a fact, not an alarm."""
+
     def __init__(self, parent=None):
-        super().__init__("LATEST", parent)
-        self.setStyleSheet(
-            f"color: {theme.INK}; background: rgba(255,255,255,0.13); border-radius: 5px;"
-            f"padding: 0 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
-        )   # neutral: "the newest" is a fact, not an alarm - PUBLISH is the one in colour
-        _chip(self, theme.TAG_H - 2)
+        super().__init__("LATEST", theme.INK, parent, ground="rgba(255,255,255,0.13)",
+                         caps=True)
 
 
-class PublishedTag(QLabel):
+class PublishedTag(Tag):
     """PUBLISH — the export version in use downstream (a shot package, the
     final USD package). Green: the Done colour, a state not a signal."""
 
     def __init__(self, parent=None):
-        super().__init__("PUBLISH", parent)
-        self.setStyleSheet(
-            f"color: {theme.ON_GREEN}; background: {theme.OK}; border-radius: 5px;"
-            f"padding: 0 7px; font-weight: 800; font-size: 10px; letter-spacing: 0.5px;"
-        )
-        _chip(self, theme.TAG_H - 2)
+        super().__init__("PUBLISH", theme.ON_GREEN, parent, ground=theme.OK, caps=True)
 
 
 class Avatar(QLabel):
@@ -707,8 +805,24 @@ class Avatar(QLabel):
         self.setStyleSheet(
             f"background: {bg.name()}; color: {fg.name()};"
             f"border-radius: {size // 2}px; font-weight: 700;"
-            f"font-size: {max(8, round(size * 0.42))}px;"
+            f"font-size: {max(8, round(size * 0.42))}px;"     # follows the disc, not the scale
         )
+
+
+class UserCell(QWidget):
+    """Who did it, the same in every table: the face **and** the name (a
+    face alone needs a hover to be read)."""
+
+    def __init__(self, user: str, size: int = 18, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        if user:
+            lay.addWidget(Avatar(user, size))
+            self.setToolTip(user)
+        lay.addWidget(ElidedLabel(user or "—"), 1)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
 
 # ---------------------------------------------------------------------------
@@ -718,8 +832,10 @@ class Avatar(QLabel):
 def btn(text: str = "", icon_name: str = "", primary: bool = False,
         sm: bool = False, ghost: bool = False, accent: bool = False,
         good: bool = False) -> QPushButton:
-    """A button: plain, ``primary`` / ``accent`` (red), ``ghost`` (outline),
-    ``good`` (green — a positive state such as the PUBLISH tag), ``sm``."""
+    """A button. Four looks, one size and its small version (``sm``):
+    plain · ``primary`` (red — ``accent`` is the same, with a dialog's wider
+    sides) · ``ghost`` (outline) · ``good`` (green — a positive state such
+    as the PUBLISH tag). Every one is `theme.CONTROL_H` tall."""
     b = QPushButton(text)
     b.setAutoDefault(False)      # in a dialog, Enter goes to the dialog (Modal.keyPressEvent)
     cls = ["btn2"]
@@ -735,7 +851,7 @@ def btn(text: str = "", icon_name: str = "", primary: bool = False,
         cls = ["good"] + (["sm"] if sm else [])
     set_cls(b, " ".join(cls))
     if icon_name:
-        color = "white" if (primary or accent or good) else theme.MUTE
+        color = theme.ON_GREEN if good else ("white" if (primary or accent) else theme.MUTE)
         b.setIcon(icons.icon(icon_name, color, 15))
         b.setIconSize(QSize(15, 15))
     b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -764,9 +880,146 @@ class IconButton(QPushButton):
         self.setIcon(icons.icon(self._name, color, self._size))
         self.setIconSize(QSize(self._size, self._size))
         self.setStyleSheet(
-            f"QPushButton {{ background: {bg}; border: none; border-radius: 7px; }}"
+            f"QPushButton {{ background: {bg}; border: none; border-radius: {theme.RADIUS_SM}px; }}"
             f"QPushButton:hover {{ background: {theme.HOVER if not self._on else bg}; }}"
         )
+
+
+MORE_W = 26          # the "…" button of a row (a table header leaves the same room)
+
+
+class MoreButton(QPushButton):
+    """The "…" at the end of a row: it opens the row's menu — the same one
+    as a right-click, for everyone who does not think of right-clicking.
+    Drawn only while the mouse is over the row (`HoverMore`) or the row is
+    selected, so a table stays calm."""
+
+    requested = Signal(object)        # where to open the menu (a global QPoint)
+
+    def __init__(self, tip: str = "More actions", parent=None):
+        super().__init__(parent)
+        self.setFixedSize(MORE_W, MORE_W)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)      # the keyboard has the Menu key
+        self.setToolTip(tip)
+        self.setIconSize(QSize(16, 16))
+        self.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none;"
+            f"border-radius: {theme.RADIUS_SM}px; }}"
+            f"QPushButton:hover {{ background: {theme.SELECT}; }}")
+        self._shown = None
+        self.set_shown(False)
+        self.clicked.connect(self._ask)
+
+    def set_shown(self, on: bool) -> None:
+        if on != self._shown:
+            self._shown = bool(on)
+            self.setIcon(icons.icon("dots", theme.MUTE, 16) if on else QIcon())
+
+    def _ask(self, *_) -> None:
+        self.requested.emit(self.mapToGlobal(QPoint(0, self.height() + 2)))
+
+
+class HoverMore:
+    """Mixin for a row that has a menu: `add_more(layout)` puts a `MoreButton`
+    at the end of the row, wired to the row's ``menu_requested`` signal and
+    shown while the mouse is over the row (always, once `pin_more(True)` —
+    a selected row)."""
+
+    _more = None
+    _more_pinned = False
+
+    def add_more(self, layout, tip: str = "More actions") -> MoreButton:
+        self._more = MoreButton(tip)
+        self._more.requested.connect(self.menu_requested.emit)
+        self._more.set_shown(self._more_pinned)
+        layout.addWidget(self._more, 0, Qt.AlignmentFlag.AlignVCenter)
+        return self._more
+
+    def pin_more(self, on: bool) -> None:
+        self._more_pinned = bool(on)
+        if self._more is not None:
+            self._more.set_shown(self._more_pinned or self.underMouse())
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        if self._more is not None:
+            self._more.set_shown(True)
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        if self._more is not None and not self._more_pinned:
+            self._more.set_shown(False)
+
+
+def more_spacer() -> QWidget:
+    """The room a table header leaves above its rows' "…" buttons."""
+    gap = QWidget()
+    gap.setFixedWidth(MORE_W)
+    return gap
+
+
+class PathLine(QWidget):
+    """A path on ONE line, shortened in the middle — both ends matter: where
+    it is and what it is — with the whole path as tooltip and two small
+    buttons beside it: *Copy* and *Reveal* (open its folder in the file
+    manager). A path that wrapped over five lines told nothing more."""
+
+    def __init__(self, path, boxed: bool = False, parent=None):
+        super().__init__(parent)
+        self._path = str(path)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8 if boxed else 0, 2, 2 if boxed else 0, 2)
+        lay.setSpacing(2)
+        text = ElidedLabel(self._path, middle=True)
+        text.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};')
+        text.setToolTip(self._path)
+        lay.addWidget(text, 1)
+        self._copy = self._mini("copy", "Copy the path", self.copy)
+        lay.addWidget(self._copy)
+        lay.addWidget(self._mini("open", "Show in the file manager", self.reveal))
+        if boxed:
+            self.setObjectName("pathLine")
+            self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            self.setStyleSheet(
+                f"#pathLine {{ background: {theme.BG}; border-radius: {theme.RADIUS_SM}px; }}")
+
+    @staticmethod
+    def _mini(icon_name: str, tip: str, handler) -> QPushButton:
+        b = QPushButton()
+        b.setFixedSize(24, 24)
+        b.setIcon(icons.icon(icon_name, theme.MUTE, 14))
+        b.setIconSize(QSize(14, 14))
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setToolTip(tip)
+        b.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none;"
+            f"border-radius: {theme.RADIUS_SM}px; }}"
+            f"QPushButton:hover {{ background: {theme.SELECT}; }}")
+        b.clicked.connect(lambda *_: handler())
+        return b
+
+    def path(self) -> str:
+        return self._path
+
+    def copy(self) -> None:
+        QApplication.clipboard().setText(self._path)
+        self._copy.setIcon(icons.icon("check", theme.OK, 14))      # said, without a message
+
+        def back():
+            try:
+                self._copy.setIcon(icons.icon("copy", theme.MUTE, 14))
+            except RuntimeError:                                   # the panel was rebuilt
+                pass
+
+        QTimer.singleShot(1200, back)
+
+    def reveal(self) -> None:
+        import os
+        target = self._path if os.path.isdir(self._path) else os.path.dirname(self._path)
+        if target:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
 
 
 SEARCH_MIN, SEARCH_MAX = 120, 220
@@ -785,7 +1038,7 @@ class SearchBox(QLineEdit):
                        QLineEdit.ActionPosition.LeadingPosition)
         self.setStyleSheet(
             f"QLineEdit {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
-            f"border-radius: 8px; padding: 0 10px; color: {theme.INK}; }}"
+            f"border-radius: {theme.RADIUS}px; padding: 0 10px; color: {theme.INK}; }}"
             f"QLineEdit:focus {{ border-color: {theme.LINE2}; background: {theme.PANEL2}; }}"
         )
 
@@ -800,7 +1053,7 @@ class ChipRow(QWidget):
         self._value = value or (options[0][0] if options else "")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
-            f"ChipRow {{ background: {theme.PANEL}; border-radius: 8px; }}")
+            f"ChipRow {{ background: {theme.PANEL}; border-radius: {theme.RADIUS}px; }}")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(3, 3, 3, 3)
         lay.setSpacing(4)
@@ -833,47 +1086,84 @@ class ChipRow(QWidget):
             b.setStyleSheet(
                 f"QPushButton {{ background: {theme.PANEL2 if on else 'transparent'};"
                 f"color: {theme.INK if on else theme.MUTE}; border: none;"
-                f"border-radius: 6px; padding: 4px 11px; font-weight: 600;"
-                f"font-size: 12px; }}"
+                f"border-radius: {theme.RADIUS_SM}px; padding: 4px 11px; font-weight: 600;"
+                f"font-size: {theme.FS_SM}px; }}"
                 f"QPushButton:hover {{ color: {theme.INK}; }}"
             )
 
 
 class TopTabs(QWidget):
-    """The main pages as tabs in the top bar (Production · Export · Media):
-    icon + name, a red line under the one that is open. ``value`` may be
-    ``""`` — none of them, when a plugin page or Settings is showing."""
+    """The main pages as tabs in the top bar (Production · Export · Media,
+    then the pages of plugins that ask for one): icon + name, a red line
+    under the one that is open — the line *slides* to the tab you pick.
+
+    A page that has no tab of its own (Settings, the Plugins page, a
+    plugin's page from the left panel) is shown as one more tab, after a
+    hairline, for as long as it is open (`set_extra`): one tab is always
+    lit, so the bar always says where you are."""
 
     changed = Signal(str)
 
     def __init__(self, options: list[tuple[str, str, str]], value: str = "", parent=None):
         super().__init__(parent)
         self._value = value
+        self._options: list[tuple[str, str, str]] = []
+        self._extra: tuple | None = None
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
         self._buttons: dict[str, tuple] = {}
+        self._line = QFrame(self)
+        self._line.setStyleSheet(f"background: {theme.ACCENT}; border: none;")
+        self._line.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._line.hide()
+        self._line_anim = None
         self.set_options(options)
 
     def set_options(self, options: list[tuple[str, str, str]]) -> None:
         """(Re)build the tabs — a plugin switched on or off adds or removes
         its own."""
+        self._options = [tuple(o) for o in options]
+        self._rebuild()
+
+    def set_extra(self, option: tuple | None) -> None:
+        """The (id, icon, name) of the open page when it is not one of the
+        tabs, or None."""
+        option = tuple(option) if option else None
+        if option != self._extra:
+            self._extra = option
+            self._rebuild()
+
+    def _rebuild(self) -> None:
         lay = self.layout()
         clear_layout(lay)
         self._buttons = {}
-        for oid, icon_name, text in options:
-            b = QPushButton(text)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
-            b.clicked.connect(lambda _=False, i=oid: self._pick(i))
-            self._buttons[oid] = (b, icon_name)
-            lay.addWidget(b)
+        for oid, icon_name, text in self._options:
+            self._add(oid, icon_name, text)
+        if self._extra is not None:
+            sep = QFrame()
+            sep.setFixedSize(1, 20)
+            sep.setStyleSheet(f"background: {theme.LINE2};")
+            lay.addSpacing(8)
+            lay.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
+            lay.addSpacing(8)
+            self._add(*self._extra)
         if self._value not in self._buttons:
             self._value = ""
-        self._sync()
+        self._sync(slide=False)
+
+    def _add(self, oid: str, icon_name: str, text: str) -> None:
+        b = QPushButton(text)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        b.clicked.connect(lambda _=False, i=oid: self._pick(i))
+        b.installEventFilter(self)          # it moves or grows: the line follows
+        self._buttons[oid] = (b, icon_name)
+        self.layout().addWidget(b)
 
     def options(self) -> list[str]:
-        return list(self._buttons)
+        """The ids of the real tabs (not the passing one of `set_extra`)."""
+        return [o[0] for o in self._options]
 
     def value(self) -> str:
         return self._value
@@ -888,18 +1178,64 @@ class TopTabs(QWidget):
         self._sync()
         self.changed.emit(value)        # also when it is the open one: back to it
 
-    def _sync(self) -> None:
+    def _sync(self, slide: bool = True) -> None:
         for oid, (b, icon_name) in self._buttons.items():
             on = oid == self._value
-            b.setIcon(icons.icon(icon_name, theme.INK if on else theme.FAINT, 16))
+            b.setIcon(icons.icon(icon_name if icon_name in icons.names() else "cube",
+                                 theme.INK if on else theme.FAINT, 16))
             b.setIconSize(QSize(16, 16))
             b.setStyleSheet(
                 f"QPushButton {{ background: transparent; border: none;"
-                f"border-bottom: 2px solid {theme.ACCENT if on else 'transparent'};"
-                f"border-top: 2px solid transparent;"
+                f"border-bottom: 2px solid transparent; border-top: 2px solid transparent;"
                 f"color: {theme.INK if on else theme.MUTE}; font-weight: 700;"
-                f"font-size: 15px; padding: 0 14px; }}"
+                f"font-size: {theme.FS_BASE}px; padding: 0 14px; }}"
                 + ("" if on else f"QPushButton:hover {{ color: {theme.INK}; }}"))
+        self._place_line(slide)
+
+    # -- the line under the open tab ------------------------------------
+
+    def _target(self) -> QRect | None:
+        entry = self._buttons.get(self._value)
+        if entry is None:
+            return None
+        b = entry[0]
+        return QRect(b.x(), self.height() - 2, b.width(), 2)
+
+    def _place_line(self, slide: bool = False) -> None:
+        target = self._target()
+        if target is None:
+            self._line.hide()
+            return
+        start = self._line.geometry()
+        was_shown = self._line.isVisible() and start.width() > 0
+        self._line.show()
+        self._line.raise_()
+        if self._line_anim is not None:
+            try:
+                self._line_anim.stop()
+            except RuntimeError:
+                pass
+            self._line_anim = None
+        if not (slide and was_shown and motion.enabled()) or start == target:
+            self._line.setGeometry(target)
+            return
+
+        def step(t: float) -> None:
+            end = self._target() or target       # the tabs may have moved meanwhile
+            self._line.setGeometry(
+                round(start.x() + (end.x() - start.x()) * t), end.y(),
+                max(1, round(start.width() + (end.width() - start.width()) * t)), 2)
+
+        self._line_anim = motion.animate(self._line, 0.0, 1.0, motion.BASE + 40, step)
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Move) and self._line_anim is None:
+            self._place_line(False)
+        return False
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_line(False)
 
 
 class Seg2(QWidget):
@@ -911,7 +1247,7 @@ class Seg2(QWidget):
         super().__init__(parent)
         self._value = value
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(f"Seg2 {{ background: {theme.PANEL}; border-radius: 8px; }}")
+        self.setStyleSheet(f"Seg2 {{ background: {theme.PANEL}; border-radius: {theme.RADIUS}px; }}")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(2)
@@ -938,7 +1274,7 @@ class Seg2(QWidget):
             b.setIconSize(QSize(15, 15))
             b.setStyleSheet(
                 f"background: {theme.PANEL2 if on else 'transparent'};"
-                f"border: none; border-radius: 6px;"
+                f"border: none; border-radius: {theme.RADIUS_SM}px;"
             )
 
 
@@ -950,11 +1286,23 @@ class KVRow(QWidget):
     """Inspector key/value row: 104px key column, hairline underneath."""
 
     def __init__(self, key: str, value, mono: bool = False,
-                 last: bool = False, parent=None):
+                 last: bool = False, parent=None, stacked: bool = False):
+        """*stacked*: the value under the key, on the full width (a path
+        needs the room)."""
         super().__init__(parent)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
+        if stacked and isinstance(value, QWidget):
+            col = QVBoxLayout()
+            col.setContentsMargins(0, 8, 0, 6)
+            col.setSpacing(2)
+            col.addWidget(label(key, "dim"))
+            col.addWidget(value)
+            outer.addLayout(col)
+            if not last:
+                outer.addWidget(hline())
+            return
         row = QHBoxLayout()
         row.setContentsMargins(0, 8, 0, 8)
         row.setSpacing(12)
@@ -980,7 +1328,11 @@ class EmptyState(QWidget):
     """Centered icon + message (.empty2)."""
 
     def __init__(self, icon_name: str, text: str, title: str = "",
-                 bullets: list[str] | None = None, pill_text: str = "", parent=None):
+                 bullets: list[str] | None = None, pill_text: str = "", parent=None,
+                 action: QWidget | None = None):
+        """*action*: the button for the one thing to do here — an empty
+        place says what it is for and offers the way in, it does not explain
+        a right-click."""
         super().__init__(parent)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(30, 60, 30, 60)
@@ -990,11 +1342,11 @@ class EmptyState(QWidget):
         box.setPixmap(icons.icon_pixmap(icon_name, theme.FAINT, 26))
         box.setFixedSize(56, 56)
         box.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        box.setStyleSheet(f"background: {theme.PANEL}; border-radius: 14px;")
+        box.setStyleSheet(f"background: {theme.PANEL}; border-radius: {theme.RADIUS_LG}px;")
         lay.addWidget(box, 0, Qt.AlignmentFlag.AlignHCenter)
         if title:
             t = label(title)
-            t.setStyleSheet("font-size: 18px; font-weight: 800;")
+            t.setStyleSheet(f"font-size: {theme.FS_LG}px; font-weight: 700;")
             t.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lay.addWidget(t)
         msg = label(text, "dim")
@@ -1010,6 +1362,9 @@ class EmptyState(QWidget):
             lay.addSpacing(2)
             pill = Pill(pill_text, "faint")
             lay.addWidget(pill, 0, Qt.AlignmentFlag.AlignHCenter)
+        if action is not None:
+            lay.addSpacing(4)
+            lay.addWidget(action, 0, Qt.AlignmentFlag.AlignHCenter)
 
 
 class ProgressSegments(QWidget):
@@ -1028,7 +1383,7 @@ class ProgressSegments(QWidget):
             seg.setToolTip(f"{dept}: {STATUS_LABELS.get(st, (st,))[0]}")
             color = theme.PANEL2 if st in theme.STATUS_QUIET else \
                 theme.STATUS_COLORS.get(st, theme.PANEL2)
-            seg.setStyleSheet(f"background: {color}; border-radius: 3px;")
+            seg.setStyleSheet(f"background: {color}; border-radius: 4px;")   # round: half of 8
             seg.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             track.addWidget(seg)
         lay.addLayout(track, 1)
@@ -1139,7 +1494,7 @@ class Tile(QFrame):
         color = hue or theme.FAINT
         bg = theme.hexa(hue, 0.14) if hue else theme.PANEL2
         ico.setPixmap(icons.icon_pixmap(icon_name, color, 20))
-        ico.setStyleSheet(f"background: {bg}; border-radius: 10px;")
+        ico.setStyleSheet(f"background: {bg}; border-radius: {theme.RADIUS}px;")
         top.addWidget(ico)
         txt = QVBoxLayout()
         txt.setSpacing(1)
@@ -1148,7 +1503,7 @@ class Tile(QFrame):
         txt.addWidget(t)
         if sub:
             s = ElidedLabel(sub, "dim small")
-            s.setStyleSheet(f"color: {theme.MUTE}; font-size: 12px;")
+            s.setStyleSheet(f"color: {theme.MUTE}; font-size: {theme.FS_SM}px;")
             txt.addWidget(s)
         top.addLayout(txt, 1)
         if right is not None:
@@ -1161,13 +1516,7 @@ class Tile(QFrame):
         row = QHBoxLayout()
         row.setSpacing(6)
         for text in chips:
-            c = QLabel(text)
-            c.setStyleSheet(
-                f'font-family: "{theme.MONO}"; font-size: 11px; color: {theme.MUTE};'
-                f"background: {theme.PANEL2}; border: 1px solid {theme.LINE};"
-                f"border-radius: 5px; padding: 1px 7px;"
-            )
-            row.addWidget(c)
+            row.addWidget(Tag(text, theme.MUTE, mono=True))
         row.addStretch(1)
         self.body.addLayout(row)
 
@@ -1193,7 +1542,7 @@ class Tile(QFrame):
         self.setStyleSheet(
             f"Tile {{ background: {theme.PANEL2 if self._selected else theme.PANEL};"
             f"border: {width}px solid {border};"
-            f"border-radius: 12px; }}"
+            f"border-radius: {theme.RADIUS_LG}px; }}"
             f"Tile:hover {{ background: {theme.PANEL2}; }}"
         )
 
@@ -1236,6 +1585,7 @@ class PathBar(QWidget):
         self._right = QHBoxLayout()
         self._right.setSpacing(8)
         self.search = SearchBox()
+        self.search.setToolTip("Search this page ( / or Ctrl+K )")
         self.search.textChanged.connect(self.searched.emit)
         self._right.addWidget(self.search)
         row.addLayout(self._right)
@@ -1307,15 +1657,17 @@ class PathBar(QWidget):
                 self._crumbs.addWidget(self._more)
             b = QPushButton(item.get("label", ""))
             b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             is_last = i == last
-            color = theme.INK if is_last else theme.MUTE
+            quiet = bool(item.get("quiet"))          # "nothing chosen yet": not a place
+            color = theme.FAINT if quiet else (theme.INK if is_last else theme.MUTE)
             if item.get("icon"):
                 b.setIcon(icons.icon(item["icon"], theme.MUTE if is_last else theme.FAINT, 14))
                 b.setIconSize(QSize(14, 14))
-            font = f'font-family: "{theme.MONO}"; font-size: 12.5px;' if item.get("mono") else ""
+            # the sans face throughout: a crumb is a place, not a file name
             b.setStyleSheet(
                 f"QPushButton {{ color: {color}; background: transparent; border: none;"
-                f"border-radius: 7px; padding: 5px 8px; font-weight: 600; {font} }}"
+                f"border-radius: {theme.RADIUS_SM}px; padding: 5px 8px; font-weight: 600; }}"
                 + ("" if is_last else
                    f"QPushButton:hover {{ background: {theme.HOVER}; color: {theme.INK}; }}")
             )
@@ -1336,25 +1688,32 @@ class PathBar(QWidget):
 # Collapsible group header (.fgroup / .mgroup-head)
 # ---------------------------------------------------------------------------
 
-class GroupHeader(QWidget):
+class GroupHeader(HoverMore, QWidget):
     """A collapsible group line (chevron, folder icon, title, count). Left
-    click toggles, right click asks the page for a menu (``menu_requested``
-    with the global point)."""
+    click toggles; a right click — or the "…" at its end, with *menu* —
+    asks the page for a menu (``menu_requested`` with the global point).
+
+    *when*: the date of the newest thing inside, shown at the right **only
+    while the group is closed** — so a list of closed groups still says
+    which one moved last. *when_width* / *trail* line it up under a table's
+    DATE column (its width, and the room of the columns after it)."""
 
     toggled = Signal(bool)
     menu_requested = Signal(object)
 
     def __init__(self, title: str, count_text: str, hue: str,
-                 open_: bool = True, flat: bool = False, parent=None):
+                 open_: bool = True, flat: bool = False, parent=None,
+                 when=None, when_width: int = 0, trail: int = 0, menu: bool = False):
         super().__init__(parent)
         self._open = open_
         self._hue = hue
         self._flat = flat
+        self._selected = False
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(40)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12 if not flat else 4, 0, 12, 0)
+        lay.setContentsMargins(12 if not flat else 4, 0, 16 if menu else 12, 0)
         lay.setSpacing(8)
         self._chev = QLabel()
         lay.addWidget(self._chev)
@@ -1364,12 +1723,26 @@ class GroupHeader(QWidget):
         lay.addWidget(t)
         lay.addWidget(label(count_text, "faint small"))
         lay.addStretch(1)
-        if not flat:
-            self.setStyleSheet(f"GroupHeader {{ background: {theme.PANEL2}; }}")
+        self._when = None
+        if when is not None:
+            self._when = when_label(when, "dim")
+            if when_width:
+                self._when.setFixedWidth(when_width)
+            lay.addWidget(self._when)
+            if trail:
+                lay.addSpacing(trail)
+        if menu:
+            self.add_more(lay)
         self._sync()
 
     def is_open(self) -> bool:
         return self._open
+
+    def set_selected(self, on: bool) -> None:
+        """The keyboard is on this line (see `ListKeys`)."""
+        self._selected = bool(on)
+        self.pin_more(self._selected)
+        self._sync()
 
     def _sync(self) -> None:
         chev = icons.icon_pixmap("chev", theme.FAINT, 12)
@@ -1378,6 +1751,17 @@ class GroupHeader(QWidget):
         self._chev.setPixmap(chev)
         self._ico.setPixmap(icons.icon_pixmap(
             "folderOpen" if self._open else "folder", self._hue, 16))
+        mark_selected(self, self._selected)
+        ground = theme.PANEL2 if not self._flat else "transparent"
+        self.setStyleSheet(
+            f"GroupHeader {{ background: {ground}; }}"
+            f"GroupHeader:hover {{ background: {'#2F3036' if not self._flat else theme.HOVER}; }}")
+        if self._when is not None:
+            # keep its room when hidden: the "…" must not jump sideways
+            policy = self._when.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            self._when.setSizePolicy(policy)
+            self._when.setVisible(not self._open)
 
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
@@ -1392,6 +1776,77 @@ class GroupHeader(QWidget):
         self._open = not self._open
         self._sync()
         self.toggled.emit(self._open)
+
+
+class ListKeys:
+    """Mixin for a page whose list is rebuilt on every change: the page —
+    not its rows, which do not live long enough — takes the keyboard.
+
+    While drawing, the page registers each row with `key_row`; then
+    Up / Down move the selection, Right / Left unfold and fold, Enter opens
+    (or folds, for a group), the Menu key (or Shift+F10) opens the row's
+    "…" menu. `keys_press` returns False for any other key. The selected
+    row itself (its lift and red mark) is what shows where the keyboard is.
+    """
+
+    _key_rows: list = []
+
+    def keys_reset(self) -> None:
+        self._key_rows = []
+
+    def key_row(self, row, select, selected: bool, open_=None, toggle=None,
+                is_open=None) -> None:
+        """*select*: what the arrows call to select this row; *open_*: what
+        Enter does; *toggle*: what Right / Left do (*is_open*: its state)."""
+        self._key_rows.append({"row": row, "select": select, "selected": bool(selected),
+                               "open": open_, "toggle": toggle, "is_open": is_open})
+
+    def keys_show_selected(self, scroll) -> None:
+        """After a redraw, keep the selected row in view."""
+        row = next((r["row"] for r in self._key_rows if r["selected"]), None)
+        if row is None:
+            return
+
+        def bring() -> None:
+            try:
+                scroll.ensureWidgetVisible(row, 0, 24)
+            except RuntimeError:           # rebuilt meanwhile
+                pass
+
+        QTimer.singleShot(0, bring)
+
+    def keys_press(self, event) -> bool:
+        key = event.key()
+        rows = self._key_rows
+        at = next((i for i, r in enumerate(rows) if r["selected"]), -1)
+        cur = rows[at] if at >= 0 else None
+        if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            if not rows:
+                return False
+            step = 1 if key == Qt.Key.Key_Down else -1
+            target = rows[max(0, min(len(rows) - 1, at + step))] if at >= 0 else rows[0]
+            if target is not cur:
+                motion.arm("trace")
+                target["select"]()
+            return True
+        if cur is None:
+            return False
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            action = cur["open"] or cur["toggle"]
+            if action is not None:
+                action()
+            return True
+        if key in (Qt.Key.Key_Right, Qt.Key.Key_Left) and cur["toggle"] is not None:
+            if bool(cur["is_open"]) != (key == Qt.Key.Key_Right):
+                cur["toggle"]()
+            return True
+        if key == Qt.Key.Key_Menu or (key == Qt.Key.Key_F10 and event.modifiers()
+                                      & Qt.KeyboardModifier.ShiftModifier):
+            more = getattr(cur["row"], "_more", None)
+            if more is not None:
+                more.click()
+            return True
+        return False
 
 
 class OlderRow(QWidget):
@@ -1484,6 +1939,7 @@ class Switch(QWidget):
     def __init__(self, on: bool = False, parent=None):
         super().__init__(parent)
         self._on = bool(on)
+        self._pos = 1.0 if self._on else 0.0          # where the thumb is, 0 (off) to 1 (on)
         self.setFixedSize(self.W, self.H)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -1494,11 +1950,21 @@ class Switch(QWidget):
     def set_on(self, on: bool) -> None:
         """Set the state without emitting."""
         self._on = bool(on)
+        self._pos = 1.0 if self._on else 0.0
+        self.update()
+
+    def _slide(self, value: float) -> None:
+        self._pos = value
         self.update()
 
     def flip(self) -> None:
         self._on = not self._on
-        self.update()
+        end = 1.0 if self._on else 0.0
+        if motion.enabled():
+            motion.animate(self, self._pos, end, motion.FAST + 20, self._slide)
+        else:
+            self._pos = end
+            self.update()
         self.changed.emit(self._on)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -1519,16 +1985,10 @@ class Switch(QWidget):
         p.setBrush(QColor(theme.OK if self._on else theme.LINE2))
         p.drawRoundedRect(0, 0, self.W, self.H, self.H / 2, self.H / 2)
         d = self.H - 6
-        x = self.W - d - 3 if self._on else 3
+        x = 3 + round((self.W - d - 6) * self._pos)
         p.setBrush(QColor("#FFFFFF" if self._on else theme.MUTE))
         p.drawEllipse(x, 3, d, d)
-        if self.hasFocus():
-            pen = p.pen()
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QColor(theme.INK))
-            p.drawRoundedRect(0.5, 0.5, self.W - 1, self.H - 1, self.H / 2, self.H / 2)
-            p.setPen(pen)
-        p.end()
+        p.end()                       # keyboard focus: the app's focus ring (gui/keys.py)
 
 
 class ClampLabel(QWidget):
@@ -1537,7 +1997,7 @@ class ClampLabel(QWidget):
     cards that carry one line up whatever their text."""
 
     def __init__(self, text: str, lines: int = 2, color: str | None = None,
-                 size: float = 12.5, parent=None):
+                 size: float = theme.FS_MD, parent=None):
         super().__init__(parent)
         self._text = " ".join(str(text or "").split())
         self._lines = max(1, int(lines))
@@ -1603,34 +2063,105 @@ class ClampLabel(QWidget):
 # ---------------------------------------------------------------------------
 
 class Toast(QFrame):
-    """Bottom-center notification with a green check, auto-hides."""
+    """The message at the bottom of the window. Three kinds, told apart at a
+    glance — a failure must never look like a success:
+
+    - ``ok``     done (green check), gone after a moment;
+    - ``info``   a plain remark — "pick an asset first" (grey mark), gone
+                 after a moment;
+    - ``error``  it did not work (red mark, red edge): it **stays** until
+                 it is closed, so it can be read.
+
+    A message may carry one *action* — ``("Undo", callable)``: it then
+    stays a little longer and shows a button."""
+
+    SHORT, LONG = 2600, 7000
+    _ICONS = {"ok": ("check", "OK"), "info": ("info", "MUTE"), "error": ("alert", "DANGER")}
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.hide()
+        self.kind = "ok"
+        self._action = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
-        self.setStyleSheet(
-            f"Toast {{ background: #2C2D33; border: 1px solid {theme.LINE2};"
-            f"border-radius: 10px; }}"
-        )
+        self.setObjectName("toast")
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setContentsMargins(16, 9, 10, 9)
         lay.setSpacing(9)
-        check = QLabel()
-        check.setPixmap(icons.icon_pixmap("check", theme.OK, 14))
-        lay.addWidget(check)
+        self._mark = QLabel()
+        lay.addWidget(self._mark, 0, Qt.AlignmentFlag.AlignVCenter)
         self._text = label("", "strong")
-        lay.addWidget(self._text)
+        self._text.setWordWrap(True)
+        lay.addWidget(self._text, 1)
+        self._act = btn("", sm=True)
+        self._act.clicked.connect(self._run_action)
+        lay.addWidget(self._act)
+        self._close = QPushButton()
+        self._close.setFixedSize(24, 24)
+        self._close.setIcon(icons.icon("x", theme.MUTE, 12))
+        self._close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._close.setToolTip("Close")
+        self._close.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none;"
+            f"border-radius: {theme.RADIUS_SM}px; }}"
+            f"QPushButton:hover {{ background: {theme.SELECT}; }}")
+        self._close.clicked.connect(self.hide)
+        lay.addWidget(self._close)
 
-    def show_message(self, text: str, ms: int = 2600) -> None:
-        self._text.setText(text)
-        self.adjustSize()
+    def text(self) -> str:
+        return self._text.text()
+
+    def action_label(self) -> str:
+        return self._act.text() if self._action is not None else ""
+
+    def _run_action(self, *_) -> None:
+        action, self._action = self._action, None
+        self.hide()
+        if action is not None:
+            action[1]()
+
+    def place(self) -> None:
+        """Bottom centre of the window, just above the footer bars so it
+        never covers their buttons (call again when the window is resized)."""
         parent = self.parentWidget()
-        if parent:
+        if parent is not None:
             self.move((parent.width() - self.width()) // 2,
-                      parent.height() - self.height() - 22)
+                      parent.height() - self.height() - theme.FOOTER_H - 14)
+
+    def show_message(self, text: str, ms: int | None = None, kind: str = "ok",
+                     action: tuple | None = None) -> None:
+        kind = kind if kind in self._ICONS else "ok"
+        self.kind = kind
+        self._action = action if action and callable(action[1]) else None
+        icon_name, color = self._ICONS[kind]
+        self._mark.setPixmap(icons.icon_pixmap(icon_name, getattr(theme, color), 15))
+        self._text.setText(text)
+        self._act.setVisible(self._action is not None)
+        if self._action is not None:
+            self._act.setText(str(self._action[0]))
+        sticky = kind == "error"
+        self._close.setVisible(sticky or self._action is not None)
+        edge_color = theme.hexa(theme.DANGER, 0.65) if sticky else theme.LINE2
+        self.setStyleSheet(
+            f"#toast {{ background: #2C2D33; border: 1px solid {edge_color};"
+            f"border-radius: {theme.RADIUS}px; }}")
+        parent = self.parentWidget()
+        room = max(240, (parent.width() if parent is not None else 900) - 120)
+        self.setMaximumWidth(min(620, room))
+        # one line when it fits, wrapped when it is long
+        needed = (QFontMetrics(self._text.font()).horizontalAdvance(text) + 110
+                  + (self._act.sizeHint().width() + 9 if self._action is not None else 0))
+        self._text.setMinimumWidth(min(needed, self.maximumWidth()) - 110
+                                   - (self._act.sizeHint().width() + 9
+                                      if self._action is not None else 0))
+        self.adjustSize()
+        self.place()
         self.show()
         self.raise_()
-        self._timer.start(ms)
+        self._timer.stop()
+        if not sticky:
+            self._timer.start(ms if ms is not None else (
+                self.LONG if self._action is not None else self.SHORT))
+        motion.fade_in(self, rise=10)

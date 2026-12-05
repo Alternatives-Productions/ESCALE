@@ -10,9 +10,10 @@ only hook into the shell (``register_opener``, ``register_file_action``).
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
-from qtpy.QtCore import Qt, QUrl, Signal
+from qtpy.QtCore import Qt, QTimer, QUrl, Signal
 from qtpy.QtGui import QDesktopServices, QKeySequence, QShortcut
 from qtpy.QtWidgets import (
     QFileDialog,
@@ -28,6 +29,7 @@ from qtpy.QtWidgets import (
 
 from escale.core import layout as core_layout
 from escale.core import media as core_media
+from escale.core import plugin_store as core_store
 from escale.core import plugins as core_plugins
 from escale.core import status as core_status
 from escale.core import templates as core_templates
@@ -66,7 +68,7 @@ from escale.gui.protocol_page import ProtocolPage
 from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import SHOW_PROTOCOL, Sidebar
 from escale.gui.viewmodel import ProjectVM, product_format
-from escale.gui import theme
+from escale.gui import keys, motion, theme
 from escale.gui.widgets import (IconButton, PanelGrip, Toast, TopTabs, btn, fit_to_screen,
                                 hline, label, new_right_panels, restore_geometry, right_panels,
                                 saved_geometry, vstr)
@@ -77,6 +79,17 @@ _TITLES = {
     "production": "Production", "export": "Export", "media": "Media",
     "protocol": "Protocol", "plugins": "Plugins", "settings": "Settings",
 }
+
+# what a message that says nothing of its kind most likely is: a failure must
+# never look like a success, even coming from a plugin written before toasts
+# had kinds (see MainWindow.toast)
+_FAILED = re.compile(
+    r"\b(fail(ed|s|ure)?|cannot|can't|could not|couldn't|unable|not found|not reachable|"
+    r"error|refused|denied|invalid|crash(ed)?)\b", re.IGNORECASE)
+_REMARK = re.compile(r"^(pick |choose |drop |nothing |import lands)", re.IGNORECASE)
+_PAGE_ICONS = {"settings": "gear", "plugins": "plug", "protocol": "book"}
+
+_updates_told = False       # the update message is shown once per launch
 
 # pages that keep showing when the selected entity changes
 _ENTITY_PAGES = ("production", "export", "media")
@@ -112,7 +125,11 @@ class MainWindow(QMainWindow):
         root_lay.setSpacing(0)
         self.setCentralWidget(root)
 
-        self.sidebar = Sidebar(self.pvm, user_settings.get("login", ""))
+        keys.install()                      # the focus ring of the whole app
+        self._view_key = None               # (page, entity, level): a change of it fades
+        self.sidebar = Sidebar(self.pvm, user_settings.get("login", ""),
+                               plugins_open=bool(ui.get("plugins_open", True)))
+        self.sidebar.layout_changed.connect(self._remember_ui)
         self.sidebar.page_selected.connect(self.set_page)
         self.sidebar.entity_selected.connect(self.select_entity)
         self.sidebar.folder_menu.connect(self._asset_folder_menu)
@@ -140,20 +157,14 @@ class MainWindow(QMainWindow):
         tb = QHBoxLayout(topbar)
         tb.setContentsMargins(theme.GUTTER, 0, theme.GUTTER, 0)
         tb.setSpacing(8)
-        # the three main pages are tabs, as in Prism's Project Browser; the
-        # title only shows for the other pages (a plugin's, Settings)
+        # the main pages are tabs, as in Prism's Project Browser. A page that
+        # is not one of them (Settings, Plugins, a plugin's page of the left
+        # panel) shows as one more, passing, tab while it is open — one tab is
+        # always lit (TopTabs.set_extra)
         self._tabs = TopTabs(CORE_TABS, "production")
         self._tab_ids = {t[0] for t in CORE_TABS}
         self._tabs.changed.connect(self.set_page)
         tb.addWidget(self._tabs)
-        self._title_sep = QFrame()
-        self._title_sep.setFixedSize(1, 20)
-        self._title_sep.setStyleSheet(f"background: {theme.LINE2};")
-        tb.addSpacing(8)
-        tb.addWidget(self._title_sep)
-        tb.addSpacing(8)
-        self._title = label("", "tb-title")
-        tb.addWidget(self._title)
         tb.addStretch(1)
         # one Refresh for every tab and every plugin page (also F5)
         self.refresh_btn = IconButton("refresh")
@@ -162,6 +173,10 @@ class MainWindow(QMainWindow):
             "folder added outside ESCALE, or on a slow share, is not showing yet.")
         self.refresh_btn.clicked.connect(lambda *_: self.refresh())
         tb.addWidget(self.refresh_btn)
+        self.help_btn = IconButton("keyboard")
+        self.help_btn.setToolTip("Keyboard shortcuts (F1)")
+        self.help_btn.clicked.connect(lambda *_: self.show_shortcuts())
+        tb.addWidget(self.help_btn)
         tb.addSpacing(4)
         new_shot = btn("New shot", "plus")
         new_shot.clicked.connect(self.new_shot)
@@ -170,6 +185,7 @@ class MainWindow(QMainWindow):
         new_asset.clicked.connect(self.new_asset)
         tb.addWidget(new_asset)
         self._new_buttons = (new_shot, new_asset, self.refresh_btn)   # hidden on Settings
+        self._frame_top = topbar
         frame.addWidget(topbar)
         frame.addWidget(hline())
 
@@ -206,7 +222,7 @@ class MainWindow(QMainWindow):
         self.browser.dept_add_requested.connect(self.add_department)
         self.browser.status_change_requested.connect(self.set_status)
         self.browser.file_action_requested.connect(self.run_file_action)
-        QShortcut(QKeySequence("F5"), self).activated.connect(self.refresh)
+        self._bind_keys()
         pl.addWidget(self.browser, 1)
         self.inspector = Inspector(self)
         self.inspector.file_picked.connect(self._pick_file)
@@ -259,6 +275,131 @@ class MainWindow(QMainWindow):
 
         self._toast = Toast(self)
         self.render()
+
+    # -- what is new ---------------------------------------------------------
+
+    def check_updates(self, force: bool = False) -> None:
+        """A little message at start when a newer ESCALE is published, or a
+        newer version of a plugin that is switched on. The sources are read
+        on a worker thread — the window never waits for the network — and
+        nothing is said when offline or up to date. Once per launch (*force*
+        asks again); Settings → Preferences switches it off."""
+        global _updates_told
+        prefs = self.user_settings.get("preferences", {})
+        if not isinstance(prefs, dict):
+            prefs = {}
+        if (_updates_told and not force) or not prefs.get("update_notice", True):
+            return
+        _updates_told = True
+        from escale.gui.plugins_page import _Job
+        locations = core_store.sources(self.user_settings)
+        self._update_job = _Job(lambda: core_store.read_all(locations))
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(400)
+        self._update_timer.timeout.connect(self._updates_read)
+        self._update_timer.start()
+
+    def _updates_read(self) -> None:
+        job = getattr(self, "_update_job", None)
+        if job is None or not job.done:
+            return
+        self._update_timer.stop()
+        self._update_job = None
+        self.show_updates(job.result or [])
+
+    def show_updates(self, results) -> None:
+        """Say what *results* (the sources, read) publish that is newer."""
+        from escale import __version__
+        page = self.plugins_page
+        if page.results is None and getattr(page, "_reading", None) is None:
+            page.results = list(results)          # the Plugins page need not read them again
+        found = core_store.find_updates(core_plugins.discover(), results, __version__,
+                                        using={p.id for p in self.plugins})
+        self.updates = found
+        if not found:
+            log.debug("updates: nothing newer")
+            return
+        log.info("updates: %s", found.message())
+        self.toast(found.message(), kind="info", action=("Show", self.open_updates))
+
+    def open_updates(self) -> None:
+        """The message's button: the Plugins page on its updates (a newer
+        ESCALE is announced at its top), or the release page when the only
+        news is ESCALE itself."""
+        found = getattr(self, "updates", None)
+        if found is not None and found.app_version and not found.plugins:
+            QDesktopServices.openUrl(QUrl(found.app_url or core_store.RELEASES_URL))
+            return
+        self.plugins_page.filter = "updates" if found is not None and found.plugins else "all"
+        self.set_page("plugins")
+
+    # -- keyboard ----------------------------------------------------------
+
+    def _bind_keys(self) -> None:
+        """The shortcuts of the main window. The list shown by F1 is
+        `keys.SHORTCUTS`: keep the two in step. (The arrows, Enter and
+        Backspace of a list belong to the page that has the keyboard.)"""
+        def bind(sequence: str, handler) -> None:
+            QShortcut(QKeySequence(sequence), self).activated.connect(handler)
+
+        bind("F5", self.refresh)
+        bind("F1", self.show_shortcuts)
+        bind("Ctrl+K", self.focus_search)
+        bind("/", self.focus_search)            # not while typing: a field keeps its keys
+        bind("Ctrl+S", self._key_save)
+        bind("Ctrl+,", lambda: self.set_page("settings"))
+        bind("Alt+Down", lambda: self.step_entity(1))
+        bind("Alt+Up", lambda: self.step_entity(-1))
+        bind("Esc", self._key_escape)
+        for n in range(1, 10):
+            bind(f"Ctrl+{n}", lambda n=n: self._key_tab(n))
+
+    def show_shortcuts(self) -> None:
+        keys.shortcuts_dialog(self).exec()
+
+    def search_box(self):
+        """The search field of the page that is open, or None."""
+        page = self.browser if self.page == "production" else self.pages.get(self.page)
+        bar = getattr(page, "pathbar", None)
+        return getattr(bar, "search", None) or getattr(page, "search", None)
+
+    def focus_search(self) -> None:
+        box = self.search_box()
+        if box is not None and box.isVisibleTo(self):
+            box.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            box.selectAll()
+
+    def _key_save(self) -> None:
+        if self.page == "production":
+            self.save_version()
+
+    def _key_tab(self, n: int) -> None:
+        tabs = self._tabs.options()
+        if 1 <= n <= len(tabs):
+            self.set_page(tabs[n - 1])
+
+    def _key_escape(self) -> None:
+        """Esc: out of the search field, out of Settings / Plugins, or up one
+        folder level on the Production page."""
+        box = self.search_box()
+        if box is not None and box.hasFocus():
+            box.clear()
+            page = self.browser if self.page == "production" else self.pages.get(self.page)
+            (page or self).setFocus(Qt.FocusReason.ShortcutFocusReason)
+        elif self.page in ("settings", "plugins"):
+            self.set_page("production")
+        elif self.page == "production":
+            self.browser.go_up()
+
+    def step_entity(self, step: int) -> None:
+        """Alt+Down / Alt+Up: the next / previous asset or shot, in the
+        order of the left panel."""
+        order = self.pvm.assets + self.pvm.shots
+        if not order:
+            return
+        ids = [e.id for e in order]
+        at = ids.index(self.entity.id) if self.entity is not None and self.entity.id in ids else -1
+        self.select_entity(order[max(0, min(len(order) - 1, at + step))] if at >= 0 else order[0])
 
     def _remember_sidebar(self, width: int) -> None:
         """The folder panel was resized: keep its width for the next start."""
@@ -399,7 +540,7 @@ class MainWindow(QMainWindow):
             handler(dept, task)
         except Exception:  # a plugin's bug must never take the app down
             log.exception("file action failed on %s/%s", dept, task)
-            self.toast("This action failed — see the terminal log (-v)")
+            self.toast_error("This action failed — see the terminal log (-v)")
 
     def plugin_status(self, plugin_id: str) -> str:
         """One line from a mounted plugin's optional ``status(window)``."""
@@ -452,8 +593,25 @@ class MainWindow(QMainWindow):
 
     # -- state -----------------------------------------------------------
 
-    def toast(self, message: str) -> None:
-        self._toast.show_message(message)
+    def toast(self, message: str, kind: str | None = None, action: tuple | None = None) -> None:
+        """Say something at the bottom of the window. *kind*: ``ok`` (done),
+        ``info`` (a remark), ``error`` (it did not work — stays until
+        closed). Left out, it is read from the words, so a plugin that only
+        knows ``toast(message)`` still gets a red mark on "… failed".
+        *action*: ``("Undo", callable)`` — one button on the message."""
+        if kind is None:
+            kind = ("error" if _FAILED.search(message) else
+                    "info" if _REMARK.search(message) else "ok")
+        if kind == "error":
+            log.warning("shown to the user: %s", message)
+        self._toast.show_message(message, kind=kind, action=action)
+
+    def toast_error(self, message: str) -> None:
+        """It did not work: a red message that stays until it is closed."""
+        self.toast(message, kind="error")
+
+    def toast_info(self, message: str) -> None:
+        self.toast(message, kind="info")
 
     def set_page(self, page: str) -> None:
         log.debug("page -> %s", page)
@@ -487,6 +645,7 @@ class MainWindow(QMainWindow):
                 except Exception:            # a plugin page must not break Refresh
                     log.exception("refresh: page %s", name)
         self.render()
+        motion.sweep(self.stack)             # the red line of a re-read
         self.toast("Refreshed")
 
     def select_entity(self, vm) -> None:
@@ -507,6 +666,8 @@ class MainWindow(QMainWindow):
 
     def _set_sel(self, sel) -> None:
         log.debug("select %s", sel)
+        if sel != self.sel:
+            motion.arm("trace")              # the new row draws its mark
         self.sel = sel
         self.render()
 
@@ -552,14 +713,25 @@ class MainWindow(QMainWindow):
             return False
         return vm.status_of(dept, task) not in core_status.APPROVED
 
+    def _page_tab(self, page: str) -> tuple:
+        """(id, icon, name) of *page* as the passing tab of the top bar."""
+        icon = next((i.icon for i in self.plugins if i.id == page), _PAGE_ICONS.get(page, "cube"))
+        return (page, icon, self.page_title(page))
+
     def render(self) -> None:
         if self.page not in self.pages:
             self.page = "production"
+        # another page, another asset, another folder level: what was there
+        # fades into what is there now (a selection alone does not fade)
+        level = (tuple(sorted(self.nav.items())), self.view) if self.page == "production" else ()
+        view = (self.page, self.entity.id if self.entity is not None else None, level)
+        if view != self._view_key:
+            if self._view_key is not None:
+                motion.crossfade(self.stack)
+            self._view_key = view
         core_page = self.page in self._tab_ids        # a tab says where we are
-        self._tabs.set_value(self.page if core_page else "")
-        self._title.setText("" if core_page else self.page_title(self.page))
-        self._title.setVisible(not core_page)
-        self._title_sep.setVisible(not core_page)
+        self._tabs.set_extra(None if core_page else self._page_tab(self.page))
+        self._tabs.set_value(self.page)
         for b in self._new_buttons:
             b.setVisible(self.page != "settings")
         self.sidebar.set_page(self.page)
@@ -574,8 +746,7 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self._toast.isVisible():
-            self._toast.move((self.width() - self._toast.width()) // 2,
-                             self.height() - self._toast.height() - 22)
+            self._toast.place()
 
     # -- actions -----------------------------------------------------------
 
@@ -615,11 +786,12 @@ class MainWindow(QMainWindow):
             core_media.create_identifier(vm.entity, name)
         except EscaleError as exc:
             log.warning("create identifier failed: %s", exc)
-            self.toast(str(exc))
+            self.toast_error(str(exc))
             return
         vm.invalidate()
         self.media_page.sel_name = name
         self.media_page.sel_version = None
+        self.media_page.open_group(name)
         self.toast(f"Created identifier · {name}")
         self.render()
 
@@ -647,6 +819,7 @@ class MainWindow(QMainWindow):
         vm.invalidate()
         self.media_page.sel_name = name
         self.media_page.sel_version = None
+        self.media_page.open_group(name)
         self.toast(f"Created identifier · {name} (whole project)")
         self.render()
         return name
@@ -710,17 +883,20 @@ class MainWindow(QMainWindow):
         vm.invalidate()
         self.media_page.sel_name = ident
         self.media_page.sel_version = version.version
+        self.media_page.open_group(ident)
+        motion.arm("pulse")
         self.toast(f"Published {ident} {version.text} · {len(items)} "
                    f"item{'s' if len(items) != 1 else ''} → renders/{ident}")
         self.render()
 
     def import_product(self, product, info) -> None:
-        self.toast("Import lands with the DCC plugins — open the folder for now")
+        self.toast_info("Import lands with the DCC plugins — open the folder for now")
 
-    def set_published(self, product, info, published: bool) -> None:
-        """Export page (version right-click, or the inspector's bottom-right
+    def set_published(self, product, info, published: bool, undo: bool = True) -> None:
+        """Export page (version menu, or the inspector's bottom-right
         button): tag *info* PUBLISH — the version in a shot package or the
-        final USD package — or take the tag off."""
+        final USD package — or take the tag off. The message offers *Undo*
+        (not after an undo: *undo* False)."""
         vm = self.entity
         if vm is None:
             return
@@ -734,8 +910,12 @@ class MainWindow(QMainWindow):
         vm.invalidate()
         self.export_page.sel_name = product.name
         self.export_page.sel_version = info.version
+        self.export_page.open_group(product.name)
+        back = (("Undo", lambda: self.set_published(product, info, not published, undo=False))
+                if undo else None)
         self.toast(f"{product.name} {vstr(info.version)} · "
-                   f"{'PUBLISH tag set' if published else 'PUBLISH tag removed'}")
+                   f"{'PUBLISH tag set' if published else 'PUBLISH tag removed'}",
+                   kind="ok", action=back)
         self.render()
 
     def _ctx(self) -> tuple[str, str]:
@@ -745,13 +925,21 @@ class MainWindow(QMainWindow):
         task = (self.sel or {}).get("task") or self.nav.get("task") or DEFAULT_TASK
         return dept, task
 
-    def set_status(self, dept: str, task, status) -> None:
+    def set_status(self, dept: str, task, status, undo: bool = True) -> None:
         """Force a department's status, or one task's own (``task`` given);
-        ``None`` = back to automatic / same as the department."""
+        ``None`` = back to automatic / same as the department. The message
+        offers *Undo*: back to what was set by hand before, or to automatic
+        (not after an undo: *undo* False)."""
         vm = self.entity
         if vm is None:
             return
         where = f"{dept}/{task}" if task else dept
+        # what was forced by hand before (None = it was following the rules)
+        before = (vm.task_overrides.get(dept, {}).get(task) if task
+                  else vm.dept_overrides.get(dept))
+        back = None
+        if undo and before != status:
+            back = ("Undo", lambda: self.set_status(dept, task, before, undo=False))
         try:
             if task:
                 core_status.set_task_status(vm.entity, dept, task, status)
@@ -765,11 +953,12 @@ class MainWindow(QMainWindow):
         if status is None:
             label = core_status.STATUS_LABELS[vm.status_of(dept, task)][0]
             log.info("status of %s/%s back to inherited (%s)", vm.full_name, where, label)
-            self.toast(f"{where}: {'same as department' if task else 'automatic'} · {label}")
+            self.toast(f"{where}: {'same as department' if task else 'automatic'} · {label}",
+                       kind="ok", action=back)
         else:
             label = core_status.STATUS_LABELS[status][0]
             log.info("status of %s/%s forced to %s", vm.full_name, where, status)
-            self.toast(f"{where}: {label}")
+            self.toast(f"{cap(where)} changed to {label}", kind="ok", action=back)
         self.render()
 
     def add_department(self) -> None:
@@ -809,6 +998,7 @@ class MainWindow(QMainWindow):
             self.toast(f"Created department · {dept}")
         self.nav = {}
         self.sel = {"type": "dept", "dept": dept}
+        motion.arm("pulse")                  # the new line glows, then cools
         self.render()
 
     def add_task(self, dept: str) -> None:
@@ -833,6 +1023,8 @@ class MainWindow(QMainWindow):
         vm.invalidate()
         self.toast(f"Created task · {dept}/{task}")
         self.sel = {"type": "task", "dept": dept, "task": task}
+        self.browser.reveal_dept(dept)       # the new task is seen where it was added
+        motion.arm("pulse")
         self.render()
 
     def save_version(self) -> None:
@@ -870,6 +1062,12 @@ class MainWindow(QMainWindow):
         vm.invalidate()
         version = versioning.get_latest_version(vm.entity, dept, task)
         self.toast(f"Saved {vstr(version)} in {dept}/{task}")
+        if self.nav.get("task") == task and self.nav.get("dept") == dept:
+            # at the files level: the new version is selected, and glows
+            self.sel = {"type": "file", "dept": dept, "task": task, "version": version,
+                        "filename": Path(path).name}
+            self.browser.reveal_file(dept, task, Path(path))
+            motion.arm("pulse")
         self.render()
 
     def publish(self, product=None) -> None:
@@ -944,6 +1142,8 @@ class MainWindow(QMainWindow):
         vm.invalidate()
         self.export_page.sel_name = ptype
         self.export_page.sel_version = info.version
+        self.export_page.open_group(ptype)
+        motion.arm("pulse")
         n = len(info.files)
         self.toast(f"Published {ptype} {vstr(info.version)} · "
                    f"{n} file{'s' if n != 1 else ''} → export/{ptype}")
@@ -960,11 +1160,12 @@ class MainWindow(QMainWindow):
             core_create_product(vm.entity, product_type)
         except EscaleError as exc:
             log.warning("create product failed: %s", exc)
-            self.toast(str(exc))
+            self.toast_error(str(exc))
             return
         vm.invalidate()
         self.export_page.sel_name = product_type
         self.export_page.sel_version = None
+        self.export_page.open_group(product_type)
         self.toast(f"Created product · {product_type}")
         self.render()
 
@@ -993,6 +1194,7 @@ class MainWindow(QMainWindow):
         vm.invalidate()
         self.export_page.sel_name = d["name"]
         self.export_page.sel_version = None
+        self.export_page.open_group(d["name"])
         self.toast(f"Created product type · {d['name']} (every {vm.kind})")
         self.render()
         return d["name"]
@@ -1153,6 +1355,8 @@ class MainWindow(QMainWindow):
         self.user_settings["plugins"] = {
             k: bool(v) for k, v in user.get("plugins", {}).items()}
         core_user.save(self.user_settings)
+        # the Animations switch applies at once
+        motion.set_enabled(bool(self.user_settings["preferences"].get("motion", True)))
         self.sidebar.set_user(self.user_settings.get("login", ""))
 
     def apply_layout(self, layout: dict) -> None:

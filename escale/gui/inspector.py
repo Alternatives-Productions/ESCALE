@@ -16,7 +16,7 @@ from qtpy.QtWidgets import (
 from escale.core import filetypes
 from escale.gui import icons, theme
 from escale.gui.browser import cap
-from escale.gui.thumb import ThumbWidget
+from escale.gui.thumb import ThumbWidget, readable
 from escale.gui.widgets import (
     breakable,
     edge,
@@ -29,6 +29,9 @@ from escale.gui.widgets import (
     KVRow,
     label,
     LatestTag,
+    PathLine,
+    exact_time,
+    when_label,
     Pill,
     StatusPill,
     ProgressSegments,
@@ -50,7 +53,7 @@ class TimelineEntry(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
             f"TimelineEntry {{ background: {theme.SELECT if selected else 'transparent'};"
-            f"border-radius: 8px; }}"
+            f"border-radius: {theme.RADIUS}px; }}"
             + ("" if selected else
                f"TimelineEntry:hover {{ background: {theme.HOVER}; }}"))
         lay = QHBoxLayout(self)
@@ -71,7 +74,7 @@ class TimelineEntry(QWidget):
         dot.setFixedSize(10, 10)
         dot.setStyleSheet(
             f"background: {theme.WARN if wip else theme.OK};"
-            f"border: 2px solid {theme.PANEL}; border-radius: 5px;")
+            f"border: 2px solid {theme.PANEL}; border-radius: 5px;")      # round: half of 10
         rl.addWidget(dot, 0, Qt.AlignmentFlag.AlignHCenter)
         bottom_line = QFrame()
         bottom_line.setFixedWidth(2)
@@ -97,9 +100,8 @@ class TimelineEntry(QWidget):
             msg = label(version.comment, "small")
             msg.setWordWrap(True)
             body.addWidget(msg)
-        meta = label(
-            f"{version.date.strftime('%Y-%m-%d · %H:%M')} · {fmt_bytes(version.size)}",
-            "dim small")
+        meta = label(f"{rel_time(version.date)} · {fmt_bytes(version.size)}", "dim small")
+        meta.setToolTip(exact_time(version.date))
         body.addWidget(meta)
         lay.addLayout(body, 1)
 
@@ -140,12 +142,15 @@ class Inspector(QWidget):
         al.setContentsMargins(theme.GUTTER - 2, 0, theme.GUTTER - 2, 0)
         al.setSpacing(theme.SPACE)
         self._open_btn = btn("Open", "open")
+        self._open_btn.setToolTip("Open the selected file — or the folder of what is selected")
         self._open_btn.clicked.connect(self._open)
         al.addWidget(self._open_btn)
         pub = btn("Publish", "box")
+        pub.setToolTip("Publish the latest version of this task to the Export tab")
         pub.clicked.connect(self.publish_requested.emit)
         al.addWidget(pub)
         save = btn("Save version", "save", primary=True)
+        save.setToolTip("Save the next version of this task (Ctrl+S)")
         save.clicked.connect(self.save_requested.emit)
         al.addWidget(save, 1)                 # the main action takes what is left
         lay.addWidget(actions)
@@ -162,7 +167,7 @@ class Inspector(QWidget):
         win = self.win
         if win.entity is None:
             swap_widget(self.scroll, EmptyState(
-                "info", "Select something to see its details."))
+                "info", "Select something to see its details."), key=None)
             return
 
         vm = win.entity
@@ -192,18 +197,23 @@ class Inspector(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        thumb_wrap = QWidget()
-        tl = QVBoxLayout(thumb_wrap)
-        tl.setContentsMargins(16, 16, 16, 0)
+        # a picture only when there is a real one (the scene's preview, the
+        # asset's thumbnail): a generated placeholder took 185 px to say nothing
         picture = (vm.file_preview(file.path) if file is not None else None) \
             or vm.thumbnail_image()
-        thumb = ThumbWidget(vm.hue, 16 / 9, image=picture, big=True)
-        thumb.set_radius(10)
-        tl.addWidget(thumb)
-        lay.addWidget(thumb_wrap)
+        if not readable(picture):
+            picture = None
+        if picture is not None:
+            thumb_wrap = QWidget()
+            tl = QVBoxLayout(thumb_wrap)
+            tl.setContentsMargins(16, 16, 16, 0)
+            thumb = ThumbWidget(vm.hue, 16 / 9, image=picture, big=True)
+            thumb.set_radius(theme.RADIUS)
+            tl.addWidget(thumb)
+            lay.addWidget(thumb_wrap)
 
         head = QVBoxLayout()
-        head.setContentsMargins(18, 16, 18, 6)
+        head.setContentsMargins(18, 16 if picture is not None else 22, 18, 6)
         head.setSpacing(4)
         head.addWidget(label(kind.upper(), "insp-kind"))
         t = label(breakable(title) if mono_title else title,
@@ -251,7 +261,9 @@ class Inspector(QWidget):
             self._activity(sec, vm, dept, task, versions, file, pad)
         lay.addLayout(sec)
         lay.addStretch(1)
-        swap_widget(self.scroll, host)
+        # the same subject redrawn keeps its scroll; another one starts at the top
+        subject = (vm.id, dept, task, sel.get("filename") or sel.get("version"), self.tab)
+        swap_widget(self.scroll, host, key=subject)
 
     # ------------------------------------------------------------------
 
@@ -282,7 +294,7 @@ class Inspector(QWidget):
                                 else "—", mono=True))
             if not getattr(file, "conforms", True):
                 warn = label("Name outside PROTOCOL — listed, not versioned", "small")
-                warn.setStyleSheet(f"color: {theme.WARN}; font-size: 12px;")
+                warn.setStyleSheet(f"color: {theme.WARN}; font-size: {theme.FS_SM}px;")
                 warn.setWordWrap(True)
                 sec.addWidget(KVRow("Naming", warn))
             sec.addWidget(KVRow("Comment", file.comment or "—"))
@@ -294,11 +306,13 @@ class Inspector(QWidget):
             ul.addWidget(label(file.user or "—"))
             ul.addStretch(1)
             sec.addWidget(KVRow("Saved by", userw))
-            sec.addWidget(KVRow("Date", file.date.strftime("%Y-%m-%d %H:%M")))
+            when = when_label(file.date, "")
+            sec.addWidget(KVRow("Date", when))
             sec.addWidget(KVRow("Size", fmt_bytes(file.size)))
             sec.addWidget(KVRow("Department", cap(dept)))
             sec.addWidget(KVRow("Task", task, mono=True))
-            sec.addWidget(KVRow("Location", str(file.path.parent), mono=True, last=True))
+            sec.addWidget(KVRow("Location", PathLine(file.path.parent), last=True,
+                                stacked=True))
             return
 
         prog_wrap = QVBoxLayout()
@@ -358,7 +372,14 @@ class Inspector(QWidget):
             wl.addWidget(pill)
             wl.addStretch(1)
             sec.addWidget(KVRow("Task", wrap))
-        sec.addWidget(KVRow("Location", str(vm.path), mono=True, last=True))
+        where = vm.path
+        if dept:                       # the folder of what is selected, not only the asset's
+            try:
+                where = (vm.entity.scenefiles_path(dept, task) if task
+                         else vm.entity.department_path(dept))
+            except Exception:          # a layout this entity does not have: stay on the asset
+                where = vm.path
+        sec.addWidget(KVRow("Location", PathLine(where), last=True, stacked=True))
 
     def _activity(self, sec, vm, dept, task, versions, file, pad) -> None:
         if not versions:

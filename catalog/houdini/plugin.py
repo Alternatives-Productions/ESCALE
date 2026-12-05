@@ -41,6 +41,12 @@ log = logging.getLogger(__name__)
 _NO_HOUDINI = "No Houdini found — set it in Settings → User → Applications"
 
 
+def _failed(window, message: str) -> None:
+    """Say that something did not work: a red message that stays, where
+    ESCALE has one (an older ESCALE only knows the plain ``toast``)."""
+    getattr(window, "toast_error", window.toast)(message)
+
+
 def _installs(window) -> list:
     user_path = str(window.user_settings.get("dcc", {}).get("houdini", "") or "")
     return houdini_app.find_installs(user_path)
@@ -62,10 +68,10 @@ def create_scene(window, dept: str, task: str, preset: Path | None = None) -> No
         window.toast("Pick an asset or shot first")
         return
     if preset is None and (inst is None or not inst.ok or not inst.hython):
-        window.toast(_NO_HOUDINI)
+        _failed(window, _NO_HOUDINI)
         return
     if preset is not None and not preset.is_file():
-        window.toast(f"Preset scene not found: {preset.name}")
+        _failed(window, f"Preset scene not found: {preset.name}")
         return
     nxt = {b: versioning.get_next_version(vm.entity, dept, task, b)
            for b in ("minor", "major")}
@@ -95,7 +101,7 @@ def create_scene(window, dept: str, task: str, preset: Path | None = None) -> No
             bump=dlg.result_data["value"] or "minor")
     except (RuntimeError, EscaleError, OSError) as exc:
         log.warning("houdini scene not created: %s", exc)
-        window.toast(f"Houdini: {exc}")
+        _failed(window, f"Houdini: {exc}")
         return
     finally:
         if tmp is not None:
@@ -161,12 +167,12 @@ def open_in_houdini(window, path) -> bool:
     """The opener registered for .hip files: launch the chosen Houdini."""
     inst = _current(window)
     if inst is None or not inst.ok:
-        window.toast(_NO_HOUDINI)
+        _failed(window, _NO_HOUDINI)
         return False
     try:
         houdini_app.open_scene(inst, path, env=_scene_env(window, path))
     except RuntimeError as exc:
-        window.toast(f"Houdini: {exc}")
+        _failed(window, f"Houdini: {exc}")
         return False
     window.toast(f"Opening in {inst.label}…")
     return True

@@ -54,7 +54,7 @@ class _Rows(QStyledItemDelegate):
         painter.setBrush(color)
         painter.drawRoundedRect(QRect(r.left() + 10, r.top() + 9, 3, r.height() - 18), 1, 1)
         f = QFont(theme.SANS)
-        f.setPixelSize(13)
+        f.setPixelSize(theme.FS_MD)
         f.setWeight(QFont.Weight.DemiBold)
         painter.setFont(f)
         painter.setPen(QColor(theme.INK))
@@ -62,7 +62,7 @@ class _Rows(QStyledItemDelegate):
                          int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                          index.data(Qt.ItemDataRole.DisplayRole))
         f = QFont(theme.SANS)
-        f.setPixelSize(11)
+        f.setPixelSize(theme.FS_XS)
         f.setWeight(QFont.Weight.Bold)
         painter.setFont(f)
         painter.setPen(color)
@@ -83,7 +83,7 @@ class NodeSearch(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setStyleSheet(
             f"#nodeSearch {{ background: {theme.PANEL}; border: 1px solid {theme.LINE2};"
-            f"border-radius: 10px; }}")
+            f"border-radius: {theme.RADIUS}px; }}")
         self.setFixedWidth(WIDTH)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)

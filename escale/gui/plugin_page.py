@@ -62,10 +62,10 @@ class PluginPage(QWidget):
         """Update the widgets from ``self.win`` state (called by render)."""
 
     def crumbs(self) -> list[dict]:
-        return [
-            {"label": self.win.pvm.name, "icon": "home"},
-            {"label": self.title, "icon": self.icon_name},
-        ]
+        """Where the page is. The project is said by the left panel and the
+        page by the tab bar: a plugin adds what it is showing (DERIVE: the
+        asset or shot)."""
+        return [{"label": self.title, "icon": self.icon_name}]
 
     def render(self) -> None:
         self.pathbar.set_crumbs(self.crumbs())

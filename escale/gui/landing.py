@@ -63,28 +63,28 @@ class OptCard(QPushButton):
         ico.setStyleSheet(
             f"background: rgba(255,255,255,{0.16 if primary else 0.06});"
             f"border: 1px solid rgba(255,255,255,{0.22 if primary else 0.10});"
-            f"border-radius: 10px;")
+            f"border-radius: {theme.RADIUS}px;")
         lay.addWidget(ico)
         lay.addStretch(1)
         t = label(title)
-        t.setStyleSheet("font-weight: 800; font-size: 15px; background: transparent;")
+        t.setStyleSheet(f"font-weight: 700; font-size: {theme.FS_BASE}px; background: transparent;")
         lay.addWidget(t)
         s = label(sub)
         s.setWordWrap(True)
         s.setStyleSheet(
             f"color: {'rgba(255,255,255,0.78)' if primary else theme.MUTE};"
-            f"font-size: 12.5px; background: transparent;")
+            f"font-size: {theme.FS_MD}px; background: transparent;")
         lay.addWidget(s)
         if primary:
             self.setStyleSheet(
                 "OptCard { background: rgba(224,37,44,0.85);"
-                "border: 1px solid rgba(224,37,44,0.9); border-radius: 12px;"
+                f"border: 1px solid rgba(224,37,44,0.9); border-radius: {theme.RADIUS_LG}px;"
                 "text-align: left; }"
                 "OptCard:hover { background: rgba(224,37,44,0.95); }")
         else:
             self.setStyleSheet(
                 f"OptCard {{ background: {CARD_BG};"
-                f"border: 1px solid {theme.LINE}; border-radius: 12px;"
+                f"border: 1px solid {theme.LINE}; border-radius: {theme.RADIUS_LG}px;"
                 f"text-align: left; }}"
                 f"OptCard:hover {{ background: {CARD_BG_HOVER};"
                 f"border-color: {theme.LINE2}; }}")
@@ -181,13 +181,13 @@ class Landing(QWidget):
         # no QSS property, so it survives on the widget font above
         title.setStyleSheet(
             f"color: {theme.INK}; background: transparent;"
-            f"font-size: 53px; font-weight: 800; margin-left: 19px;")
+            f"font-size: {theme.FS_DISPLAY}px; font-weight: 700; margin-left: 19px;")
         center.addWidget(title)
 
         tag = QLabel("PIPELINE · USD-FIRST · PROTOCOL NAMING")
         tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
         tag.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 11px; letter-spacing: 3px;'
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px; letter-spacing: 3px;'
             f"color: {theme.MUTE}; background: transparent; margin-top: 12px;")
         center.addWidget(tag)
 
@@ -222,8 +222,8 @@ class Landing(QWidget):
         settings.setCursor(Qt.CursorShape.PointingHandCursor)
         settings.setStyleSheet(
             f"QPushButton {{ color: {theme.MUTE}; background: rgba(16,16,20,0.55);"
-            f"border: 1px solid {theme.LINE}; border-radius: 9px;"
-            f"padding: 7px 12px 7px 9px; font-weight: 600; font-size: 13px; }}"
+            f"border: 1px solid {theme.LINE}; border-radius: {theme.RADIUS}px;"
+            f"padding: 7px 12px 7px 9px; font-weight: 600; font-size: {theme.FS_MD}px; }}"
             f"QPushButton:hover {{ color: {theme.INK}; border-color: {theme.LINE2}; }}")
         settings.clicked.connect(self._settings)
         foot.addWidget(settings)
@@ -231,13 +231,13 @@ class Landing(QWidget):
         credit = QLabel("MADE BY THOMAS SPONY — ALTE AND AZOTH "
                         "FOR ALTERNATIVES PRODUCTIONS")
         credit.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 10.5px; letter-spacing: 1.5px;'
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px; letter-spacing: 1.5px;'
             f"color: {theme.FAINT}; background: transparent;")
         foot.addWidget(credit)
         foot.addStretch(1)
         build = QLabel(f"BUILD {escale.__version__}")
         build.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 11px; letter-spacing: 1.5px;'
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px; letter-spacing: 1.5px;'
             f"color: {theme.MUTE}; background: transparent;")
         foot.addWidget(build)
         outer.addLayout(foot)
@@ -323,7 +323,7 @@ class Landing(QWidget):
             return
         lab = QLabel("Recent")
         lab.setStyleSheet(
-            f"color: {theme.MUTE}; font-size: 12.5px; background: transparent;")
+            f"color: {theme.MUTE}; font-size: {theme.FS_MD}px; background: transparent;")
         self._recent_row.addWidget(lab)
         for r in recents[:3]:
             b = QPushButton(f'  {r.get("name", "?")}')
@@ -331,8 +331,8 @@ class Landing(QWidget):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
                 f"QPushButton {{ color: {theme.MUTE}; background: rgba(16,16,20,0.55);"
-                f"border: 1px solid {theme.LINE}; border-radius: 8px;"
-                f"padding: 5px 10px; font-weight: 600; font-size: 12.5px; }}"
+                f"border: 1px solid {theme.LINE}; border-radius: {theme.RADIUS}px;"
+                f"padding: 5px 10px; font-weight: 600; font-size: {theme.FS_MD}px; }}"
                 f"QPushButton:hover {{ color: {theme.INK}; border-color: {theme.LINE2}; }}")
             # abbr chip drawn as rich text is not supported in QPushButton;
             # prefix the mono abbreviation instead

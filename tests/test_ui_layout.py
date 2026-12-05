@@ -74,17 +74,19 @@ def win(app, tmp_path, monkeypatch):
 def test_main_pages_are_top_tabs_and_the_left_list_is_for_plugins(app, win):
     assert win._tabs.value() == "production"
     assert not {"production", "export", "media"} & set(win.sidebar._nav_items)
-    assert "plugins" in win.sidebar._nav_items              # the plugin manager stays
+    assert "plugins" not in win.sidebar._nav_items          # one door: the plug button
     win._tabs._pick("export")
     _pump(app)
     assert win.page == "export" and win.stack.currentWidget() is win.pages["export"]
-    assert not win._title.isVisible()                       # a tab says where we are
+    assert win._tabs._extra is None                         # a tab says where we are
     win.set_page("plugins")
     _pump(app)
-    assert win._tabs.value() == "" and win._title.isVisible() and win._title.text() == "Plugins"
+    # a page without a tab of its own shows as a passing one: a tab is always lit
+    assert win._tabs.value() == "plugins" and win._tabs._extra[2] == "Plugins"
+    assert "plugins" not in win._tabs.options() and win.sidebar.plug._on
     win._tabs._pick("media")
     _pump(app)
-    assert win.page == "media" and win._tabs.value() == "media"
+    assert win.page == "media" and win._tabs.value() == "media" and win._tabs._extra is None
 
 
 def test_right_panels_resize_together_and_are_remembered(app, win):
@@ -140,6 +142,11 @@ def test_older_versions_are_folded_on_every_page(app, win):
     win.render()
     _pump(app)
     page = win.browser
+    assert len(page.findChildren(FileRow)) == 0             # a software group starts closed
+    from escale.gui.browser import GroupRow
+    page.findChildren(GroupRow)[0].toggled.emit()
+    _pump(app)
+    page = win.browser
     assert len(page.findChildren(FileRow)) == 1             # the latest of four
     fold_row = page.findChildren(widgets.OlderRow)[0]
     fold_row.toggled.emit(True)
@@ -148,6 +155,15 @@ def test_older_versions_are_folded_on_every_page(app, win):
 
     win.set_page("export")
     _pump(app)
+    assert not win.export_page.findChildren(VersionRow)     # a product starts closed…
+    head = win.export_page.findChildren(widgets.GroupHeader)[0]
+    assert head._when is not None and not head._when.isHidden()   # …and says when it last moved
+    for product in hero.products:
+        win.export_page.open_group(product.name)
+    win.export_page.render_content()
+    _pump(app)
+    head = win.export_page.findChildren(widgets.GroupHeader)[0]
+    assert head._when.isHidden()                            # open: the rows carry the dates
     rows = win.export_page.findChildren(VersionRow)
     assert len(rows) == 2                                   # the latest + the PUBLISH one
     win.export_page.findChildren(widgets.OlderRow)[0].toggled.emit(True)
@@ -157,6 +173,10 @@ def test_older_versions_are_folded_on_every_page(app, win):
     shot = win.pvm.shots[0]
     win.select_entity(shot)
     win.set_page("media")
+    _pump(app)
+    assert not win.media_page.findChildren(MediaRow)        # an identifier starts closed
+    win.media_page.open_group("QC")
+    win.media_page.render_content()
     _pump(app)
     assert len(win.media_page.findChildren(MediaRow)) == 1  # the latest of three
     win.media_page._toggle_older("QC", True)
@@ -352,6 +372,7 @@ def test_the_library_shows_udim_tiles_where_they_sit(app, win, tmp_path):
     page, lp, library = _library(win)
     library.import_items(page.level(), sorted(src.iterdir()), category="packs")
     page.sel = ("packs", "ground_diff.<UDIM>.tif")
+    page._unfolded.add("packs")                          # sections start closed
     page.render()
     _pump(app)
     view = page.findChild(lp.TileMapView)
@@ -382,6 +403,9 @@ def test_the_library_shows_and_renames_textures_off_the_rule(app, win, monkeypat
     _pump(app)
     page, lp, library = _library(win)
     level = page.level()
+    page._unfolded.update(i.category for i in page._items)   # sections start closed
+    page.render()
+    _pump(app)
     assert [i.name for i in page._items if i.stray is not None] == [
         "_4K_DIFF2_ACEScg.<UDIM>.tif", "hero_Roughness_2K.<UDIM>.tif", "reference.png"]
     flags = {c.picture.flag for c in page.findChildren(lp.ResourceCard)}

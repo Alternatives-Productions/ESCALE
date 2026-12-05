@@ -97,11 +97,11 @@ class ProtocolPage(QWidget):
         hl.setSpacing(6)
         self._eyebrow = label("", "insp-kind")
         self._eyebrow.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 11px; letter-spacing: 2px;'
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px; letter-spacing: 2px;'
             f"color: {theme.RED}; font-weight: 700;")
         hl.addWidget(self._eyebrow)
         self._title = label("")
-        self._title.setStyleSheet("font-size: 28px; font-weight: 800;")
+        self._title.setStyleSheet(f"font-size: {theme.FS_XL}px; font-weight: 700;")
         self._title.setWordWrap(True)
         hl.addWidget(self._title)
         self._meta = label("", "faint small")
@@ -115,13 +115,13 @@ class ProtocolPage(QWidget):
         self.view.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.view.setStyleSheet(
             f"QTextBrowser {{ background: {theme.BG}; color: {theme.INK}; border: none;"
-            f"padding: 18px 38px 40px 38px; font-size: 14px; }}")
+            f"padding: 18px 38px 40px 38px; font-size: {theme.FS_BASE}px; }}")
         self.view.document().setDefaultStyleSheet(_doc_css())
         self.stack.addWidget(self.view)
         self.editor = QPlainTextEdit()
         self.editor.setFrameShape(QPlainTextEdit.Shape.NoFrame)
         mono = QFont(theme.MONO)
-        mono.setPixelSize(13)
+        mono.setPixelSize(theme.FS_MD)
         self.editor.setFont(mono)
         self.editor.setStyleSheet(
             f"QPlainTextEdit {{ background: {theme.PANEL}; color: {theme.INK};"
@@ -284,23 +284,23 @@ def _split_heading(text: str, fallback: str) -> tuple[str, str]:
 def _doc_css() -> str:
     """How a note reads: bold in red, roomy headings, tinted tables and code."""
     return (
-        f"h1 {{ font-size: 24px; font-weight: 800; color: {theme.INK};"
+        f"h1 {{ font-size: {theme.FS_XL}px; font-weight: 700; color: {theme.INK};"
         f"margin-top: 30px; margin-bottom: 14px; }}"
-        f"h2 {{ font-size: 18px; font-weight: 800; color: {theme.INK};"
+        f"h2 {{ font-size: {theme.FS_LG}px; font-weight: 700; color: {theme.INK};"
         f"margin-top: 34px; margin-bottom: 12px; }}"
-        f"h3 {{ font-size: 13px; font-weight: 700; color: {theme.RED}; letter-spacing: 1px;"
+        f"h3 {{ font-size: {theme.FS_MD}px; font-weight: 700; color: {theme.RED}; letter-spacing: 1px;"
         f"margin-top: 26px; margin-bottom: 8px; }}"
         f"p {{ color: {theme.INK}; line-height: 150%; margin-top: 8px; margin-bottom: 12px; }}"
         f"li {{ color: {theme.INK}; line-height: 150%; margin-bottom: 5px; }}"
-        f"strong, b {{ color: {theme.RED}; font-weight: 800; }}"
+        f"strong, b {{ color: {theme.RED}; font-weight: 700; }}"
         f"em {{ color: {theme.MUTE}; }}"
         f"code {{ font-family: '{theme.MONO}'; color: {theme.WARN}; background: {theme.PANEL}; }}"
-        f"pre {{ font-family: '{theme.MONO}'; font-size: 12.5px; background: {theme.PANEL};"
+        f"pre {{ font-family: '{theme.MONO}'; font-size: {theme.FS_MD}px; background: {theme.PANEL};"
         f"color: {theme.MUTE}; padding: 14px; margin-top: 12px; margin-bottom: 18px; }}"
         f"blockquote {{ background: {theme.PANEL}; color: {theme.MUTE}; padding: 10px 14px;"
         f"margin-top: 12px; margin-bottom: 12px; }}"
         f"table {{ border-collapse: collapse; margin-top: 10px; margin-bottom: 20px; }}"
-        f"th {{ background: {theme.PANEL2}; color: {theme.RED}; font-size: 11px;"
+        f"th {{ background: {theme.PANEL2}; color: {theme.RED}; font-size: {theme.FS_XS}px;"
         f"letter-spacing: 1px; padding: 7px 12px; border: 1px solid {theme.LINE}; }}"
         f"td {{ padding: 6px 12px; border: 1px solid {theme.LINE}; }}"
         f"a {{ color: {theme.SHOT_HUE}; }}"

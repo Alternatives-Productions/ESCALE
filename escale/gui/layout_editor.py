@@ -67,13 +67,13 @@ class _Row(QWidget):
         else:
             self.edit = None
             text = label(name)
-            text.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12.5px; color: {theme.INK};')
+            text.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; color: {theme.INK};')
             lay.addWidget(text, 1)
         if tag_text is not None:
             lay.addWidget(Tag(tag_text, _ROLE_COLOR if role else theme.FAINT, mono=True))
         if hint:
             h = label(hint, "faint small")
-            h.setStyleSheet(f"color: {theme.FAINT}; font-size: 11px;")
+            h.setStyleSheet(f"color: {theme.FAINT}; font-size: {theme.FS_XS}px;")
             lay.addWidget(h)
         if removable:
             x = IconButton("x", 13)
@@ -104,7 +104,7 @@ class _AddRow(QPushButton):
         self.setFixedHeight(26)
         self.setStyleSheet(
             f"QPushButton {{ background: transparent; border: 1px dashed {theme.LINE2};"
-            f"border-radius: 7px; color: {theme.MUTE}; font-size: 12px; text-align: left;"
+            f"border-radius: {theme.RADIUS_SM}px; color: {theme.MUTE}; font-size: {theme.FS_SM}px; text-align: left;"
             f"padding: 0 10px; margin-left: {6 + depth * 18}px; }}"
             f"QPushButton:hover {{ color: {theme.INK}; border-color: {theme.MUTE}; }}")
 
@@ -120,7 +120,7 @@ class LayoutEditor(QFrame):
         self.setObjectName("scaffold")
         self.setStyleSheet(
             f"#scaffold {{ background: {theme.BG}; border: 1px solid {theme.LINE};"
-            f"border-radius: 10px; }}")
+            f"border-radius: {theme.RADIUS}px; }}")
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(10, 10, 10, 10)
         self._lay.setSpacing(2)
@@ -157,7 +157,7 @@ class LayoutEditor(QFrame):
         folders = d["folders"]
         self._root_label = label(f"{self._project_name}/")
         self._root_label.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 700; color: {theme.INK};')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; font-weight: 700; color: {theme.INK};')
         head = QHBoxLayout()
         head.setContentsMargins(6, 0, 6, 4)
         head.addWidget(self._root_label)
@@ -195,7 +195,7 @@ class LayoutEditor(QFrame):
         self._lay.addWidget(gap)
         ent = label("each asset / shot/")
         ent.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 700; color: {theme.INK};')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; font-weight: 700; color: {theme.INK};')
         ent.setContentsMargins(6, 0, 0, 2)
         self._lay.addWidget(ent)
         for i, name in enumerate(d["entity_subfolders"]):
@@ -227,7 +227,7 @@ class LayoutEditor(QFrame):
 
     def _info_row(self, depth: int, text: str) -> None:
         row = label(text, "faint small")
-        row.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11px; color: {theme.FAINT};')
+        row.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px; color: {theme.FAINT};')
         row.setContentsMargins(6 + depth * 18 + 24, 0, 0, 0)
         row.setFixedHeight(22)
         self._lay.addWidget(row)

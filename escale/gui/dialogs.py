@@ -27,7 +27,7 @@ from qtpy.QtWidgets import (
 from escale.core import layout as core_layout
 from escale.core import user_settings as core_user
 from escale.core import naming as core_naming
-from escale.gui import icons, theme
+from escale.gui import icons, motion, theme
 from escale.gui.widgets import (ElidedLabel, FlowGridLayout, btn, label, screen_area,
                                 set_cls, vstr)
 
@@ -63,8 +63,34 @@ class _FitScroll(QScrollArea):
         return QSize(0, min(needed, self.cap))
 
 
+class _Scrim(QWidget):
+    """The dimmed veil over the window while a dialog is open: it says "this
+    comes first" and fades in (the dialog itself is never animated — its
+    text is to be read at once)."""
+
+    def __init__(self, window: QWidget):
+        super().__init__(window)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setGeometry(window.rect())
+        self.alpha = 0.42
+
+    def set_alpha(self, value: float) -> None:
+        self.alpha = value
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        from qtpy.QtGui import QColor, QPainter
+        painter = QPainter(self)
+        veil = QColor(8, 8, 10)
+        veil.setAlphaF(max(0.0, min(1.0, self.alpha)))
+        painter.fillRect(self.rect(), veil)
+        painter.end()
+
+
 class Modal(QDialog):
-    """Frameless rounded modal, centered on the parent window.
+    """Frameless rounded modal, centered on the parent window, over a
+    dimmed veil (`_Scrim`).
 
     **Enter approves**: with the keyboard in a field, Enter (or Return)
     presses the dialog's main button — the red one of its footer — exactly
@@ -90,7 +116,7 @@ class Modal(QDialog):
         card.setObjectName("modalCard")
         card.setStyleSheet(
             f"#modalCard {{ background: {theme.PANEL};"
-            f"border: 1px solid {theme.LINE2}; border-radius: 14px; }}")
+            f"border: 1px solid {theme.LINE2}; border-radius: {theme.RADIUS_LG}px; }}")
         outer.addWidget(card)
         lay = QVBoxLayout(card)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -103,7 +129,7 @@ class Modal(QDialog):
         if eyebrow:
             head_txt.addWidget(label(eyebrow.upper(), "insp-kind"))
         t = label(title)
-        t.setStyleSheet("font-size: 19px; font-weight: 800;")
+        t.setStyleSheet(f"font-size: {theme.FS_LG}px; font-weight: 700;")
         head_txt.addWidget(t)
         head.addLayout(head_txt, 1)
         x = QPushButton()
@@ -112,7 +138,7 @@ class Modal(QDialog):
         x.setCursor(Qt.CursorShape.PointingHandCursor)
         x.setStyleSheet(
             f"QPushButton {{ background: {theme.PANEL2}; border: 1px solid {theme.LINE};"
-            f"border-radius: 8px; }} QPushButton:hover {{ border-color: {theme.LINE2}; }}")
+            f"border-radius: {theme.RADIUS}px; }} QPushButton:hover {{ border-color: {theme.LINE2}; }}")
         x.clicked.connect(self.reject)
         head.addWidget(x, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(head)
@@ -131,6 +157,44 @@ class Modal(QDialog):
         self.foot.setSpacing(10)
         self.foot.addStretch(1)
         lay.addLayout(self.foot)
+        self._scrim = None
+        self.finished.connect(self._lift_scrim)
+
+    def _drop_scrim(self) -> None:
+        """Dim the window behind the dialog (once it is on screen)."""
+        parent = self.parentWidget()
+        if parent is None or self._scrim is not None:
+            return
+        try:
+            window = parent.window()
+            if not window.isVisible():
+                return
+            self._scrim = _Scrim(window)
+            self._scrim.show()
+            self._scrim.raise_()
+            if motion.enabled():
+                self._scrim.set_alpha(0.0)
+                motion.animate(self._scrim, 0.0, 0.42, motion.BASE, self._scrim.set_alpha)
+        except RuntimeError:
+            self._scrim = None
+
+    def _lift_scrim(self, *_) -> None:
+        scrim, self._scrim = self._scrim, None
+        if scrim is not None:
+            try:
+                scrim.hide()
+                scrim.setParent(None)
+                scrim.deleteLater()
+            except RuntimeError:
+                pass
+
+    def closeEvent(self, event) -> None:
+        self._lift_scrim()
+        super().closeEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._lift_scrim()
+        super().hideEvent(event)
 
     def primary_button(self) -> QPushButton | None:
         """The dialog's main action: the last coloured button of its footer
@@ -168,6 +232,13 @@ class Modal(QDialog):
     def showEvent(self, event) -> None:
         """Centred on the parent window, never larger than the screen and
         never off it (a small laptop, Windows' display scaling)."""
+        self.fit()
+        self._drop_scrim()
+        super().showEvent(event)
+
+    def fit(self) -> None:
+        """Size the dialog to what it holds and centre it — at show time, and
+        again when its content changes much (a section unfolded)."""
         # no button "takes" Enter for itself (Qt's auto-default): Enter is the
         # dialog's to decide - see keyPressEvent
         for button in self.findChildren(QPushButton):
@@ -177,8 +248,15 @@ class Modal(QDialog):
         limit = int(area.height() * theme.SCREEN_SHARE)
         self.setMaximumHeight(limit)
         self._scroll.cap = 16777215
+        self.body.invalidate()           # what it holds may have just changed
         body = self._scroll.sizeHint().height()
-        chrome = self.sizeHint().height() - body          # header + footer
+        if getattr(self, "_chrome", None) is None:
+            # header + footer: measured once, at the first show. Later (a
+            # section unfolded while the dialog is open) the dialog's own
+            # size hint lags behind its content and the sum came out wrong —
+            # the dialog then grew past the screen.
+            self._chrome = self.sizeHint().height() - body
+        chrome = self._chrome
         self._scroll.cap = max(120, limit - chrome)
         self._scroll.updateGeometry()
         self.layout().invalidate()       # the window's minimum height follows at once
@@ -190,7 +268,8 @@ class Modal(QDialog):
             self.setFixedWidth(self.width() + bar)
         self.layout().activate()
         # (not adjustSize(): Qt caps that at two thirds of the screen)
-        self.resize(self.width(), min(self.sizeHint().height(), limit))
+        self.setMinimumHeight(0)         # let it shrink too: the layout sets its floor again
+        self.resize(self.width(), min(chrome + min(body, self._scroll.cap), limit))
         parent = self.parentWidget()
         centre = parent.window().geometry().center() if parent is not None else area.center()
         x = centre.x() - self.width() // 2
@@ -198,7 +277,6 @@ class Modal(QDialog):
         x = max(area.left() + 8, min(x, area.right() - self.width() - 8))
         y = max(area.top() + 8, min(y, area.bottom() - self.height() - 8))
         self.move(x, y)
-        super().showEvent(event)
 
 
 def field(label_text: str, widget: QWidget, hint: str = "") -> QWidget:
@@ -309,19 +387,19 @@ class PillRow(QWidget):
     def _sync(self) -> None:
         for oid, (b, hue) in self._buttons.items():
             on = oid == self._value
-            font = f'font-family: "{theme.MONO}"; font-size: 12px;' if self._mono else ""
+            font = f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px;' if self._mono else ""
             if on:
                 # the chosen pill: a neutral lift (its own hue when it has one)
                 bg = theme.mix(theme.PANEL2, hue, 0.16) if hue else "rgba(255,255,255,0.12)"
                 accent = hue or theme.SELECT_LINE
                 b.setStyleSheet(
                     f"QPushButton {{ background: {bg}; color: {theme.INK};"
-                    f"border: 1px solid {accent}; border-radius: 8px;"
+                    f"border: 1px solid {accent}; border-radius: {theme.RADIUS}px;"
                     f"padding: 0 12px; font-weight: 600; {font} }}")
             else:
                 b.setStyleSheet(
                     f"QPushButton {{ background: {theme.PANEL2}; color: {theme.MUTE};"
-                    f"border: 1px solid {theme.LINE}; border-radius: 8px;"
+                    f"border: 1px solid {theme.LINE}; border-radius: {theme.RADIUS}px;"
                     f"padding: 6px 12px; font-weight: 600; {font} }}"
                     f"QPushButton:hover {{ color: {theme.INK};"
                     f"border-color: {theme.LINE2}; }}")
@@ -348,7 +426,7 @@ class GroupedPillRow(QWidget):
                 continue
             head = label(glabel, "faint small")
             head.setStyleSheet(
-                f'font-family: "{theme.MONO}"; font-size: 11px; font-weight: 700;'
+                f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px; font-weight: 700;'
                 f"letter-spacing: 0.5px; color: {hue or theme.MUTE};")
             lay.addWidget(head)
             row = PillRow([(oid, text, hue) for oid, text in options],
@@ -377,7 +455,7 @@ class NamePreview(QFrame):
         super().__init__(parent)
         self.setStyleSheet(
             f"NamePreview {{ background: {theme.BG}; border: 1px solid {theme.LINE};"
-            f"border-radius: 10px; }}")
+            f"border-radius: {theme.RADIUS}px; }}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)
         lay.setSpacing(7)
@@ -385,7 +463,7 @@ class NamePreview(QFrame):
         self._code = QLabel()
         self._code.setTextFormat(Qt.TextFormat.RichText)
         self._code.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 14px;')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_BASE}px;')
         lay.addWidget(self._code)
 
     def set_parts(self, parts: list[tuple[str, bool, str | None]]) -> None:
@@ -496,7 +574,7 @@ class NewDepartmentDialog(Modal):
         self.body.addWidget(field("Department", self.name,
                                   "letters and digits · e.g. Groom, FX, Lookdev"))
         self.hint = label("", "faint small")
-        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
+        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         self.body.addWidget(self.hint)
         plural = "assets" if kind == "asset" else "shots"
         self.scope = PillRow([("entity", f"This {kind} only", None),
@@ -548,7 +626,7 @@ class NewTaskDialog(Modal):
         self.name.textChanged.connect(lambda _: self._sync())
         self.body.addWidget(field("Task", self.name, "camelCase · e.g. main, review, layoutA"))
         self.hint = label("", "faint small")
-        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
+        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         self.body.addWidget(self.hint)
         cancel = btn("Cancel", ghost=True)
         cancel.clicked.connect(self.reject)
@@ -591,9 +669,9 @@ class NewProductDialog(Modal):
         self.name.textChanged.connect(lambda _: self._sync())
         self.fmt = label("", "faint small")
         self.fmt.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};')
         self.hint = label("", "faint small")
-        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
+        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         self.body.addWidget(field("Product", _stack(self.name, self.fmt, self.hint),
                                   "camelCase · format first, then what: usdGroom, abcCrowd"))
         self.dept = None
@@ -697,9 +775,12 @@ class CreateShotDialog(Modal):
 
 
 class NewProjectDialog(Modal):
-    """Name, abbreviation, root folder — and the folder layout the project
-    will be scaffolded with (your default layout if you saved one, else THE
-    PROTOCOL's), editable right here."""
+    """A new project in two steps. **First** what every project needs: its
+    name, its abbreviation, where it goes — then *Create Project*. The
+    folder layout it is scaffolded with (your default one if you saved one,
+    else THE PROTOCOL's) is the right one most of the time, so it is only
+    named here; **Customise folders…** unfolds the whole tree for the
+    projects that need another."""
 
     def enter_allowed(self, focus) -> bool:
         """Not while a folder of the layout is being typed: Enter there ends
@@ -710,8 +791,9 @@ class NewProjectDialog(Modal):
     def __init__(self, parent, default_root: str = "", layout: dict | None = None):
         super().__init__(parent, "New Project", "Project", wide=True)
         self.editor = None                       # built below (see enter_allowed)
-        self.setFixedWidth(680)
         self.result_data = None
+        self._own_layout = bool(layout)          # the user's saved default, not PROTOCOL's
+        self._start_layout = layout or core_layout.default_layout()
         grid = QHBoxLayout()
         grid.setSpacing(14)
         self.name = line_edit("Adept")
@@ -731,17 +813,35 @@ class NewProjectDialog(Modal):
                                    QLineEdit.ActionPosition.TrailingPosition)
         pick.setToolTip("Choose the folder…")
         pick.triggered.connect(self._pick_root)
-        self.body.addWidget(field("Root folder", self.root,
-                                  "type a path, or click the folder icon"))
+        self.body.addWidget(field("Root folder", self.root))
 
+        # step 1 only names the layout; the tree is one click away
         from escale.gui.layout_editor import LayoutEditor
-        from qtpy.QtWidgets import QScrollArea
 
+        summary = QWidget()
+        sl = QHBoxLayout(summary)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(8)
+        ico = QLabel()
+        ico.setPixmap(icons.icon_pixmap("folder", theme.FAINT, 15))
+        sl.addWidget(ico)
+        self._layout_name = ElidedLabel("", "dim")
+        sl.addWidget(self._layout_name, 1)
+        self.customise = btn("Customise folders…", sm=True, ghost=True)
+        self.customise.setToolTip("See and change the folders the project is created with")
+        self.customise.clicked.connect(lambda *_: self.set_folders_shown(not self.folders_shown()))
+        sl.addWidget(self.customise)
+        self.body.addWidget(summary)
+
+        # step 2, folded: the folder tree and its two buttons
+        self._folders = QWidget()
+        fl = QVBoxLayout(self._folders)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(10)
         head = QHBoxLayout()
         head.setSpacing(8)
         head.addWidget(label("FOLDERS", "insp-kind"))
-        hint = ElidedLabel("rename, add or remove — created with the project", "faint small")
-        head.addWidget(hint, 1)              # gives way to the buttons, never pushes them
+        head.addStretch(1)
         reset = btn("PROTOCOL layout", "refresh", sm=True, ghost=True)
         reset.setToolTip("Back to THE PROTOCOL's default folders")
         reset.clicked.connect(lambda *_: self.editor.set_layout(core_layout.default_layout()))
@@ -750,18 +850,14 @@ class NewProjectDialog(Modal):
         self.save_default.setToolTip("New projects will start from this layout")
         self.save_default.clicked.connect(self._save_default)
         head.addWidget(self.save_default)
-        self.body.addLayout(head)
-        self.editor = LayoutEditor(layout or core_layout.default_layout(),
-                                   project_name="Project")
+        fl.addLayout(head)
+        self.editor = LayoutEditor(self._start_layout, project_name="Project")
         self.editor.changed.connect(self._sync)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFixedHeight(340)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(self.editor)
-        self.body.addWidget(scroll)
+        fl.addWidget(self.editor)             # no scroll of its own: the dialog's body scrolls
+        self._folders.hide()
+        self.body.addWidget(self._folders)
         self._problems = label("", "small")
-        self._problems.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
+        self._problems.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         self._problems.setWordWrap(True)
         self._problems.hide()
         self.body.addWidget(self._problems)
@@ -774,6 +870,19 @@ class NewProjectDialog(Modal):
         self.foot.addWidget(self.create)
         self.name.setFocus()
         self._sync()
+
+    def folders_shown(self) -> bool:
+        return not self._folders.isHidden()
+
+    def set_folders_shown(self, on: bool) -> None:
+        """Unfold (or fold) the folder tree; the dialog takes the room it
+        needs, up to the screen."""
+        self._folders.setVisible(bool(on))
+        self.customise.setText("Hide folders" if on else "Customise folders…")
+        self.setFixedWidth(680 if on else 540)
+        self._widened = False
+        if self.isVisible():
+            self.fit()
 
     def _pick_root(self) -> None:
         start = self.root.text().strip()
@@ -801,6 +910,16 @@ class NewProjectDialog(Modal):
         problems = self.editor.problems()
         self._problems.setText(" · ".join(problems))
         self._problems.setVisible(bool(problems))
+        if problems and not self.folders_shown():
+            self.set_folders_shown(True)         # what is wrong must be in view
+        current = self.editor.current()
+        if current == core_layout.default_layout():
+            which = "THE PROTOCOL's folder layout"
+        elif self._own_layout and current == self._start_layout:
+            which = "Your default folder layout"
+        else:
+            which = "A folder layout of its own"
+        self._layout_name.setText(which)
         self.save_default.setEnabled(not problems)
         self.create.setEnabled(name_ok and abbr_ok and bool(self.root.text())
                                and not problems)
@@ -839,7 +958,7 @@ class SimplePrompt(Modal):
             if self._hints:
                 self.hint = label(self._hints.get(options[0], ""), "faint small")
                 self.hint.setStyleSheet(
-                    f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+                    f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};')
                 self.body.addWidget(self.hint)
                 self.options.changed.connect(
                     lambda v: self.hint.setText(self._hints.get(v, "")))
@@ -894,22 +1013,22 @@ class PublishFilesDialog(Modal):
             shown.append(f"+ {n - self._SHOWN} more")
         files = QLabel("\n".join(shown))
         files.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};'
-            f"background: {theme.BG}; border-radius: 8px; padding: 8px 10px;")
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};'
+            f"background: {theme.BG}; border-radius: {theme.RADIUS}px; padding: 8px 10px;")
         self.body.addWidget(field(f"{n} file{'s' if n != 1 else ''}", files,
                                   "copied into export/<product>/v02/ as name_v003.ext"))
         self.options = GroupedPillRow(
             self._grouped(products, formats or {}), products[0], mono=True)
         self.hint = label(self._hints.get(products[0], ""), "faint small")
         self.hint.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};')
         self.body.addWidget(field("Product", _stack(self.options, self.hint),
                                   "by format · matching formats first"))
         self.step = PillRow([(b, self._STEP_TEXT[b], None) for b in self.STEPS],
                             self.STEPS[0])
         self.step_hint = label("", "faint small")
         self.step_hint.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};')
         self.body.addWidget(field("Step", _stack(self.step, self.step_hint)))
         self.options.changed.connect(self._sync_hints)
         self.step.changed.connect(self._sync_hints)
@@ -974,7 +1093,7 @@ class NewIdentifierDialog(Modal):
         self.name = line_edit("QC", mono=True)
         self.name.textChanged.connect(lambda _: self._sync())
         self.hint = label("", "faint small")
-        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px;")
+        self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         self.body.addWidget(field(
             "Identifier", _stack(self.name, self.hint),
             "letters and digits · saved for every asset and shot"))
@@ -1023,8 +1142,8 @@ class PublishMediaDialog(Modal):
         shown = names[:self._SHOWN] + ([f"+ {n - self._SHOWN} more"] if n > self._SHOWN else [])
         box = QLabel("\n".join(shown))
         box.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};'
-            f"background: {theme.BG}; border-radius: 8px; padding: 8px 10px;")
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};'
+            f"background: {theme.BG}; border-radius: {theme.RADIUS}px; padding: 8px 10px;")
         self.body.addWidget(field(f"{n} item{'s' if n != 1 else ''}", box,
                                   "copied into renders/<identifier>/v0004/"))
         hues = {"3D": theme.TYPE_COLORS["render"], "2D": theme.TYPE_COLORS["mov"],
@@ -1035,7 +1154,7 @@ class PublishMediaDialog(Modal):
              for fam, idents in groups], selected, mono=True)
         self.hint = label("", "faint small")
         self.hint.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};')
         self.body.addWidget(field("Identifier", _stack(self.options, self.hint),
                                   "media under one identifier version up"))
         self.options.changed.connect(self._sync)

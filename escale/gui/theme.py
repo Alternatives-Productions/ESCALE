@@ -33,7 +33,9 @@ FAINT = "#8E9199"      # the quietest text — still 4.5:1 on every background
 # -- colour has jobs, one each (the 2026-12-04 pass; see the vault's Design system).
 #
 # ACCENT   the brand. The ONE main action of a screen, the active tab's line,
-#          the thin mark of a selected row, keyboard focus. Nothing else.
+#          the thin mark of a selected row. Nothing else.
+# FOCUS    where the keyboard is: a ring in a lighter red, so it shows on the
+#          red button too (gui/keys.py draws it).
 # SELECT   what is selected: a neutral lift, never a red fill.
 # DANGER   something went wrong, or will destroy something. Only that.
 # the QUIET palette below — states and kinds (statuses, formats, categories):
@@ -41,12 +43,14 @@ FAINT = "#8E9199"      # the quietest text — still 4.5:1 on every background
 #          as text (5:1 or more on the panels).
 RED = "#E0252C"
 RED_HOVER = "#E9424E"
+RED_PRESSED = "#C21F26"
 RED_SOFT = "rgba(224,37,44,0.16)"                # a drop zone's wash
 ACCENT, ACCENT_HOVER = RED, RED_HOVER
 SELECT = "rgba(255,255,255,0.075)"               # a selected row or card
 SELECT_LINE = "rgba(255,255,255,0.30)"           # the border of a selected card
 CHIP = "rgba(255,255,255,0.07)"                  # the ground of a tag or a pill
 DANGER = "#F26A70"
+FOCUS = "#FF7A80"
 
 BLUE = "#86A3D6"
 VIOLET = "#A99BD8"
@@ -66,11 +70,27 @@ SHOT_HUE = BLUE
 # -- measures (px). One scale for the whole app: a page never invents its own.
 GUTTER = 20            # left / right edge of every page, bar and panel
 SPACE = 8              # the step between neighbouring controls
-RADIUS_SM = 6          # tags
-RADIUS = 8             # buttons, inputs
-RADIUS_LG = 14         # cards, dialogs
+
+# three corner radii, no others. Something *round* (a pill, a dot, an avatar,
+# a thin bar) is not on this scale: its radius is half its height.
+RADIUS_SM = 6          # tags, chips, small controls, rows of a tree
+RADIUS = 10            # buttons, inputs, menus, a card inside a panel
+RADIUS_LG = 14         # cards, tables, dialogs
+
+# six text sizes, no others (Qt draws whole pixels: the nominal 14.5 is 14).
+FS_XS = 11             # tags, column heads, the smallest labels
+FS_SM = 12             # hints, secondary lines, counts
+FS_MD = 13             # file names, paths and versions (monospace), tree rows
+FS_BASE = 14           # the text of the app: rows, buttons, fields, tabs
+FS_LG = 17             # the title of a page, a panel, a dialog
+FS_XL = 24             # the one large title of a full page
+FS_DISPLAY = 53        # the landing page's wordmark, nowhere else
+# two heavy weights: what is bundled (IBM Plex SemiBold and Bold)
+W_MEDIUM = 600         # buttons, names, labels that matter
+W_BOLD = 700           # titles, tags
+
 CONTROL_H = 32         # buttons and inputs
-TAG_H = 20             # tags (LATEST / PUBLISH are 18)
+TAG_H = 20             # every tag (LATEST and PUBLISH too)
 PILL_H = 22            # status pills
 FOOTER_H = 57          # the action bar at the bottom of a page or panel (32 + 2×12 + its line)
 SIDEBAR_W = 248        # the left tree's starting width (drag its edge: 200 to 560)
@@ -232,17 +252,31 @@ def palette() -> QPalette:
 _style = None        # kept alive: Qt does not always take ownership
 
 
+_SCALE = {"FS_XS": 11, "FS_SM": 12, "FS_MD": 13, "FS_BASE": 14, "FS_LG": 17, "FS_XL": 24}
+
+
+def set_text_size(base_px: float = 14.5) -> None:
+    """The user's base text size (Settings → Preferences, 13 to 16): the
+    whole scale grows or shrinks with it, each step staying a whole pixel.
+    Called by `apply`, before any widget is built."""
+    base = max(12, min(18, int(base_px)))          # 14.5, the default, is 14 on screen
+    names = globals()
+    for name, px in _SCALE.items():
+        names[name] = max(9, round(px * base / 14))
+
+
 def apply(app, base_px: float = 14.5) -> None:
     """Dress the application: style, palette, fonts, stylesheet. Every entry
     point (the app, the screenshot harness, the tests) calls this one
     function, so they all show the same thing."""
     global _style
+    set_text_size(base_px)
     register_fonts()
     _style = EscaleStyle()
     app.setStyle(_style)
     app.setPalette(palette())
     font = QFont(SANS)
-    font.setPixelSize(round(base_px))
+    font.setPixelSize(FS_BASE)
     font.setWeight(QFont.Weight.Medium)
     app.setFont(font)
     app.setStyleSheet(stylesheet(base_px))
@@ -257,12 +291,9 @@ def stylesheet(base_px: float = 14.5) -> str:
 
     Components style themselves through dynamic ``cls`` properties
     (``QLabel[cls="dim"]``…), mirroring the handoff's CSS class names.
+    Text sizes come from the scale above (``FS_…``), not from *base_px*.
     """
-    fs = round(base_px)
-    fs_small = round(base_px * 0.92)
-    fs_mono = round(base_px * 0.93)
-    fs_sec = round(base_px * 0.78)
-    fs_title = round(base_px * 1.15)
+    fs, fs_small, fs_mono, fs_sec, fs_title = FS_BASE, FS_SM, FS_MD, FS_XS, FS_LG
     return f"""
 * {{ outline: none; }}
 QWidget {{
@@ -284,45 +315,49 @@ QLabel[cls~="sec-title"] {{
     color: {FAINT}; font-size: {fs_sec}px; font-weight: 700;
     letter-spacing: 1px;
 }}
-QLabel[cls~="lvl-title"] {{ font-size: {fs_title}px; font-weight: 800; }}
+QLabel[cls~="lvl-title"] {{ font-size: {fs_title}px; font-weight: 700; }}
 QLabel[cls~="lvl-sub"] {{ color: {MUTE}; font-size: {fs_small}px; }}
-QLabel[cls~="tb-title"] {{ font-size: {fs_title}px; font-weight: 800; }}
+QLabel[cls~="tb-title"] {{ font-size: {fs_title}px; font-weight: 700; }}
 QLabel[cls~="insp-kind"] {{
     color: {FAINT}; font-size: {fs_sec}px; font-weight: 700; letter-spacing: 1px;
 }}
-QLabel[cls~="insp-title"] {{ font-size: {fs_title}px; font-weight: 800; }}
+QLabel[cls~="insp-title"] {{ font-size: {fs_title}px; font-weight: 700; }}
 QLabel[cls~="insp-title-mono"] {{ font-family: "{MONO}"; font-size: {fs}px; font-weight: 600; }}
 
 /* -- buttons -------------------------------------------------------- */
 QPushButton[cls~="btn2"] {{
-    background: {PANEL2}; border: 1px solid {LINE}; border-radius: 8px;
+    background: {PANEL2}; border: 1px solid {LINE}; border-radius: {RADIUS}px;
     padding: 0 13px; min-height: 32px; max-height: 32px;
     font-weight: 600; color: {INK};
 }}
 QPushButton[cls~="btn2"]:hover {{ background: #31323A; border-color: {LINE2}; }}
+QPushButton[cls~="btn2"]:pressed {{ background: {PANEL}; }}
 QPushButton[cls~="btn2"]:disabled {{ color: {FAINT}; }}
 QPushButton[cls~="primary"] {{ background: {RED}; border-color: {RED}; color: white; }}
 QPushButton[cls~="primary"]:hover {{ background: {RED_HOVER}; border-color: {RED_HOVER}; }}
+QPushButton[cls~="primary"]:pressed {{ background: {RED_PRESSED}; border-color: {RED_PRESSED}; }}
 QPushButton[cls~="primary"]:disabled {{ background: {hexa(RED, 0.35)}; border-color: transparent; color: rgba(255,255,255,0.45); }}
 QPushButton[cls~="sm"] {{ min-height: 26px; max-height: 26px; padding: 0 10px; font-size: {fs_small}px; }}
 QPushButton[cls~="ghost"] {{
-    background: transparent; border: 1px solid {LINE2}; border-radius: 8px;
-    padding: 0 18px; min-height: 34px; font-weight: 700;
+    background: transparent; border: 1px solid {LINE2}; border-radius: {RADIUS}px;
+    padding: 0 18px; min-height: {CONTROL_H}px; max-height: {CONTROL_H}px; font-weight: 700;
 }}
 QPushButton[cls~="ghost"]:hover {{ background: {PANEL2}; }}
-QPushButton[cls~="ghost"][cls~="sm"] {{
+QPushButton[cls~="ghost"]:pressed {{ background: {PANEL}; }}
+QPushButton[cls~="ghost"][cls~="sm"], QPushButton[cls~="good"][cls~="sm"] {{
     min-height: 26px; max-height: 26px; padding: 0 10px; font-weight: 600;
     font-size: {fs_small}px;
 }}
 QPushButton[cls~="accent"] {{
-    background: {RED}; border: 1px solid {RED}; border-radius: 8px; color: white;
-    padding: 0 18px; min-height: 34px; font-weight: 700;
+    background: {RED}; border: 1px solid {RED}; border-radius: {RADIUS}px; color: white;
+    padding: 0 18px; min-height: {CONTROL_H}px; max-height: {CONTROL_H}px; font-weight: 700;
 }}
 QPushButton[cls~="accent"]:hover {{ background: {RED_HOVER}; }}
+QPushButton[cls~="accent"]:pressed {{ background: {RED_PRESSED}; border-color: {RED_PRESSED}; }}
 QPushButton[cls~="accent"]:disabled {{ background: {hexa(RED, 0.4)}; border-color: transparent; color: rgba(255,255,255,0.5); }}
 QPushButton[cls~="good"] {{
-    background: {OK}; border: 1px solid {OK}; border-radius: 8px; color: {ON_GREEN};
-    padding: 0 18px; min-height: 34px; font-weight: 700;
+    background: {OK}; border: 1px solid {OK}; border-radius: {RADIUS}px; color: {ON_GREEN};
+    padding: 0 18px; min-height: {CONTROL_H}px; max-height: {CONTROL_H}px; font-weight: 700;
 }}
 QPushButton[cls~="good"]:hover {{ background: {OK_HOVER}; }}
 QPushButton[cls~="good"]:disabled {{ background: {hexa(OK, 0.4)}; border-color: transparent; color: rgba(16,36,26,0.6); }}
@@ -344,18 +379,18 @@ QLineEdit:disabled {{ color: {FAINT}; }}
 QScrollArea {{ border: none; }}
 QCheckBox {{ color: {MUTE}; font-weight: 600; spacing: 7px; }}
 QCheckBox:hover {{ color: {INK}; }}
-QCheckBox::indicator {{ width: 15px; height: 15px; border: 1px solid {LINE2}; border-radius: 4px; background: {PANEL}; }}
+QCheckBox::indicator {{ width: 15px; height: 15px; border: 1px solid {LINE2}; border-radius: {RADIUS_SM - 2}px; background: {PANEL}; }}
 QCheckBox::indicator:checked {{ background: {RED}; border-color: {RED}; }}
-QMenu {{ background: {PANEL}; border: 1px solid {LINE2}; border-radius: 10px; padding: 6px; }}
-QMenu::item {{ color: {INK}; padding: 7px 26px 7px 12px; border-radius: 7px; font-weight: 600; }}
+QMenu {{ background: {PANEL}; border: 1px solid {LINE2}; border-radius: {RADIUS}px; padding: 6px; }}
+QMenu::item {{ color: {INK}; padding: 7px 26px 7px 12px; border-radius: {RADIUS_SM}px; font-weight: 600; }}
 QMenu::item:selected {{ background: {HOVER}; }}
 QMenu::item:disabled {{ color: {FAINT}; }}
 QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 4px; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: #3a3b41; border-radius: 4px; min-height: 30px; }}
+QScrollBar::handle:vertical {{ background: #3a3b41; border-radius: 3px; min-height: 30px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
-QScrollBar::handle:horizontal {{ background: #3a3b41; border-radius: 4px; min-width: 30px; }}
+QScrollBar::handle:horizontal {{ background: #3a3b41; border-radius: 3px; min-width: 30px; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 
 QToolTip {{
