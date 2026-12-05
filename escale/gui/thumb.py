@@ -27,6 +27,16 @@ def _qcolor(hex_color: str, alpha: float = 1.0) -> QColor:
     return c
 
 
+def readable(image) -> bool:
+    """Is *image* a picture Qt can show? (a path that exists is not enough:
+    a broken or foreign file would draw the placeholder instead)"""
+    from qtpy.QtGui import QImageReader
+    try:
+        return image is not None and Path(image).exists() and QImageReader(str(image)).canRead()
+    except OSError:
+        return False
+
+
 class ThumbWidget(QWidget):
     """Aspect-ratio thumbnail; generative unless a real image is provided."""
 

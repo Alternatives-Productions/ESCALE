@@ -60,7 +60,7 @@ class _Rows(QStyledItemDelegate):
         tag = index.data(ROLE_TAG) or ""
         if tag:
             f = QFont(theme.SANS)
-            f.setPixelSize(10)
+            f.setPixelSize(theme.FS_XS)
             f.setWeight(QFont.Weight.ExtraBold)
             painter.setFont(f)
             w = painter.fontMetrics().horizontalAdvance(tag) + 12
@@ -75,7 +75,7 @@ class _Rows(QStyledItemDelegate):
             right -= w + 8
         detail = index.data(ROLE_DETAIL) or ""
         f = QFont(theme.MONO)
-        f.setPixelSize(11)
+        f.setPixelSize(theme.FS_XS)
         painter.setFont(f)
         dw = painter.fontMetrics().horizontalAdvance(detail) if detail else 0
         if detail:
@@ -86,7 +86,7 @@ class _Rows(QStyledItemDelegate):
                              detail)
             right -= dw + 12
         f = QFont(theme.MONO)
-        f.setPixelSize(12)
+        f.setPixelSize(theme.FS_SM)
         f.setWeight(QFont.Weight.DemiBold)
         painter.setFont(f)
         enabled = bool(index.flags() & Qt.ItemFlag.ItemIsEnabled)
@@ -119,7 +119,7 @@ def _list(name: str) -> QListWidget:
     w.setMouseTracking(True)
     w.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     w.setStyleSheet(f"#{name} {{ background: {theme.BG}; border: 1px solid {theme.LINE};"
-                    f"border-radius: 9px; padding: 3px; }}")
+                    f"border-radius: {theme.RADIUS}px; padding: 3px; }}")
     return w
 
 
@@ -317,8 +317,8 @@ class VersionButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
             f"QPushButton {{ background: {theme.BG}; border: 1px solid {theme.LINE2};"
-            f"border-radius: 8px; padding: 6px 12px; text-align: left;"
-            f'font-family: "{theme.MONO}"; font-size: 12.5px; color: {theme.INK}; }}'
+            f"border-radius: {theme.RADIUS}px; padding: 6px 12px; text-align: left;"
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; color: {theme.INK}; }}'
             f"QPushButton:hover {{ border-color: {theme.MUTE}; }}")
         self._show()
         self.clicked.connect(self._open)
@@ -381,7 +381,7 @@ class PrimPicker(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setStyleSheet(f"#dvPrimPick {{ background: {theme.PANEL}; border: 1px solid "
-                           f"{theme.LINE2}; border-radius: 10px; }}")
+                           f"{theme.LINE2}; border-radius: {theme.RADIUS}px; }}")
         self.setFixedWidth(380)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
@@ -487,7 +487,7 @@ class PathList(QFrame):
         for i, text in enumerate(self._values):
             row = QFrame()
             row.setObjectName("dvPathRow")
-            row.setStyleSheet(f"#dvPathRow {{ background: {theme.PANEL2}; border-radius: 7px; }}")
+            row.setStyleSheet(f"#dvPathRow {{ background: {theme.PANEL2}; border-radius: {theme.RADIUS_SM}px; }}")
             rl = QHBoxLayout(row)
             rl.setContentsMargins(8, 3, 4, 3)
             rl.setSpacing(4)
@@ -507,7 +507,7 @@ class PathList(QFrame):
                 b.setEnabled(ok)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 b.setStyleSheet(f"QPushButton {{ background: transparent; border: none;"
-                                f"border-radius: 6px; }} QPushButton:hover {{ background:"
+                                f"border-radius: {theme.RADIUS_SM}px; }} QPushButton:hover {{ background:"
                                 f" {theme.HOVER}; }} QPushButton:disabled {{ background:"
                                 f" transparent; }}")
                 b.clicked.connect(fn)

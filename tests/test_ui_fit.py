@@ -92,6 +92,7 @@ def test_a_dialog_scrolls_instead_of_leaving_the_screen(app, monkeypatch, tmp_pa
 
     _screen(monkeypatch, 1280, 560)                # a short screen
     dialog = NewProjectDialog(None, str(tmp_path))
+    dialog.set_folders_shown(True)                 # the folder tree: more than the screen
     dialog.show()
     _pump(app)
     assert dialog.height() <= int(560 * theme.SCREEN_SHARE)
@@ -107,7 +108,39 @@ def test_a_dialog_scrolls_instead_of_leaving_the_screen(app, monkeypatch, tmp_pa
     _pump(app)
     inner = dialog._scroll.widget()
     assert inner.height() <= dialog._scroll.viewport().height() + 1
+    dialog.set_folders_shown(True)                 # the whole tree: one scroll, the dialog's
+    _pump(app)
+    assert dialog.height() <= int(1080 * theme.SCREEN_SHARE)
+    assert not dialog.editor.parentWidget().findChildren(type(dialog._scroll))
+    tall = dialog.height()
+    dialog.set_folders_shown(False)                # folded again: back to its small size
+    _pump(app)
+    assert dialog.height() < tall and dialog.width() == 540
     dialog.reject()
+
+
+def test_new_project_asks_three_things_first(app, tmp_path):
+    """Step one is the name, the abbreviation and the place; the folder tree
+    is one click away, and comes forward by itself when it has a problem."""
+    from escale.core import layout as core_layout
+    from escale.gui.dialogs import NewProjectDialog
+
+    dialog = NewProjectDialog(None, str(tmp_path))
+    dialog.show()
+    _pump(app)
+    short = dialog.height()
+    assert not dialog.folders_shown() and not dialog.editor.isVisible()
+    assert "PROTOCOL" in dialog._layout_name.text()
+    dialog.name.setText("Nebula")
+    dialog.abbr.setText("nbl")
+    assert dialog.create.isEnabled() and dialog.abbr.text() == "NBL"
+    dialog.customise.click()
+    _pump(app)
+    assert dialog.folders_shown() and dialog.editor.isVisible() and dialog.height() > short
+    assert dialog.customise.text() == "Hide folders"
+    dialog._create()
+    assert dialog.result_data["layout"] == core_layout.default_layout()
+    dialog.close()
 
 
 def test_chips_keep_their_size_in_a_tall_row(app):
@@ -122,7 +155,7 @@ def test_chips_keep_their_size_in_a_tall_row(app):
     row.show()
     _pump(app)
     assert pill.height() == theme.PILL_H and tag.height() == theme.TAG_H
-    assert latest.height() == theme.TAG_H - 2
+    assert latest.height() == theme.TAG_H           # one tag, one height
     row.close()
 
 

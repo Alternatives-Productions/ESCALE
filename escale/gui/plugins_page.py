@@ -25,8 +25,8 @@ from __future__ import annotations
 import logging
 import threading
 
-from qtpy.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from qtpy.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
+from qtpy.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from qtpy.QtGui import QColor, QDesktopServices, QLinearGradient, QPainter, QPainterPath
 from qtpy.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QScrollArea,
                             QSizePolicy, QVBoxLayout, QWidget)
 
@@ -106,7 +106,7 @@ class Banner(QWidget):
         p.drawPixmap(QPointF(14, (h - t) / 2), tile)
         if self.chip:
             font = p.font()
-            font.setPixelSize(10)
+            font.setPixelSize(theme.FS_XS)
             font.setBold(True)
             p.setFont(font)
             tw = p.fontMetrics().horizontalAdvance(self.chip) + 14
@@ -136,7 +136,7 @@ class PluginCard(QFrame):
         self.setStyleSheet(
             f"#plugCard {{ background: {theme.PANEL2 if selected else theme.PANEL};"
             f"border: 1px solid {border};"
-            f"border-radius: 12px; }}"
+            f"border-radius: {theme.RADIUS_LG}px; }}"
             + ("" if selected else f"#plugCard:hover {{ border-color: {theme.LINE2}; }}"))
 
     def mouseReleaseEvent(self, event) -> None:
@@ -373,7 +373,7 @@ class PluginsPage(QWidget):
             text = str(job.error) if isinstance(job.error, PluginError) else \
                 f"{type(job.error).__name__}: {job.error}"
             log.error("plugin %s: install failed: %s", pid, text)
-            self.win.toast(f"{offer.name}: {text}")
+            self.win.toast(f"{offer.name}: {text}", kind="error")
             return
         core_plugins.set_enabled(self.win.user_settings, pid, True)
         core_user.save(self.win.user_settings)
@@ -395,7 +395,7 @@ class PluginsPage(QWidget):
         try:
             store.uninstall(info)
         except (PluginError, OSError) as exc:
-            self.win.toast(f"{info.name}: {exc}")
+            self.win.toast(f"{info.name}: {exc}", kind="error")
             return
         self.win.mount_plugins()
         self.win.render()
@@ -443,8 +443,7 @@ class PluginsPage(QWidget):
     # -- drawing --------------------------------------------------------------------
 
     def render(self) -> None:
-        self.pathbar.set_crumbs([{"label": "ESCALE", "icon": "home"},
-                                 {"label": "Plugins", "icon": "plug"}])
+        self.pathbar.set_crumbs([{"label": "Plugins", "icon": "plug"}])
         if self.results is None and self._reading is None:
             self.reload()                           # first visit: read the sources
             return
@@ -460,7 +459,7 @@ class PluginsPage(QWidget):
         title = QVBoxLayout()
         title.setSpacing(4)
         t = label("Plugins")
-        t.setStyleSheet("font-size: 24px; font-weight: 800;")
+        t.setStyleSheet(f"font-size: {theme.FS_XL}px; font-weight: 700;")
         title.addWidget(t)
         if self._reading is not None and self.results is None:
             said = "Reading the sources…"
@@ -476,6 +475,10 @@ class PluginsPage(QWidget):
         head.addWidget(chips, 0, Qt.AlignmentFlag.AlignBottom)
         lay.addLayout(head)
         lay.addSpacing(22)
+        news = self._app_news()
+        if news is not None:
+            lay.addWidget(news)
+            lay.addSpacing(18)
 
         shown = [r for r in rows if self._keep(r)]
         if not shown:
@@ -502,6 +505,33 @@ class PluginsPage(QWidget):
         if self.sel is not None and self.sel not in {r.id for r in rows}:
             self.sel = None                         # uninstalled, or gone from the sources
         self._render_insp(rows, counts)
+
+    def _app_news(self) -> QWidget | None:
+        """A line at the top of the page when a newer ESCALE is published
+        (a catalog names the version it came with), with the way to get it."""
+        from escale import __version__
+        found = store.find_updates([], self.results or [], __version__)
+        if not found.app_version:
+            return None
+        box = QFrame()
+        box.setObjectName("appNews")
+        box.setStyleSheet(
+            f"#appNews {{ background: {theme.PANEL}; border: 1px solid {theme.LINE2};"
+            f"border-radius: {theme.RADIUS}px; }}")
+        row = QHBoxLayout(box)
+        row.setContentsMargins(14, 10, 10, 10)
+        row.setSpacing(10)
+        mark = QLabel()
+        mark.setPixmap(icons.icon_pixmap("download", theme.MUTE, 16))
+        row.addWidget(mark)
+        row.addWidget(label(f"ESCALE {found.app_version} is available", "strong"))
+        row.addWidget(label(f"you have {__version__}", "dim"))
+        row.addStretch(1)
+        get = btn("Release page", "open", sm=True)
+        get.setToolTip(found.app_url)
+        get.clicked.connect(lambda *_: QDesktopServices.openUrl(QUrl(found.app_url)))
+        row.addWidget(get)
+        return box
 
     def counts(self, rows=None) -> dict:
         rows = self.rows() if rows is None else rows
@@ -641,11 +671,11 @@ class PluginsPage(QWidget):
         top = QHBoxLayout()
         top.setSpacing(8)
         name = ElidedLabel(src.name)
-        name.setStyleSheet("font-size: 14.5px; font-weight: 800;")
+        name.setStyleSheet(f"font-size: {theme.FS_BASE}px; font-weight: 700;")
         top.addWidget(name, 1)
         version = info.version if info is not None else offer.version
         ver = label(f"v{version}", "faint small")
-        ver.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11px;')
+        ver.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px;')
         top.addWidget(ver)
         body.addLayout(top)
         body.addWidget(ClampLabel(src.description or "No description.", 2))
@@ -767,7 +797,7 @@ class PluginsPage(QWidget):
         row.setSpacing(9)
         dot = QLabel()
         dot.setFixedSize(8, 8)
-        dot.setStyleSheet(f"background: {color}; border-radius: 4px;")
+        dot.setStyleSheet(f"background: {color}; border-radius: 4px;")     # round: half of 8
         row.addWidget(dot, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(ElidedLabel(store.source_label(loc)), 1)
         what = label(said, "small")

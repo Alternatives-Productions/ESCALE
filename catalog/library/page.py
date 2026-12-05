@@ -95,6 +95,11 @@ ACCENT = getattr(theme, "ACCENT", theme.RED)                 # the one main acti
 SELECT = getattr(theme, "SELECT", theme.RED_SOFT)            # a selected row or card
 SELECT_LINE = getattr(theme, "SELECT_LINE", theme.RED)       # the border of a selected card
 DANGER = getattr(theme, "DANGER", theme.RED_HOVER)           # something is wrong
+# the size scale (an older ESCALE has no such names: the values it drew then)
+FS_XS, FS_SM, FS_MD, FS_BASE = (getattr(theme, n, v) for n, v in (
+    ("FS_XS", 11), ("FS_SM", 12), ("FS_MD", 13), ("FS_BASE", 14)))
+RADIUS_SM, RADIUS, RADIUS_LG = (getattr(theme, n, v) for n, v in (
+    ("RADIUS_SM", 6), ("RADIUS", 10), ("RADIUS_LG", 14)))
 _VIOLET = getattr(theme, "VIOLET", "#A98BF5")
 _BLUE = getattr(theme, "BLUE", "#7FA8F5")
 _TEAL = getattr(theme, "TEAL", "#4CC2C9")
@@ -322,7 +327,7 @@ class Picture(QWidget):
                                  (h - pm.height() / pm.devicePixelRatio()) / 2), pm)
         p.setFont(self.font())
         font = p.font()
-        font.setPixelSize(10)
+        font.setPixelSize(FS_XS)
         font.setBold(True)
         p.setFont(font)
         metrics = p.fontMetrics()
@@ -499,8 +504,8 @@ class TileMapView(QWidget):
 def _mini_tag(text: str, color: str) -> QLabel:
     lab = QLabel(text)
     lab.setStyleSheet(
-        f"color: {color}; background: {theme.hexa(color, 0.14)}; border-radius: 5px;"
-        f"padding: 0 6px; font-size: 10.5px; font-weight: 700;")
+        f"color: {color}; background: {theme.hexa(color, 0.14)}; border-radius: {RADIUS_SM}px;"
+        f"padding: 0 6px; font-size: {FS_XS}px; font-weight: 700;")
     lab.setFixedHeight(17)
     lab.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
     return lab
@@ -552,7 +557,7 @@ class ResourceCard(_Clickable):
         border = SELECT_LINE if selected else theme.LINE
         self.setStyleSheet(
             f"#libCard {{ background: {theme.PANEL2 if selected else theme.PANEL};"
-            f"border: 1px solid {border}; border-radius: 11px; }}"
+            f"border: 1px solid {border}; border-radius: {RADIUS}px; }}"
             + ("" if selected else
                f"#libCard:hover {{ border-color: {theme.LINE2}; background: {theme.PANEL2}; }}"))
         lay = QVBoxLayout(self)
@@ -582,7 +587,7 @@ class ResourceCard(_Clickable):
         text.setSpacing(4)
         name = ElidedLabel(item.name)
         name.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; font-weight: 600;'
+            f'font-family: "{theme.MONO}"; font-size: {FS_SM}px; font-weight: 600;'
             + (f"color: {theme.FAINT};" if item.missing else ""))
         name.setToolTip(item.name)
         text.addWidget(name)
@@ -592,7 +597,7 @@ class ResourceCard(_Clickable):
                                  else theme.MUTE))
         # the tags as one line that shortens with "…": a card is narrow
         words = ElidedLabel("  ".join(f"#{t}" for t in item.tags), "small")
-        words.setStyleSheet(f"color: {TAG_HUE}; font-size: 11px; font-weight: 600;")
+        words.setStyleSheet(f"color: {TAG_HUE}; font-size: {FS_XS}px; font-weight: 600;")
         words.setToolTip(", ".join(item.tags))
         meta.addWidget(words, 1)
         text.addLayout(meta)
@@ -633,7 +638,7 @@ class LibraryRow(_Clickable):
         nl.setSpacing(8)
         name = ElidedLabel(item.name)
         name.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;'
+            f'font-family: "{theme.MONO}"; font-size: {FS_MD}px; font-weight: 600;'
             + (f"color: {theme.FAINT};" if item.missing else ""))
         nl.addWidget(name, 1)
         for tag in item.tags[:2]:                  # the name keeps most of the room
@@ -665,8 +670,11 @@ class LibraryRow(_Clickable):
         cl.addWidget(ElidedLabel(_content_text(item), "dim"))
         lay.addWidget(content_host)
 
-        when = label(item.date.strftime(DATE_FMT) if item.date else "", "dim")
-        when.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11.5px;')
+        said = getattr(_widgets, "rel_time", None)       # "3 days ago" where ESCALE has it
+        when = label((said(item.date) if said else item.date.strftime(DATE_FMT))
+                     if item.date else "", "dim")
+        if item.date:
+            when.setToolTip(item.date.strftime(DATE_FMT))
         when.setFixedWidth(widths["DATE"])
         lay.addWidget(when)
 
@@ -716,12 +724,12 @@ class _Chip(QPushButton):
                 f"QPushButton {{ background: "
                 f"{theme.hexa(color, 0.18) if color else 'rgba(255,255,255,0.12)'};"
                 f"color: {theme.INK}; border: 1px solid {color or SELECT_LINE};"
-                f"border-radius: 13px; padding: 0 11px; font-weight: 700; font-size: 12px; }}")
+                f"border-radius: 13px; padding: 0 11px; font-weight: 700; font-size: {FS_SM}px; }}")
         else:
             self.setStyleSheet(
                 f"QPushButton {{ background: {theme.PANEL}; color: {theme.MUTE};"
                 f"border: 1px solid {theme.LINE}; border-radius: 13px; padding: 0 11px;"
-                f"font-weight: 600; font-size: 12px; }}"
+                f"font-weight: 600; font-size: {FS_SM}px; }}"
                 f"QPushButton:hover {{ color: {accent}; border-color: {theme.LINE2}; }}")
 
 
@@ -738,7 +746,7 @@ class ImportDialog(Modal):
         self._levels = levels
         shown = ", ".join(names[:3]) + (f"  + {len(names) - 3} more" if len(names) > 3 else "")
         what = ElidedLabel(shown, "dim small")
-        what.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12px; color: {theme.MUTE};')
+        what.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {FS_SM}px; color: {theme.MUTE};')
         self.body.addWidget(what)
 
         options = [(str(i), f"{lv.title} · {lv.label}", LEVEL_COLORS.get(lv.kind))
@@ -861,7 +869,7 @@ class RenameTextureDialog(Modal):
         guess = item.stray.guess
         self._cs_touched = bool(guess.color_space)
         now = ElidedLabel(item.name)
-        now.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
+        now.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {FS_MD}px; font-weight: 600;')
         now.setToolTip(item.name)
         self.body.addWidget(now)
         why = label(item.stray.reason, "small")
@@ -994,7 +1002,7 @@ class RenameTextureDialog(Modal):
         name, problem = self.check()
         color = DANGER if problem else theme.OK
         self.becomes.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12px; color: {color};')
+            f'font-family: "{theme.MONO}"; font-size: {FS_SM}px; color: {color};')
         self.becomes.setText(breakable(name) + (f"  —  {problem}" if name and problem
                                                 else problem if problem else ""))
         self.go.setEnabled(not problem)
@@ -1012,7 +1020,7 @@ class MoveDialog(Modal):
         super().__init__(parent, "Move to a category", f"{level.title} · {level.label}")
         self.result_data = None
         what = ElidedLabel(item.name)
-        what.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
+        what.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {FS_MD}px; font-weight: 600;')
         self.body.addWidget(what)
         if item.stray is not None:
             hint = label("Out of the texture set: it stays with the asset, beside the sets.",
@@ -1074,7 +1082,7 @@ class LibraryPage(QWidget):
         self.tags_on: list[str] = []              # the tag chips that are on (all must match)
         self.query = ""
         self.sel: tuple | None = None             # (category, name)
-        self._closed: set[str] = set()            # sections folded by the user
+        self._unfolded: set[str] = set()              # sections unfolded (closed until opened)
         self._older_open = False                  # older texture sets shown
         self._levels: list = []
         self._entity_key = None
@@ -1132,7 +1140,7 @@ class LibraryPage(QWidget):
         fl.setSpacing(theme.SPACE)
         self._where = ElidedLabel("", "faint small")
         self._where.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 11.5px; color: {theme.FAINT};')
+            f'font-family: "{theme.MONO}"; font-size: {FS_SM}px; color: {theme.FAINT};')
         fl.addWidget(self._where, 1)
         new_cat = btn("New category", "folder")
         new_cat.clicked.connect(self.new_category)
@@ -1169,7 +1177,7 @@ class LibraryPage(QWidget):
         self._drop_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._drop_hint.setStyleSheet(
             f"background: {theme.hexa(ACCENT, 0.10)}; border: 2px dashed {ACCENT};"
-            f"border-radius: 14px; color: {theme.INK}; font-weight: 700; font-size: 15px;")
+            f"border-radius: {RADIUS_LG}px; color: {theme.INK}; font-weight: 700; font-size: {FS_BASE}px;")
         self._drop_hint.hide()
 
         self.pictures = PictureJobs(self)
@@ -1251,10 +1259,8 @@ class LibraryPage(QWidget):
             self._entity_key = key
             self.reset()
         level = self.level()
-        crumbs = [{"label": self.win.pvm.name, "icon": "home"},
-                  {"label": "Library", "icon": "layers"},
-                  {"label": f"{level.title} · {level.label}",
-                   "mono": level.kind != "project", "icon": "folder"}]
+        # the project and the tab are said elsewhere: only the level in view
+        crumbs = [{"label": f"{level.title} · {level.label}", "icon": "folder"}]
         self.pathbar.set_crumbs(crumbs)
         self.render_content()
 
@@ -1403,7 +1409,12 @@ class LibraryPage(QWidget):
             title, hue = core_library.category_title(level, category), theme.WARN
             count = (f"{n} file{'s' if n != 1 else ''} the naming rule does not recognise — "
                      f"rename them, or move what is not a texture")
-        head = GroupHeader(title, count, hue, category not in self._closed, flat=True)
+        newest = max((i.date for i in items if getattr(i, "date", None)), default=None)
+        try:        # a closed section says when it last moved (ESCALE 0.2.1 and later)
+            head = GroupHeader(title, count, hue, category in self._unfolded, flat=True,
+                               when=newest)
+        except TypeError:
+            head = GroupHeader(title, count, hue, category in self._unfolded, flat=True)
         head.setProperty("category", category)        # a drop on it targets the category
         head.toggled.connect(lambda o, c=category: self._toggle(c, o))
         head.menu_requested.connect(lambda pos, c=category: self._category_menu(pos, c))
@@ -1417,7 +1428,7 @@ class LibraryPage(QWidget):
 
     def _wall_section(self, lay, level, category: str, items, cur) -> None:
         lay.addWidget(self._section_head(level, category, items))
-        if category in self._closed:
+        if category not in self._unfolded:
             return
         shown, older = self._visible(category, items)
         min_w, picture_h = SIZES[self.size]
@@ -1445,7 +1456,7 @@ class LibraryPage(QWidget):
         table.setObjectName("card")
         table.setStyleSheet(
             f"#card {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
-            f"border-radius: 12px; }}")
+            f"border-radius: {RADIUS_LG}px; }}")
         tl = QVBoxLayout(table)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(0)
@@ -1455,7 +1466,7 @@ class LibraryPage(QWidget):
             head.setStyleSheet(f"GroupHeader {{ background: {theme.PANEL2}; }}")
             head.layout().setContentsMargins(12, 0, 12, 0)
             tl.addWidget(head)
-            if category in self._closed:
+            if category not in self._unfolded:
                 continue
             shown, older = self._visible(category, items)
             for item in shown + (older if self._older_open else []):
@@ -1477,7 +1488,7 @@ class LibraryPage(QWidget):
         head.setObjectName("libHead")
         head.setStyleSheet(
             f"#libHead {{ background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE};"
-            f"border-top-left-radius: 12px; border-top-right-radius: 12px; }}")
+            f"border-top-left-radius: {RADIUS_LG}px; border-top-right-radius: {RADIUS_LG}px; }}")
         hl = QHBoxLayout(head)
         hl.setContentsMargins(_ROW_MARGINS[0] + _ICON_W + _ROW_SPACING, 0, _ROW_MARGINS[2], 0)
         hl.setSpacing(_ROW_SPACING)
@@ -1557,7 +1568,7 @@ class LibraryPage(QWidget):
         self.pictures.request(source, 560)
 
     def _toggle(self, category: str, open_: bool) -> None:
-        (self._closed.discard if open_ else self._closed.add)(category)
+        (self._unfolded.add if open_ else self._unfolded.discard)(category)
         self.render_content()
 
     def _toggle_older(self, open_: bool) -> None:
@@ -1691,7 +1702,7 @@ class LibraryPage(QWidget):
                 core_library.texture_summary(self._entity(), item)))
             box.setTextFormat(Qt.TextFormat.RichText)
             box.setWordWrap(True)
-            box.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11.5px;'
+            box.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {FS_SM}px;'
                               f"color: {theme.MUTE};")
             sec.addWidget(KVRow("Maps", box))
             if tiles is not None:
@@ -1746,7 +1757,7 @@ class LibraryPage(QWidget):
             would = QLabel(breakable(proposed))
             would.setWordWrap(True)
             would.setToolTip(proposed)
-            would.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12px;'
+            would.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {FS_SM}px;'
                                 f"color: {theme.INK};")
             block.addWidget(label("would be", "faint small"))
             block.addWidget(would)
@@ -2148,7 +2159,7 @@ class LibraryPage(QWidget):
             return
         self.level_kind = target.kind
         self.category, self.tags_on = ALL, []
-        self._closed.discard(d["category"])
+        self._unfolded.add(d["category"])
         if len(done) == 1:
             self.sel = (d["category"], Path(done[0]).name)
         verb = "Linked" if d["link"] else "Imported"

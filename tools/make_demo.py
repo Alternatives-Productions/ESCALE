@@ -40,10 +40,14 @@ def _backdate(dirpath: Path, n: int):
     versions = data.get("versions", data)
     if not isinstance(versions, dict):
         return
-    base = datetime.now() - timedelta(days=4 + n * 5)
-    for i, k in enumerate(sorted(versions.keys())):
+    # the newest a few hours or days ago, the others every few days before it
+    # (never in the future: the interface says "3 days ago")
+    keys = sorted(versions.keys())
+    newest = datetime.now() - timedelta(days=n % 6, hours=2 + n % 7)
+    for i, k in enumerate(keys):
         if isinstance(versions[k], dict):
-            versions[k]["date"] = (base + timedelta(days=i * 4, hours=i * 5)).isoformat()
+            age = len(keys) - 1 - i
+            versions[k]["date"] = (newest - timedelta(days=age * 4, hours=age * 5)).isoformat()
     f.write_text(yaml.safe_dump(data, sort_keys=False))
 
 

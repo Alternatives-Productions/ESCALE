@@ -1,8 +1,11 @@
 """Media page — one collapsible group per IDENTIFIER (``beauty``, ``QC``,
 ``slapComp``… — the folders of the entity's renders folder), its versions
-(``v0003``) as rows, and a versions inspector. Right-click adds an
-identifier from THE PROTOCOL's catalog or a custom one (see core/media.py);
-files or folders dropped on the page are published as the next version of
+(``v0003``) as rows, and a versions inspector. An identifier is **closed
+until it is opened**; closed, its line says when it last moved. *New
+identifier* (THE PROTOCOL's catalog or a custom one, see core/media.py),
+*Publish media* and *Open folder* are buttons of the footer bar, every line
+has a "…" for its menu, and the list takes the keyboard
+(`widgets.ListKeys`). Files or folders dropped on the page are published as the next version of
 an identifier: the page collects the paths (and the identifier line they
 landed on, if any) and emits ``files_dropped`` — the shell asks which
 identifier and does the copy. Whatever lies outside an identifier's
@@ -14,7 +17,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from qtpy.QtCore import QObject, Qt, Signal
+from qtpy.QtCore import QObject, QPoint, Qt, Signal
 from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -28,7 +31,7 @@ from qtpy.QtWidgets import (
 from escale.core import thumbs as core_thumbs
 from escale.core.media import identifier_catalog
 from escale.gui import icons, theme
-from escale.gui.browser import DATE_FMT, _global_pos
+from escale.gui.browser import DATE_FMT, _global_pos, crumb_name
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
     OlderRow,
@@ -44,14 +47,19 @@ from escale.gui.widgets import (
     EmptyState,
     fmt_bytes,
     GroupHeader,
+    HoverMore,
     KVRow,
+    ListKeys,
     label,
     mark_selected,
-    path_label,
+    more_spacer,
     LatestTag,
     PathBar,
+    PathLine,
     swap_widget,
     Tag,
+    UserCell,
+    when_label,
 )
 
 # family colours: the same ones the Publish media dialog uses
@@ -69,7 +77,9 @@ _PREVIEW_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
 # Table columns after VERSION (a stretch): fixed widths shared by the
 # header and every row — keep the two in sync through this one table.
-_COLUMNS = (("TYPE", 196), ("NOTE", 0), ("DATE", 122), ("BY", 36))
+_COLUMNS = (("TYPE", 196), ("NOTE", 0), ("DATE", 108), ("BY", 132))
+# the room, right of a closed identifier's date, that lines it up under DATE
+_DATE_TRAIL = dict(_COLUMNS)["BY"] + 16
 _ROW_MARGINS = (38, 0, 16, 0)
 _ROW_SPACING = 12
 _ICON_W, _ICON_H = 46, 26                # the small picture at the start of a row
@@ -142,10 +152,10 @@ def _play_target(items) -> Path | None:
     return None
 
 
-class MediaRow(QFrame):
+class MediaRow(HoverMore, QFrame):
     """One version of an identifier (or one loose item): version + LATEST,
-    what is inside, the note, date and hour, who. Click selects,
-    double-click plays, right-click asks for the menu."""
+    what is inside, the note, when (the exact date as tooltip), who, then
+    the "…" of its menu. Click selects, double-click plays."""
 
     clicked = Signal()
     played = Signal()
@@ -178,7 +188,7 @@ class MediaRow(QFrame):
         name_wrap.setSpacing(14)
         name = label(title or "—")
         name.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; font-weight: 600;')
         name_wrap.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
         if latest:
             name_wrap.addWidget(LatestTag(), 0, Qt.AlignmentFlag.AlignVCenter)
@@ -207,21 +217,15 @@ class MediaRow(QFrame):
         note_l.setToolTip(note or "")
         lay.addWidget(note_l, 30)
 
-        when = label(date.strftime(DATE_FMT) if date else "", "dim")
-        when.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11.5px;')
+        when = when_label(date, "dim")
         when.setFixedWidth(widths["DATE"])
         lay.addWidget(when)
 
-        who = QWidget()
-        wl = QHBoxLayout(who)
-        wl.setContentsMargins(0, 0, 0, 0)
-        wl.addStretch(1)
-        if user:
-            av = Avatar(user, 18)
-            av.setToolTip(user)
-            wl.addWidget(av)
+        who = UserCell(user or "")          # the face and the name, as everywhere
         who.setFixedWidth(widths["BY"])
         lay.addWidget(who)
+        self.add_more(lay, "Play, open folder, publish again")
+        self.pin_more(selected)
 
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
@@ -239,7 +243,7 @@ class MediaRow(QFrame):
             self.played.emit()
 
 
-class MediaPage(QWidget):
+class MediaPage(ListKeys, QWidget):
     """Main column (identifier groups) + versions inspector."""
 
     open_requested = Signal(str)
@@ -257,7 +261,14 @@ class MediaPage(QWidget):
         self.query = ""
         self.sel_name = None                 # selected identifier (or OTHER)
         self.sel_version = None              # selected version int / loose item id
-        self._open_groups: dict[str, bool] = {}
+        self.sel_header = None               # the identifier whose LINE has the keyboard
+        self._open_groups: dict[str, bool] = {}   # identifiers unfolded (closed by default)
+        self._insp_scroll = None                # the panel's scroll area, and whose it is
+        self._insp_key = None
+        self._thumb_wrap = None
+        self.keys_reset()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setProperty("ring", "off")         # the selected line shows the keyboard
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -274,7 +285,16 @@ class MediaPage(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)      # the page takes the keys
         main.addWidget(self.scroll, 1)
+        # the page's own actions, in view: nothing lives only in a right-click
+        self._footer = QWidget()
+        self._footer.setFixedHeight(theme.FOOTER_H)
+        edge(self._footer, "top")
+        self._footer_lay = QHBoxLayout(self._footer)
+        self._footer_lay.setContentsMargins(theme.GUTTER, 0, theme.GUTTER, 0)
+        self._footer_lay.setSpacing(theme.SPACE)
+        main.addWidget(self._footer)
         main_host = QWidget()
         main_host.setLayout(main)
         lay.addWidget(main_host, 1)
@@ -299,8 +319,8 @@ class MediaPage(QWidget):
         self._drop_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._drop_hint.setStyleSheet(
             f"background: {theme.RED_SOFT}; color: {theme.INK};"
-            f"border: 2px dashed {theme.RED}; border-radius: 12px;"
-            f"font-size: 15px; font-weight: 700;")
+            f"border: 2px dashed {theme.RED}; border-radius: {theme.RADIUS_LG}px;"
+            f"font-size: {theme.FS_BASE}px; font-weight: 700;")
         self._drop_hint.hide()
 
         # the inspector's preview: filled now from the cache, or later by a job
@@ -316,7 +336,13 @@ class MediaPage(QWidget):
         self.query = ""
         self.sel_name = None
         self.sel_version = None
+        self.sel_header = None
         self._open_groups = {}
+
+    def open_group(self, name: str) -> None:
+        """Unfold an identifier (something was just published or made in it)."""
+        self._open_groups[name] = True
+        self.sel_header = None
 
     def _search(self, text: str) -> None:
         self.query = text
@@ -375,22 +401,69 @@ class MediaPage(QWidget):
 
     def render(self) -> None:
         vm = self.win.entity
-        crumbs = [{"label": self.win.pvm.name, "icon": "home"},
-                  {"label": "Media", "icon": "film"}]
-        if vm is not None:
-            crumbs.append({"label": vm.full_name, "mono": True,
-                           "icon": "cube" if vm.kind == "asset" else "clap"})
-        self.pathbar.set_crumbs(crumbs)
+        # from the asset or shot on: the tab bar already says "Media"
+        if vm is None:
+            self.pathbar.set_crumbs([{"label": "No asset or shot selected", "quiet": True}])
+        else:
+            self.pathbar.set_crumbs([{"label": crumb_name(vm),
+                                      "icon": "cube" if vm.kind == "asset" else "clap"}])
         self.render_content()
+
+    # -- the footer bar --------------------------------------------------
+
+    def _menu_button(self, text: str, icon_name: str, fill, tip: str = ""):
+        """A button that opens a menu just above (or under) itself."""
+        button = btn(text, icon_name)
+        if tip:
+            button.setToolTip(tip)
+
+        def show(*_):
+            menu = self._menu()
+            fill(menu)
+            up = button.mapToGlobal(QPoint(0, 0))
+            below = up.y() < menu.sizeHint().height() + 40
+            menu.exec(QPoint(up.x(), up.y() + button.height() + 4) if below
+                      else QPoint(up.x(), up.y() - menu.sizeHint().height() - 4))
+
+        button.clicked.connect(show)
+        return button
+
+    def _new_identifier_button(self, vm):
+        return self._menu_button(
+            "New identifier", "plus", lambda menu: self._new_identifier_entries(menu, vm),
+            "Add an identifier (QC, comp, beauty…): one of THE PROTOCOL's, or a custom one")
+
+    def _render_footer(self, vm, cur) -> None:
+        clear_layout(self._footer_lay)
+        self._footer.setVisible(vm is not None)
+        if vm is None:
+            return
+        self._footer_lay.addStretch(1)
+        folder = vm.entity.renders_path()
+        show = btn("Open folder", "open")
+        show.setToolTip("The renders folder of this " + vm.kind)
+        show.setEnabled(folder.exists())
+        show.clicked.connect(lambda *_: self.open_requested.emit(str(folder)))
+        self._footer_lay.addWidget(show)
+        self._footer_lay.addWidget(self._new_identifier_button(vm))
+        name = cur.name if cur is not None and cur != OTHER else ""
+        pub = btn(f"Publish to {name}" if name else "Publish media", "box")
+        pub.setToolTip("Pick movies, frames or folders to publish"
+                       + (f" as a new version of {name}" if name else "")
+                       + " — or drop them on the page")
+        pub.clicked.connect(lambda *_: self.publish_requested.emit(name))
+        self._footer_lay.addWidget(pub)
 
     def render_content(self) -> None:
         vm = self.win.entity
         self._row_labels = {}            # the rows are rebuilt: nobody waits any more
+        self.keys_reset()
         clear_layout(self._chips_host.layout())
         if vm is None:
             swap_widget(self.scroll, EmptyState(
                 "film", "Choose an asset or shot to see its media: renders, "
-                        "comps, QC movies…"))
+                        "comps, QC movies…"), key=None)
+            self._render_footer(None, None)
             self._render_insp(None, None)
             return
 
@@ -414,11 +487,12 @@ class MediaPage(QWidget):
 
         if not shown and not loose_shown:
             empty = EmptyState(
-                "film", f"No media for this {vm.kind} yet. Right-click to add an "
-                        f"identifier (QC, comp, beauty…), or drop movies, frames "
-                        f"or folders here to publish them.")
+                "film", f"No media for this {vm.kind} yet. Add an identifier (QC, "
+                        f"comp, beauty…), or drop movies, frames or folders here.",
+                action=self._new_identifier_button(vm))
             self._background_menu(empty, vm)
-            swap_widget(self.scroll, empty)
+            swap_widget(self.scroll, empty, key=vm.id)
+            self._render_footer(vm, None)
             self._render_insp(vm, None)
             return
 
@@ -437,27 +511,37 @@ class MediaPage(QWidget):
         table.setObjectName("card")
         table.setStyleSheet(
             f"#card {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
-            f"border-radius: 12px; }}")
+            f"border-radius: {theme.RADIUS_LG}px; }}")
         tl = QVBoxLayout(table)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(0)
         tl.addWidget(self._header())
 
+        # an identifier is closed until it is opened; closed, its line says
+        # when it last moved (the date of its latest version, under DATE)
+        widths = dict(_COLUMNS)
         for ident in shown:
             hue = FAMILY_COLORS.get(ident.family, theme.FAINT)
-            open_ = self._open_groups.get(ident.name, True)
+            open_ = self._open_groups.get(ident.name, False)
             n = len(ident.versions)
             fam = "on disk" if ident.family == "folder" else ident.family
             count = (f"{n} version{'s' if n != 1 else ''}" if n else "empty") + f" · {fam}"
-            gh = GroupHeader(ident.name, count, hue, open_)
+            gh = GroupHeader(ident.name, count, hue, open_,
+                             when=ident.latest.date if ident.latest else None,
+                             when_width=widths["DATE"], trail=_DATE_TRAIL, menu=True)
             gh.setProperty("identifier", ident.name)   # a drop on the line targets it
             gh.toggled.connect(lambda o, name=ident.name: self._toggle(name, o))
             gh.menu_requested.connect(lambda pos, i=ident: self._ident_menu(pos, vm, i))
+            on_line = self.sel_header == ident.name
+            gh.set_selected(on_line)
+            self.key_row(gh, lambda name=ident.name: self._select_header(name), on_line,
+                         toggle=lambda name=ident.name, o=open_: self._toggle(name, not o),
+                         is_open=open_)
             tl.addWidget(gh)
             if not open_:
                 continue
             def add_row(v, ident=ident, hue=hue):
-                selected = cur is ident and (
+                selected = cur is ident and self.sel_header != ident.name and (
                     self.sel_version == v.version
                     or (self.sel_version is None and v is ident.latest))
                 row = MediaRow(v.text, v.items, v.comment, v.date, v.user,
@@ -467,6 +551,8 @@ class MediaPage(QWidget):
                 row.played.connect(lambda ver=v: self._play(ver.items))
                 row.menu_requested.connect(
                     lambda pos, i=ident, ver=v: self._version_menu(pos, i, ver))
+                self.key_row(row, lambda i=ident, ver=v: self._select(i.name, ver.version),
+                             selected, open_=lambda ver=v: self._play(ver.items))
                 self._row_picture(row, v.items)
                 tl.addWidget(row)
 
@@ -487,14 +573,20 @@ class MediaPage(QWidget):
                         add_row(v)
 
         if loose_shown:
-            open_ = self._open_groups.get(OTHER, True)
+            open_ = self._open_groups.get(OTHER, False)
+            newest = max((m.date for m in loose_shown if m.date), default=None)
             gh = GroupHeader("Other media", f"{len(loose_shown)} · playblasts and "
-                             f"files outside an identifier", theme.FAINT, open_)
+                             f"files outside an identifier", theme.FAINT, open_,
+                             when=newest, when_width=widths["DATE"], trail=_DATE_TRAIL + 38)
             gh.toggled.connect(lambda o: self._toggle(OTHER, o))
+            on_line = self.sel_header == OTHER
+            gh.set_selected(on_line)
+            self.key_row(gh, lambda: self._select_header(OTHER), on_line,
+                         toggle=lambda o=open_: self._toggle(OTHER, not o), is_open=open_)
             tl.addWidget(gh)
             if open_:
                 for item in loose_shown:
-                    selected = cur == OTHER and (
+                    selected = cur == OTHER and self.sel_header != OTHER and (
                         self.sel_version == id(item)
                         or (self.sel_version is None and item is loose_shown[0]))
                     row = MediaRow(item.name, [item], "", item.date, "",
@@ -504,11 +596,15 @@ class MediaPage(QWidget):
                     row.clicked.connect(lambda m=item: self._select(OTHER, id(m)))
                     row.played.connect(lambda m=item: self._play([m]))
                     row.menu_requested.connect(lambda pos, m=item: self._loose_menu(pos, m))
+                    self.key_row(row, lambda m=item: self._select(OTHER, id(m)), selected,
+                                 open_=lambda m=item: self._play([m]))
                     tl.addWidget(row)
 
         lay.addWidget(table)
         lay.addStretch(1)
-        swap_widget(self.scroll, host)
+        swap_widget(self.scroll, host, key=vm.id)     # the same shot keeps its scroll
+        self.keys_show_selected(self.scroll)
+        self._render_footer(vm, cur)
         if cur == OTHER:
             item = next((m for m in loose_shown if id(m) == self.sel_version),
                         loose_shown[0] if loose_shown else None)
@@ -522,21 +618,26 @@ class MediaPage(QWidget):
         head.setFixedHeight(38)
         head.setStyleSheet(
             f"background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE};"
-            f"border-top-left-radius: 12px; border-top-right-radius: 12px;")
+            f"border-top-left-radius: {theme.RADIUS_LG}px; border-top-right-radius: {theme.RADIUS_LG}px;")
         hl = QHBoxLayout(head)
         hl.setContentsMargins(_ROW_MARGINS[0] + _ICON_W + _ROW_SPACING, 0, _ROW_MARGINS[2], 0)
         hl.setSpacing(_ROW_SPACING)
         hl.addWidget(label("VERSION", "sec-title"), 14)
         for text, width in _COLUMNS:
             col = label(text, "sec-title")
-            if text == "BY":
-                col.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             if width:
                 col.setFixedWidth(width)
                 hl.addWidget(col)
             else:
                 hl.addWidget(col, 30)
+        hl.addWidget(more_spacer())              # above the rows' "…" buttons
         return head
+
+    def keyPressEvent(self, event) -> None:
+        if self.keys_press(event):
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
     def _toggle_older(self, name: str, open_: bool) -> None:
         (self._older_open.add if open_ else self._older_open.discard)(name)
@@ -570,6 +671,14 @@ class MediaPage(QWidget):
     def _select(self, name: str, version) -> None:
         self.sel_name = name
         self.sel_version = version
+        self.sel_header = None
+        self.render_content()
+
+    def _select_header(self, name: str) -> None:
+        """The keyboard is on an identifier's own line (its panel shows too)."""
+        self.sel_name = name
+        self.sel_version = None
+        self.sel_header = name
         self.render_content()
 
     def _play(self, items) -> None:
@@ -585,10 +694,13 @@ class MediaPage(QWidget):
         return menu
 
     def _new_identifier_menu(self, menu: QMenu, vm) -> None:
-        """*New identifier ▸* THE PROTOCOL's identifiers this entity does not
-        have yet, by family, then *Custom…*."""
+        """*New identifier ▸* as a submenu (see `_new_identifier_entries`)."""
+        self._new_identifier_entries(menu.addMenu("New identifier"), vm)
+
+    def _new_identifier_entries(self, sub: QMenu, vm) -> None:
+        """THE PROTOCOL's identifiers this entity does not have yet, by
+        family, then *Custom…*."""
         have = {i.name for i in vm.identifiers}
-        sub = menu.addMenu("New identifier")
         catalog = identifier_catalog(vm.entity.project)
         fam_prev = None
         for name, fam in catalog.items():
@@ -653,7 +765,7 @@ class MediaPage(QWidget):
 
     # -- inspector ----------------------------------------------------------
 
-    def _insp_scroll(self):
+    def _new_insp_scroll(self):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -664,21 +776,27 @@ class MediaPage(QWidget):
         return scroll, host, lay
 
     def _thumb(self, lay, vm, items) -> None:
-        """The preview at the top of the inspector: the cached image at once
-        when there is one, else the placeholder — replaced as soon as the
-        background job has made the preview (`_thumb_ready`)."""
+        """The preview at the top of the inspector — only when there is a
+        real one: the cached image at once, or the placeholder for the
+        moment a background job takes to make it (`_thumb_ready` then shows
+        it, or takes the frame away if none could be made). No preview and
+        no way to make one: no picture at all."""
         src = _preview_source(items)
         ready = core_thumbs.cached_thumbnail(src) if src else None
+        self._thumb_widget = self._thumb_wrap = None
+        self._thumb_src = str(src) if src else None
+        coming = src is not None and ready is None and bool(core_thumbs.available_tool())
+        if ready is None and not coming:
+            return
         wrap = QWidget()
         tl = QVBoxLayout(wrap)
         tl.setContentsMargins(16, 16, 16, 0)
         thumb = ThumbWidget(vm.hue, 16 / 9, image=ready, big=True)
-        thumb.set_radius(10)
+        thumb.set_radius(theme.RADIUS)
         tl.addWidget(thumb)
         lay.addWidget(wrap)
-        self._thumb_widget = thumb
-        self._thumb_src = str(src) if src else None
-        if src is not None and ready is None:
+        self._thumb_widget, self._thumb_wrap = thumb, wrap
+        if coming:
             self._thumb_jobs.request(src)
 
     def _thumb_ready(self, source: str, preview: str) -> None:
@@ -689,14 +807,37 @@ class MediaPage(QWidget):
                     lab.setPixmap(pix)
             except RuntimeError:                         # the row was rebuilt meanwhile
                 continue
-        if not preview or source != self._thumb_src or self._thumb_widget is None:
-            return            # failed, or the inspector moved on (cached for later)
+        if source != self._thumb_src or self._thumb_widget is None:
+            return            # the inspector moved on (cached for later)
         try:
-            self._thumb_widget.set_image(preview)
+            if not preview or not self._thumb_widget.set_image(preview):
+                if self._thumb_wrap is not None:         # none could be made: no frame
+                    self._thumb_wrap.hide()
         except RuntimeError:  # the widget was rebuilt and deleted meanwhile
-            self._thumb_widget = None
+            self._thumb_widget = self._thumb_wrap = None
+
+    def _keep_scroll(self, key):
+        """The panel of the same subject keeps its scroll when redrawn:
+        returns what to restore (see `_restore_scroll`)."""
+        keep = 0
+        try:
+            if key is not None and key == self._insp_key and self._insp_scroll is not None:
+                keep = self._insp_scroll.verticalScrollBar().value()
+        except RuntimeError:
+            keep = 0
+        self._insp_key, self._insp_scroll = key, None
+        return keep
+
+    def _restore_scroll(self, scroll, keep: int) -> None:
+        self._insp_scroll = scroll
+        if keep:
+            bar = scroll.verticalScrollBar()
+            bar.setMaximum(max(bar.maximum(), keep))
+            bar.setValue(keep)
 
     def _render_insp(self, vm, ident) -> None:
+        keep = self._keep_scroll((vm.id, ident.name) if vm is not None and ident is not None
+                                 else None)
         clear_layout(self._insp_lay)
         if vm is None or ident is None:
             self._insp_lay.addWidget(EmptyState(
@@ -704,14 +845,14 @@ class MediaPage(QWidget):
                 else "No media yet."))
             self._thumb_widget = None
             return
-        scroll, host, lay = self._insp_scroll()
+        scroll, host, lay = self._new_insp_scroll()
         picked = self.sel_version if self.sel_version is not None else (
             ident.latest.version if ident.latest else None)
         cur = next((v for v in ident.versions if v.version == picked), ident.latest)
         self._thumb(lay, vm, cur.items if cur else [])
 
         head = QVBoxLayout()
-        head.setContentsMargins(18, 16, 18, 6)
+        head.setContentsMargins(18, 16 if self._thumb_wrap is not None else 22, 18, 6)
         head.setSpacing(4)
         head.addWidget(label("MEDIA IDENTIFIER", "insp-kind"))
         t = label(ident.name, "insp-title-mono")
@@ -730,10 +871,13 @@ class MediaPage(QWidget):
         sec.setSpacing(10)
         if not ident.versions:
             note = label(f"No version yet. Drop movies, frames or folders on the "
-                         f"{ident.name} line, or right-click it → Publish to "
-                         f"{ident.name}…", "dim small")
+                         f"{ident.name} line, or pick them:", "dim small")
             note.setWordWrap(True)
             sec.addWidget(note)
+            first = btn(f"Publish to {ident.name}…", "box")
+            first.clicked.connect(
+                lambda *_, name=ident.name: self.publish_requested.emit(name))
+            sec.addWidget(first, 0, Qt.AlignmentFlag.AlignLeft)
         else:
             count_head = QHBoxLayout()
             count_head.addWidget(label("Versions", "strong"))
@@ -752,6 +896,7 @@ class MediaPage(QWidget):
         lay.addStretch(1)
         scroll.setWidget(host)
         self._insp_lay.addWidget(scroll, 1)
+        self._restore_scroll(scroll, keep)
 
     def _version_card(self, v, latest: bool, picked: bool) -> QFrame:
         card = QFrame()
@@ -760,7 +905,7 @@ class MediaPage(QWidget):
             f"#mv2 {{ background: {theme.PANEL2};"
             f"border: {2 if picked else 1}px solid "
             f"{theme.SELECT_LINE if picked else theme.LINE};"
-            f"border-radius: 10px; }}")
+            f"border-radius: {theme.RADIUS}px; }}")
         cl = QVBoxLayout(card)
         cl.setContentsMargins(12, 12, 12, 12)
         cl.setSpacing(6)
@@ -776,7 +921,7 @@ class MediaPage(QWidget):
         cl.addLayout(top)
         for it in v.items[:4]:
             line = label(f"{_type_text(it)}  ·  {it.name}", "dim small")
-            line.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11px;'
+            line.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px;'
                                f"color: {theme.MUTE};")
             cl.addWidget(line)
         if len(v.items) > 4:
@@ -785,18 +930,13 @@ class MediaPage(QWidget):
             msg = label(v.comment, "dim small")
             msg.setWordWrap(True)
             cl.addWidget(msg)
-        path_box = path_label(
-            v.path,
-            f'font-family: "{theme.MONO}"; font-size: 10.5px;'
-            f"color: {theme.FAINT}; background: {theme.BG};"
-            f"border-radius: 6px; padding: 6px 8px;")
-        cl.addWidget(path_box)
+        cl.addWidget(PathLine(v.path, boxed=True))       # one line, Copy, Reveal
         foot = QHBoxLayout()
         foot.setSpacing(8)
         foot.addWidget(Avatar(v.user or "?", 18))
         foot.addWidget(label(v.user or "—", "small"))
         foot.addStretch(1)
-        foot.addWidget(label(v.date.strftime(DATE_FMT), "dim small"))
+        foot.addWidget(when_label(v.date, "dim small"))
         cl.addLayout(foot)
         act = QHBoxLayout()
         act.setSpacing(6)
@@ -811,14 +951,15 @@ class MediaPage(QWidget):
         return card
 
     def _render_loose_insp(self, vm, item) -> None:
+        keep = self._keep_scroll((vm.id, OTHER, id(item)) if item is not None else None)
         clear_layout(self._insp_lay)
         if item is None:
             self._insp_lay.addWidget(EmptyState("film", "No media yet."))
             return
-        scroll, host, lay = self._insp_scroll()
+        scroll, host, lay = self._new_insp_scroll()
         self._thumb(lay, vm, [item])
         head = QVBoxLayout()
-        head.setContentsMargins(18, 16, 18, 6)
+        head.setContentsMargins(18, 16 if self._thumb_wrap is not None else 22, 18, 6)
         head.setSpacing(4)
         head.addWidget(label("OTHER MEDIA", "insp-kind"))
         t = label(item.name, "insp-title-mono")
@@ -841,18 +982,20 @@ class MediaPage(QWidget):
             sec.addWidget(KVRow("Files", item.file_count))
         sec.addWidget(KVRow("Size", fmt_bytes(item.size)))
         where = item.first or item.path
-        sec.addWidget(KVRow("Location", str(where.parent) if where else "", mono=True,
-                            last=True))
+        if where:
+            sec.addWidget(KVRow("Location", PathLine(where.parent), last=True, stacked=True))
         lay.addLayout(sec)
         lay.addStretch(1)
         scroll.setWidget(host)
         self._insp_lay.addWidget(scroll, 1)
+        self._restore_scroll(scroll, keep)
 
         actions = QWidget()
         actions.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         edge(actions, "top")
+        actions.setFixedHeight(theme.FOOTER_H)       # level with the page's footer bar
         al = QHBoxLayout(actions)
-        al.setContentsMargins(16, 12, 16, 12)
+        al.setContentsMargins(theme.GUTTER - 2, 0, theme.GUTTER - 2, 0)
         al.setSpacing(8)
         folder = btn("Folder", "open")
         folder.clicked.connect(

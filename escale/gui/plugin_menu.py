@@ -1,4 +1,6 @@
-"""The plugin panel — the sidebar's plug button.
+"""The plugin panel — the plug button of the left panel's PLUGINS group:
+the one door to plugin management (quick switches here, *All plugins* for
+the page that downloads and updates).
 
 A small floating panel listing every plugin ESCALE found, with its On/Off
 switch, what it is doing right now (a plugin may expose ``status(window)``)
@@ -24,8 +26,7 @@ from qtpy.QtWidgets import (QFrame, QHBoxLayout, QLabel, QScrollArea, QSizeGrip,
 from escale.core import plugins as core_plugins
 from escale.core import user_settings as core_user
 from escale.gui import icons, theme
-from escale.gui.dialogs import PillRow
-from escale.gui.widgets import IconButton, btn, hline, label, swap_widget
+from escale.gui.widgets import IconButton, Switch, btn, hline, label, swap_widget
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ class PluginPopover(QWidget):
         card.setObjectName("popover")
         card.setStyleSheet(
             f"#popover {{ background: {theme.PANEL}; border: 1px solid {theme.LINE2};"
-            f"border-radius: 12px; }}")
+            f"border-radius: {theme.RADIUS_LG}px; }}")
         outer.addWidget(card)
         lay = QVBoxLayout(card)
         lay.setContentsMargins(14, 8, 8, 6)
@@ -181,7 +182,7 @@ class PluginPopover(QWidget):
         ico.setPixmap(icons.icon_pixmap(
             info.icon if info.icon in icons.names() else "cube",
             theme.INK if on else theme.FAINT, 15))
-        ico.setStyleSheet(f"background: {theme.PANEL2}; border-radius: 8px;")
+        ico.setStyleSheet(f"background: {theme.PANEL2}; border-radius: {theme.RADIUS}px;")
         lay.addWidget(ico)
         txt = QVBoxLayout()
         txt.setSpacing(1)
@@ -192,7 +193,7 @@ class PluginPopover(QWidget):
         error = info.error or self.win.plugin_errors.get(info.id, "")
         if error:
             sub = label(error, "small")
-            sub.setStyleSheet(f"color: {theme.DANGER}; font-size: 11.5px;")
+            sub.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         else:
             text = self.win.plugin_status(info.id) if on else info.description
             sub = label(text or ("on" if on else "off"), "faint small")
@@ -200,10 +201,9 @@ class PluginPopover(QWidget):
         txt.addWidget(sub)
         lay.addLayout(txt, 1)
         if info.ok:
-            toggle = PillRow([("on", "On", None), ("off", "Off", None)],
-                             "on" if on else "off")
-            toggle.changed.connect(
-                lambda v, pid=info.id: self._toggle(pid, v == "on"))
+            toggle = Switch(on)                      # as on the Plugins page
+            toggle.setToolTip("Switch this plugin on or off — applies at once")
+            toggle.changed.connect(lambda state, pid=info.id: self._toggle(pid, state))
             lay.addWidget(toggle)
         else:
             lay.addWidget(label("unavailable", "faint small"))

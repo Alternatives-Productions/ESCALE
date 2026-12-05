@@ -68,7 +68,7 @@ class WriteDialog(Modal):
             for f in res.files:
                 where = paths.contract(f, project.root) if project is not None else str(f)
                 row = label(where, "faint small")
-                row.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11.5px;')
+                row.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px;')
                 row.setWordWrap(True)
                 bl.addWidget(row)
             self.body.addWidget(box)
@@ -185,11 +185,11 @@ class DerivePage(PluginPage):
     # -- shell ---------------------------------------------------------------
 
     def crumbs(self) -> list[dict]:
-        items = super().crumbs()
         ent = self.win.entity
-        if ent is not None:
-            items.append({"label": ent.full_name, "icon": "cube" if ent.kind == "asset" else "clap"})
-        return items
+        if ent is None:
+            return [{"label": "No asset or shot selected", "quiet": True}]
+        return [{"label": ent.full_name if ent.kind == "shot" else ent.name,
+                 "icon": "cube" if ent.kind == "asset" else "clap"}]
 
     def refresh(self) -> None:
         ent = self.win.entity
@@ -231,7 +231,7 @@ class DerivePage(PluginPage):
         try:
             graph = Graph.load(path)
         except DeriveError as exc:
-            self.win.toast(str(exc))
+            self.win.toast(str(exc), kind="error")
             self.graph = self.history = self.report = None
             return
         self.graph = graph
@@ -457,7 +457,7 @@ class DerivePage(PluginPage):
         try:
             change(self.graph)
         except DeriveError as exc:
-            self.win.toast(exc.text)
+            self.win.toast(exc.text, kind="error")
             return False
         if not self.history.record(self.graph):
             return False
@@ -705,7 +705,7 @@ class DerivePage(PluginPage):
         try:
             planned = execute(report.cooker, targets, dry_run=True)
         except DeriveError as exc:
-            self.win.toast(str(exc))
+            self.win.toast(str(exc), kind="error")
             self._sync()
             return
         dlg = WriteDialog(self, planned, report.plans, project)

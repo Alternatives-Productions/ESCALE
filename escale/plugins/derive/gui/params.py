@@ -88,6 +88,13 @@ def _section(title: str) -> QVBoxLayout:
     return box
 
 
+class _HowTo:
+    """Whether the how-to list of the graph overview is unfolded (kept while
+    the app runs: the panel is rebuilt on every change)."""
+
+    shown = False
+
+
 class ChoiceButton(QPushButton):
     """A compact drop-down for a choice with many values."""
 
@@ -100,8 +107,8 @@ class ChoiceButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
             f"QPushButton {{ background: {theme.BG}; border: 1px solid {theme.LINE2};"
-            f"border-radius: 8px; padding: 6px 12px; text-align: left;"
-            f'font-family: "{theme.MONO}"; font-size: 12.5px; color: {theme.INK}; }}'
+            f"border-radius: {theme.RADIUS}px; padding: 6px 12px; text-align: left;"
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; color: {theme.INK}; }}'
             f"QPushButton:hover {{ border-color: {theme.MUTE}; }}")
         self.setText(_choice_text(value) + "   ▾")
         self.clicked.connect(self._open)
@@ -204,7 +211,28 @@ class ParamPanel(QWidget):
         lay.addLayout(sec)
         self._fill_status(self._status_box, graph, None, report, project)
 
-        sec = _section("How to")
+        # the "how to" list is one click away, behind a ? — a panel that
+        # always carried nine lines of instructions read as "this is hard"
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(18, 10, 18, 0)
+        how = btn("Hide the how-to" if _HowTo.shown else "How to use the graph", "help",
+                  sm=True, ghost=True)
+        how.setToolTip("The mouse and keyboard of the graph, in nine lines")
+        head_row.addWidget(how)
+        head_row.addStretch(1)
+        lay.addLayout(head_row)
+        how_box = QWidget()
+        sec = QVBoxLayout(how_box)
+        sec.setContentsMargins(18, 8, 18, 4)
+        sec.setSpacing(10)
+
+        def toggle(*_):
+            _HowTo.shown = not _HowTo.shown
+            how_box.setVisible(_HowTo.shown)
+            how.setText("Hide the how-to" if _HowTo.shown else "How to use the graph")
+
+        how.clicked.connect(toggle)
+        how_box.setVisible(_HowTo.shown)
         for line in ("Tab or right-click: search a node (ip = Import publish), Enter adds it",
                      "Drag from an output (right dot) to an input to link",
                      "Drag a linked input away to unlink it",
@@ -218,11 +246,12 @@ class ParamPanel(QWidget):
             row = label(line, "dim small")
             row.setWordWrap(True)
             sec.addWidget(row)
+        lay.addWidget(how_box)
         hint = label("Every change is saved in the graph file at once; nothing is "
                      "written to USD until you press Write.", "faint small")
         hint.setWordWrap(True)
-        sec.addWidget(hint)
-        lay.addLayout(sec)
+        hint.setContentsMargins(18, 10, 18, 4)
+        lay.addWidget(hint)
 
     # -- one node --------------------------------------------------------------
 
@@ -311,7 +340,7 @@ class ParamPanel(QWidget):
         row = QWidget()
         row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         row.setObjectName("dvLink")
-        row.setStyleSheet(f"#dvLink {{ background: {theme.PANEL2}; border-radius: 7px; }}")
+        row.setStyleSheet(f"#dvLink {{ background: {theme.PANEL2}; border-radius: {theme.RADIUS_SM}px; }}")
         rl = QHBoxLayout(row)
         rl.setContentsMargins(8, 3, 4, 3)
         rl.setSpacing(4)
@@ -321,7 +350,7 @@ class ParamPanel(QWidget):
         go.setCursor(Qt.CursorShape.PointingHandCursor)
         go.setStyleSheet(
             f'QPushButton {{ background: transparent; border: none; color: {theme.INK};'
-            f'font-family: "{theme.MONO}"; font-size: 12.5px; text-align: left; padding: 3px 2px; }}'
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; text-align: left; padding: 3px 2px; }}'
             f"QPushButton:hover {{ color: {theme.DANGER}; }}")
         go.clicked.connect(lambda _=False, s=src: self.node_clicked.emit(s))
         rl.addWidget(go, 1)
@@ -334,7 +363,7 @@ class ParamPanel(QWidget):
             b.setEnabled(enabled)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(f"QPushButton {{ background: transparent; border: none;"
-                            f"border-radius: 6px; }} QPushButton:hover {{ background: {theme.HOVER}; }}"
+                            f"border-radius: {theme.RADIUS_SM}px; }} QPushButton:hover {{ background: {theme.HOVER}; }}"
                             f"QPushButton:disabled {{ background: transparent; }}")
             b.clicked.connect(fn)
             rl.addWidget(b)
@@ -715,7 +744,7 @@ class ParamPanel(QWidget):
         lay.addWidget(w)
         where = paths.contract(plan.target, project.root) if project is not None else str(plan.target)
         p = label(_breakable(where), "faint small")
-        p.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 11px;')
+        p.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px;')
         p.setWordWrap(True)
         p.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(p)

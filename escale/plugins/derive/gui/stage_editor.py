@@ -160,7 +160,7 @@ class StageEditor(QFrame):
         self.tree.setMinimumHeight(240)
         self.tree.setStyleSheet(self.tree.styleSheet() +
                                 f"#dvStageTree {{ border: 1px solid {theme.LINE};"
-                                f"border-radius: 8px; background: {theme.BG}; }}")
+                                f"border-radius: {theme.RADIUS}px; background: {theme.BG}; }}")
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.moved.connect(lambda src, dst: self._add({"op": "move", "path": src, "to": dst}))
@@ -247,7 +247,7 @@ class StageEditor(QFrame):
             row = QWidget()
             row.setObjectName("dvEditRow")
             row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            row.setStyleSheet(f"#dvEditRow {{ background: {theme.PANEL2}; border-radius: 7px; }}")
+            row.setStyleSheet(f"#dvEditRow {{ background: {theme.PANEL2}; border-radius: {theme.RADIUS_SM}px; }}")
             rl = QHBoxLayout(row)
             rl.setContentsMargins(8, 3, 4, 3)
             rl.setSpacing(6)
@@ -262,7 +262,7 @@ class StageEditor(QFrame):
             x.setToolTip("Drop this edit")
             x.setCursor(Qt.CursorShape.PointingHandCursor)
             x.setStyleSheet(f"QPushButton {{ background: transparent; border: none;"
-                            f"border-radius: 6px; }} QPushButton:hover {{ background:"
+                            f"border-radius: {theme.RADIUS_SM}px; }} QPushButton:hover {{ background:"
                             f" {theme.HOVER}; }}")
             x.clicked.connect(lambda _=False, k=i: self._drop(k))
             rl.addWidget(x)

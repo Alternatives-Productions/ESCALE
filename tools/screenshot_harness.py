@@ -96,15 +96,32 @@ def main() -> None:
     shot("prod_activity")
     win.inspector.tab = "details"
 
-    # 5 — Media (a shot with renders)
+    # 4b — messages: a status change offers Undo; a failure is red and stays
+    win.nav, win.sel = {}, {"type": "dept", "dept": "model"}
+    win.set_status("model", None, "review")
+    shot("toast_undo")
+    win._toast._act.click()                # Undo: back to what it was
+    win.toast_error("Houdini could not get a license")
+    shot("toast_error")
+    win._toast.hide()
+
+    # 5 — Media (a shot with renders): identifiers closed, then one opened
     sh10 = next(s for s in win.pvm.shots if s.full_name == "sq0010_sh0010")
     win.select_entity(sh10)
     win.set_page("media")
     shot("media")
+    win.media_page.open_group(sh10.identifiers[0].name)
+    win.media_page.render_content()
+    shot("media_open")
 
-    # 6 — Export
+    # 6 — Export: products closed (each says when it last moved), then one opened
+    marine_x = next(a for a in win.pvm.assets if "spaceMarine" in a.full_name)
+    win.select_entity(marine_x)
     win.set_page("export")
     shot("export")
+    win.export_page.open_group(marine_x.products[0].name)
+    win.export_page.render_content()
+    shot("export_open")
 
     # 7 — Variables (a plugin page) and Protocol
     win.set_page("variables")
@@ -192,7 +209,7 @@ def main() -> None:
     dlg.grab().save(str(OUT / "v02_dialog_new_asset.png"))
     dlg.reject()
 
-    # 12b — the New Project dialog with the folder layout editor
+    # 12b — the New Project dialog: the three questions, then the folder tree
     from escale.gui.dialogs import NewProjectDialog
     dlg = NewProjectDialog(win, str(DEMO.parent))
     dlg.name.setText("Nebula")
@@ -200,6 +217,17 @@ def main() -> None:
     dlg.show()
     pump(app)
     dlg.grab().save(str(OUT / "v02_dialog_new_project.png"))
+    dlg.set_folders_shown(True)
+    pump(app)
+    dlg.grab().save(str(OUT / "v02_dialog_new_project_folders.png"))
+    dlg.reject()
+
+    # 12c — the keyboard shortcuts (F1)
+    from escale.gui import keys
+    dlg = keys.shortcuts_dialog(win)
+    dlg.show()
+    pump(app)
+    dlg.grab().save(str(OUT / "v02_dialog_shortcuts.png"))
     dlg.reject()
 
     # 13 — landing page (generative backdrop offscreen; video only live)

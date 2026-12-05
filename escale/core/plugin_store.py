@@ -25,9 +25,18 @@ there with the id of a built-in overrides the built-in (an update);
 uninstalling it brings the built-in back. A plugin is code: install only
 from sources you trust. Nothing here runs plugin code.
 
+**Updates.** A catalog may also say which ESCALE it was published with
+(``escale: {version, url}`` — ``build_catalog`` writes it). `find_updates`
+compares that, and the offers, with what is running: the application says
+at start when a newer ESCALE is out, or when a plugin that is switched on
+has a newer version.
+
 A catalog file::
 
     format: 1
+    escale:                    # optional: the ESCALE this catalog came with
+      version: 0.3.0
+      url: https://…/releases/latest
     plugins:
       - id: houdini
         name: Houdini
@@ -67,6 +76,8 @@ SETTING = "plugin_sources"
 # catalog file and one zip per plugin (built by tools/build_catalog.py)
 GITHUB_CATALOG = ("https://github.com/Alternatives-Productions/ESCALE/"
                   f"releases/latest/download/{CATALOG}")
+# where a newer ESCALE is fetched from (a catalog may give its own address)
+RELEASES_URL = "https://github.com/Alternatives-Productions/ESCALE/releases/latest"
 TIMEOUT = 15                       # seconds, per download
 USER_AGENT = "ESCALE-plugin-manager"
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -135,6 +146,8 @@ class SourceResult:
     location: str
     offers: list = field(default_factory=list)
     error: str = ""
+    app_version: str = ""             # the ESCALE its catalog was published with, or ""
+    app_url: str = ""                 # where to get it
 
 
 def _get(url: str) -> bytes:
@@ -174,6 +187,28 @@ def _offers_from_catalog(text: str, location: str, base: str) -> list[Offer]:
     return offers
 
 
+def _app_from_catalog(text: str) -> tuple[str, str]:
+    """``(version, url)`` of the ESCALE a catalog says it came with — two
+    empty strings when it does not say (or says it badly)."""
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return "", ""
+    app = data.get("escale") if isinstance(data, dict) else None
+    if not isinstance(app, dict):
+        return "", ""
+    version = str(app.get("version", "") or "").strip()
+    url = str(app.get("url", "") or "").strip()
+    if not re.match(r"^\d+(\.\d+)*", version):
+        return "", ""
+    return version, url if url.startswith("https://") else ""
+
+
+def _read_catalog(result: SourceResult, text: str, base: str) -> None:
+    result.offers = _offers_from_catalog(text, result.location, base)
+    result.app_version, result.app_url = _app_from_catalog(text)
+
+
 def read_source(location: str) -> SourceResult:
     """What *location* offers. Never raises: a problem is the result's
     ``error`` (the page shows it on the source)."""
@@ -186,19 +221,17 @@ def read_source(location: str) -> SourceResult:
             else:
                 catalog = location.rstrip("/") + "/" + CATALOG
             base = catalog.rsplit("/", 1)[0] + "/"       # zips sit beside it
-            result.offers = _offers_from_catalog(_get(catalog).decode("utf-8"), location, base)
+            _read_catalog(result, _get(catalog).decode("utf-8"), base)
             return result
         folder = Path(location).expanduser()
         if folder.is_file():                       # a catalog file given directly
-            result.offers = _offers_from_catalog(folder.read_text(encoding="utf-8"),
-                                                 location, str(folder.parent))
+            _read_catalog(result, folder.read_text(encoding="utf-8"), str(folder.parent))
             return result
         if not folder.is_dir():
             result.error = "folder not found"
             return result
         if (folder / CATALOG).is_file():
-            result.offers = _offers_from_catalog((folder / CATALOG).read_text(encoding="utf-8"),
-                                                 location, str(folder))
+            _read_catalog(result, (folder / CATALOG).read_text(encoding="utf-8"), str(folder))
             return result
         for info in core_plugins.discover([folder]):    # plain plugin folders
             if not info.ok:
@@ -263,6 +296,50 @@ def rows(installed, results) -> list[Row]:
                 row.offer = offer
     return sorted(by_id.values(),
                   key=lambda r: (r.installed is None, r.name.lower()))
+
+
+# -- what is new ------------------------------------------------------------------------
+
+@dataclass
+class Updates:
+    """What the sources publish that is newer than what is running."""
+    app_version: str = ""             # a newer ESCALE, or ""
+    app_url: str = ""                 # its release page
+    current: str = ""                 # the ESCALE that is running
+    plugins: list = field(default_factory=list)      # the Rows to update
+
+    def __bool__(self) -> bool:
+        return bool(self.app_version or self.plugins)
+
+    def message(self) -> str:
+        """One line for the message shown at start."""
+        parts = []
+        if self.app_version:
+            parts.append(f"ESCALE {self.app_version} is available")
+        if self.plugins:
+            shown = [f"{r.name} {r.offer.version}" for r in self.plugins[:3]]
+            more = len(self.plugins) - len(shown)
+            names = ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+            parts.append(("Plugin update: " if len(self.plugins) == 1
+                          else "Plugin updates: ") + names)
+        return " · ".join(parts)
+
+
+def find_updates(installed, results, current_version: str, using=None) -> Updates:
+    """Compare what the sources publish (*results*, from `read_all`) with
+    what is running: the newest ESCALE a catalog names, when it is newer
+    than *current_version*, and the installed plugins a source has a newer
+    version of — only those in *using* (the ids switched on) when given: a
+    plugin that is off is not worth a message."""
+    out = Updates(current=str(current_version or ""))
+    for res in results:
+        if res.app_version and version_key(res.app_version) > version_key(
+                out.app_version or current_version):
+            out.app_version, out.app_url = res.app_version, res.app_url or RELEASES_URL
+    for row in rows(installed, results):
+        if row.state == "update" and (using is None or row.id in using):
+            out.plugins.append(row)
+    return out
 
 
 # -- installing ------------------------------------------------------------------------
@@ -360,11 +437,16 @@ def uninstall(info) -> None:
 
 # -- making a catalog ----------------------------------------------------------------
 
-def build_catalog(plugin_dirs, out_dir: Path) -> Path:
+def build_catalog(plugin_dirs, out_dir: Path, app_version: str | None = None) -> Path:
     """Zip each plugin folder into *out_dir* and write the catalog file
     beside the zips — for a GitHub release or a studio share. An
     ``icon.svg`` is copied into the catalog (``icon_svg``) so the page can
-    show it before download. Returns the catalog file."""
+    show it before download. The catalog also names the ESCALE it is
+    published with (*app_version*, by default the one running this), which
+    is how an older ESCALE learns a newer one is out. Returns the catalog
+    file."""
+    if app_version is None:
+        from escale import __version__ as app_version
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     entries = []
@@ -391,6 +473,9 @@ def build_catalog(plugin_dirs, out_dir: Path) -> Path:
         entries.append({k: v for k, v in entry.items() if v not in ("", None)})
     catalog = out_dir / CATALOG
     catalog.write_text("# ESCALE plugin catalog (tools/build_catalog.py)\n" +
-                       yaml.safe_dump({"format": FORMAT, "plugins": entries},
+                       yaml.safe_dump({"format": FORMAT,
+                                       "escale": {"version": str(app_version),
+                                                  "url": RELEASES_URL},
+                                       "plugins": entries},
                                       sort_keys=False, allow_unicode=True), encoding="utf-8")
     return catalog

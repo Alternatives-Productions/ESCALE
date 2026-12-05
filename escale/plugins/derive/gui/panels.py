@@ -54,11 +54,11 @@ def notice(icon_name: str, text: str, title: str = "", width: int = 380) -> QWid
     ico.setPixmap(icons.icon_pixmap(icon_name, theme.FAINT, 24))
     ico.setFixedSize(52, 52)
     ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    ico.setStyleSheet(f"background: {theme.PANEL2}; border-radius: 13px;")
+    ico.setStyleSheet(f"background: {theme.PANEL2}; border-radius: {theme.RADIUS_LG}px;")
     lay.addWidget(ico, 0, Qt.AlignmentFlag.AlignHCenter)
     if title:
         t = label(title)
-        t.setStyleSheet("font-size: 18px; font-weight: 800;")
+        t.setStyleSheet(f"font-size: {theme.FS_LG}px; font-weight: 700;")
         lay.addWidget(t, 0, Qt.AlignmentFlag.AlignHCenter)
     msg = label(text, "dim")
     msg.setWordWrap(True)
@@ -105,20 +105,20 @@ def _tree(name: str, headers: list[str], decorated: bool = True, cls=QTreeWidget
     tree.header().setStretchLastSection(True)
     tree.header().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     tree.setStyleSheet(
-        f"#{name} {{ background: {theme.PANEL}; border: none; font-size: 12.5px;"
+        f"#{name} {{ background: {theme.PANEL}; border: none; font-size: {theme.FS_MD}px;"
         f"alternate-background-color: {theme.PANEL}; }}"
         f"#{name}::item {{ height: 24px; color: {theme.INK}; border: none; padding-right: 8px; }}"
         f"#{name}::item:hover {{ background: {theme.HOVER}; }}"
         f"#{name}::item:selected {{ background: {theme.SELECT}; color: {theme.INK}; }}"
         f"#{name} QHeaderView::section {{ background: {theme.PANEL2}; color: {theme.FAINT};"
         f"border: none; border-bottom: 1px solid {theme.LINE}; padding: 5px 8px;"
-        f"font-size: 10.5px; font-weight: 700; }}")
+        f"font-size: {theme.FS_XS}px; font-weight: 700; }}")
     return tree
 
 
 def _mono() -> QFont:
     f = QFont(theme.MONO)
-    f.setPixelSize(12)
+    f.setPixelSize(theme.FS_SM)
     return f
 
 
@@ -348,7 +348,7 @@ class BottomPane(QWidget):
             return
         mono = _mono()
         bold = QFont(theme.SANS)
-        bold.setPixelSize(11)
+        bold.setPixelSize(theme.FS_XS)
         bold.setWeight(QFont.Weight.Bold)
 
         def group(title: str, count: int | None = None) -> QTreeWidgetItem:

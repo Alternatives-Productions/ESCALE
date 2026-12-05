@@ -73,6 +73,9 @@ class _AppFlow:
         self.window = MainWindow(project, core_user.load())
         self.window.home_requested.connect(self.show_landing)
         self.window.show()
+        # a little message when a newer ESCALE or plugin is out (once per launch)
+        from qtpy.QtCore import QTimer
+        QTimer.singleShot(1500, self.window.check_updates)
         if self.landing is not None:
             self.landing.close()
             self.landing = None
@@ -102,6 +105,9 @@ def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
     core_plugins.ensure_user_dir()   # ~/.config/escale/plugins + README
     base = float(settings.get("preferences", {}).get("text_size", 14.5))
     theme.apply(app, base)           # style, palette, fonts, stylesheet
+    from escale.gui import keys, motion
+    motion.set_enabled(bool(settings.get("preferences", {}).get("motion", True)))
+    keys.install(app)                # the focus ring, Enter on the focused button
 
     flow = _AppFlow()
     project = None

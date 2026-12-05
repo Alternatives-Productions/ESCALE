@@ -55,10 +55,10 @@ class VarRow(QFrame):
         lay.addWidget(ico)
         key = ElidedLabel(f"${var.key}")
         key.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: 12.5px; font-weight: 600;')
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; font-weight: 600;')
         lay.addWidget(key, 13)
         value = ElidedLabel(var.value)
-        value.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: 12.5px;')
+        value.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px;')
         lay.addWidget(value, 16)
         scope_host = QWidget()
         sl = QHBoxLayout(scope_host)
@@ -139,10 +139,7 @@ class VariablesPage(QWidget):
         self.render_content()
 
     def render(self) -> None:
-        self.pathbar.set_crumbs([
-            {"label": self.win.pvm.name, "icon": "home"},
-            {"label": "Variables", "icon": "var"},
-        ])
+        self.pathbar.set_crumbs([{"label": "Variables", "icon": "var"}])
         self.render_content()
 
     def render_content(self) -> None:
@@ -178,7 +175,7 @@ class VariablesPage(QWidget):
         table.setObjectName("card")
         table.setStyleSheet(
             f"#card {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
-            f"border-radius: 12px; }}")
+            f"border-radius: {theme.RADIUS_LG}px; }}")
         tl = QVBoxLayout(table)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(0)
@@ -187,7 +184,7 @@ class VariablesPage(QWidget):
         headr.setFixedHeight(38)
         headr.setStyleSheet(
             f"background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE};"
-            f"border-top-left-radius: 12px; border-top-right-radius: 12px;")
+            f"border-top-left-radius: {theme.RADIUS_LG}px; border-top-right-radius: {theme.RADIUS_LG}px;")
         hl = QHBoxLayout(headr)
         hl.setContentsMargins(16, 0, 16, 0)
         hl.setSpacing(12)
@@ -264,9 +261,9 @@ class VariablesPage(QWidget):
             for key in used:
                 chip = QLabel(tpls[key]["label"].lower())
                 chip.setStyleSheet(
-                    f'font-family: "{theme.MONO}"; font-size: 11px;'
+                    f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px;'
                     f"color: {theme.MUTE}; background: {theme.PANEL2};"
-                    f"border-radius: 6px; padding: 3px 8px;")
+                    f"border-radius: {theme.RADIUS_SM}px; padding: 3px 8px;")
                 chips.addWidget(chip)
         else:
             chips.addWidget(label("no template uses it", "faint small"))
