@@ -12,8 +12,11 @@ page shows its selected line instead (set the ``ring`` property to
 **Enter presses the button that has the keyboard** (Qt only does that
 inside dialogs, where `Modal` already decides).
 
-**The shortcuts** live in `MainWindow` (`_bind_keys`); `SHORTCUTS` below is
-the list shown by F1 — keep the two in step.
+**The hotkeys** live in `MainWindow` (`_bind_keys`) and in the pages
+(`widgets.ListKeys`); `HOTKEYS` below is the written list of every one of
+them, by where it works — shown in *Settings → User → Hotkeys* and by F1.
+Keep it in step with the code: it is not generated from the bindings. A
+plugin adds its own with a ``HOTKEYS`` list in its ``plugin.py``.
 """
 
 from __future__ import annotations
@@ -25,23 +28,74 @@ from qtpy.QtWidgets import (QAbstractScrollArea, QApplication, QDialog, QHBoxLay
 
 from escale.gui import motion, theme
 
-# (keys, what they do) — the sheet behind F1, in the order people look for them
-SHORTCUTS = [
-    ("/  or  Ctrl+K", "Search the page"),
-    ("Ctrl+S", "Save a version"),
-    ("Ctrl+1 … 9", "Go to a tab"),
-    ("Alt+Up  /  Alt+Down", "Previous / next asset or shot"),
-    ("Up  /  Down", "Move in the list"),
-    ("Right  /  Left", "Unfold / fold the line"),
-    ("Enter", "Open what is selected"),
-    ("Backspace", "Up one level"),
-    ("Menu key  or  Shift+F10", "The menu of the selected line"),
-    ("Tab  /  Shift+Tab", "From one control to the next"),
-    ("F5", "Refresh — read the project from disk again"),
-    ("Ctrl+,", "Settings"),
-    ("Esc", "Close a dialog or a panel, leave Settings"),
-    ("F1", "This list"),
+# Every hotkey of ESCALE, by where it works: (where, [(keys, what)]). *keys*
+# in round brackets are ways to do the same thing ("/" or "Ctrl+K"); in
+# square brackets they are keys that each do their part (Up, Down).
+HOTKEYS = [
+    ("Everywhere", [
+        (("/", "Ctrl+K"), "Search the page"),
+        (("Ctrl+1 … 9",), "Go to a tab (Production, Export, Media, then the plugins' tabs)"),
+        (["Alt+Down", "Alt+Up"], "Next / previous asset or shot"),
+        (("F5",), "Refresh — read the project from disk again"),
+        (("Ctrl+,",), "Settings"),
+        (("Esc",), "Leave the search field · leave Settings or Plugins · up one level"),
+        (("F1",), "The list of hotkeys"),
+        (["Tab", "Shift+Tab"], "From one control to the next (a ring shows where)"),
+        (("Enter", "Space"), "Press the button that has the ring"),
+    ]),
+    ("Production", [
+        (("Ctrl+S",), "Save a version of the task in hand"),
+        (("Backspace",), "Up one level (files → tasks → departments)"),
+    ]),
+    ("In a list — departments, tasks, files, products, media", [
+        (["Up", "Down"], "Move the selection"),
+        (("Right",), "Unfold the line (on the newest version: its older versions)"),
+        (("Left",), "Fold it — or, with nothing to fold, go to the line it belongs to"),
+        (("Enter",), "Open: go into the folder, open the file, play the media"),
+        (("Menu key", "Shift+F10"), "The menu of the selected line (its \u201c…\u201d)"),
+        (["Page Up", "Page Down"], "Scroll a page (Production)"),
+    ]),
+    ("In a grid of cards — files as cards, Library, Plugins", [
+        (["Up", "Down", "Left", "Right"], "Move from card to card"),
+        (("Enter",), "Open the card"),
+    ]),
+    ("In the left panel", [
+        (["Up", "Down"], "Move along the tree"),
+        (["Right", "Left"], "Unfold / fold a folder or a sequence"),
+        (("Enter", "Space"), "Pick the asset or shot — or fold the folder"),
+        (("Menu key",), "The menu of a folder"),
+    ]),
+    ("In a dialog", [
+        (("Enter",), "Approve — press the red button, when it can be pressed"),
+        (("Esc",), "Cancel"),
+    ]),
 ]
+
+
+def hotkeys(window=None) -> list:
+    """Every hotkey, by where it works: ESCALE's own (`HOTKEYS`), then one
+    block per plugin that is on and lists its own (``HOTKEYS = [(keys, what),
+    …]`` in its ``plugin.py``; *keys* a text or a tuple of texts)."""
+    out = [(where, list(rows)) for where, rows in HOTKEYS]
+    if window is None:
+        return out
+    names = {info.id: info.name for info in getattr(window, "plugins", [])}
+    for plugin_id, module in getattr(window, "plugin_modules", {}).items():
+        rows = []
+        try:
+            for entry in getattr(module, "HOTKEYS", None) or []:
+                key, what = entry
+                rows.append(((key,) if isinstance(key, str) else key, str(what)))
+        except (TypeError, ValueError):      # a plugin's list written wrong: skip it
+            continue
+        if rows:
+            out.append((names.get(plugin_id, plugin_id), rows))
+    return out
+
+
+# the same list, flat (older name; one text per line)
+SHORTCUTS = [(("  /  " if isinstance(k, list) else "  or  ").join(k), what)
+             for _where, rows in HOTKEYS for k, what in rows]
 
 GAP = 3          # px between a control and its ring
 _TEXT = (QLineEdit, QTextEdit, QPlainTextEdit)
@@ -221,28 +275,58 @@ def typing(widget=None) -> bool:
     widget = widget or QApplication.focusWidget()
     return isinstance(widget, _TEXT)
 
+def key_chips(alternatives) -> QWidget:
+    """The keys of one hotkey as small key caps: ``/`` or ``Ctrl+K`` for two
+    ways to do one thing (a tuple), ``Up`` ``Down`` side by side for keys
+    that each do their part (a list)."""
+    from escale.gui.widgets import Tag
+
+    host = QWidget()
+    lay = QHBoxLayout(host)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
+    for i, text in enumerate(alternatives):
+        if i and not isinstance(alternatives, list):
+            sep = QLabel("or")
+            sep.setStyleSheet(f"color: {theme.FAINT}; font-size: {theme.FS_SM}px;")
+            lay.addWidget(sep)
+        lay.addWidget(Tag(str(text), theme.INK, mono=True))
+    lay.addStretch(1)
+    return host
+
+
+def hotkey_rows(layout, window=None, key_width: int = 250) -> None:
+    """Fill *layout* with the whole list (`hotkeys`): a small title per
+    place, then one line per hotkey — its keys, what it does."""
+    for where, rows in hotkeys(window):
+        title = QLabel(where.upper())
+        title.setProperty("cls", "sec-title")
+        title.setContentsMargins(0, 10, 0, 2)
+        layout.addWidget(title)
+        for alternatives, what in rows:
+            row = QWidget()
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 3, 0, 3)
+            lay.setSpacing(14)
+            chips = key_chips(alternatives)
+            chips.setFixedWidth(key_width)
+            lay.addWidget(chips)
+            text = QLabel(what)
+            text.setWordWrap(True)
+            text.setStyleSheet(f"color: {theme.MUTE};")
+            lay.addWidget(text, 1)
+            layout.addWidget(row)
+
 
 def shortcuts_dialog(parent):
-    """The sheet behind F1: every shortcut, one line each."""
+    """The sheet behind F1: every hotkey, by where it works."""
     from escale.gui.dialogs import Modal
     from escale.gui.widgets import btn
 
-    dlg = Modal(parent, "Keyboard shortcuts", "Help")
-    dlg.body.setSpacing(6)
-    for keys, what in SHORTCUTS:
-        row = QWidget()
-        lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, 2, 0, 2)
-        lay.setSpacing(12)
-        key = QLabel(keys)
-        key.setFixedWidth(190)
-        key.setStyleSheet(
-            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.INK};')
-        lay.addWidget(key)
-        text = QLabel(what)
-        text.setStyleSheet(f"color: {theme.MUTE};")
-        lay.addWidget(text, 1)
-        dlg.body.addWidget(row)
+    dlg = Modal(parent, "Hotkeys", "Help", wide=True)
+    dlg.setFixedWidth(640)
+    dlg.body.setSpacing(2)
+    hotkey_rows(dlg.body, parent if hasattr(parent, "plugin_modules") else None)
     close = btn("Close", ghost=True)
     close.clicked.connect(dlg.accept)
     dlg.foot.addWidget(close)

@@ -30,7 +30,7 @@ from qtpy.QtWidgets import (
 
 from escale.gui import icons, theme
 from escale.core.publish import products_for
-from escale.gui.browser import DATE_FMT, _global_pos, crumb_name, cap
+from escale.gui.browser import _global_pos, crumb_name, cap
 from escale.gui.viewmodel import file_formats
 from escale.gui.widgets import (
     OlderRow,
@@ -51,6 +51,7 @@ from escale.gui.widgets import (
     label,
     mark_selected,
     more_spacer,
+    share_cell,
     edge,
     LatestTag,
     PathBar,
@@ -71,6 +72,7 @@ _FMT_NAMES = {"usd": "USD", "abc": "ABC", "exr": "EXR", "tex": "TEX",
 _COLUMNS = (("TYPE", 96), ("NOTE", 0), ("DATE", 108), ("BY", 132))
 # the room, right of a closed product's date, that lines it up under DATE
 _DATE_TRAIL = dict(_COLUMNS)["BY"] + 16
+VERSION_MIN = 224          # the VERSION cell: a version, LATEST and PUBLISH side by side
 _ROW_MARGINS = (38, 0, 16, 0)
 _ROW_SPACING = 12
 
@@ -127,7 +129,9 @@ class VersionRow(DragOut, HoverMore, QFrame):
         name_host.setLayout(name_wrap)
         n = len(info.files)
         name_host.setToolTip(f"{n} file{'s' if n != 1 else ''} in {info.path}")
-        lay.addWidget(name_host, 14)
+        # the same share and floor as the VERSION title: TYPE and NOTE then
+        # start under theirs
+        lay.addWidget(share_cell(name_host, VERSION_MIN), 14)
 
         # TYPE — read from the published files themselves, not the product
         fmt_host = QWidget()
@@ -462,14 +466,14 @@ class ExportPage(ListKeys, QWidget):
         # same margins as the rows, plus the 16px icon + spacing before VERSION
         hl.setContentsMargins(_ROW_MARGINS[0] + 16 + _ROW_SPACING, 0, _ROW_MARGINS[2], 0)
         hl.setSpacing(_ROW_SPACING)
-        hl.addWidget(label("VERSION", "sec-title"), 14)
+        hl.addWidget(share_cell(label("VERSION", "sec-title"), VERSION_MIN), 14)
         for text, width in _COLUMNS:
             col = label(text, "sec-title")
             if width:
                 col.setFixedWidth(width)
                 hl.addWidget(col)
             else:
-                hl.addWidget(col, 30)
+                hl.addWidget(share_cell(col), 30)       # NOTE: as the rows' note cell
         hl.addWidget(more_spacer())              # above the rows' "…" buttons
         tl.addWidget(head)
 
@@ -496,7 +500,14 @@ class ExportPage(ListKeys, QWidget):
             tl.addWidget(gh)
             if not open_:
                 continue
-            def add_row(info, p=p):
+            # in view: the latest, the PUBLISH-tagged ones (what is in use)
+            # and the selected one; the rest of the history folds
+            picked = self.sel_version if cur is p else None
+            shown_v, older = fold(list(reversed(p.versions)),
+                                  lambda i: i.published or i.version == picked)
+            opened = p.name in self._older_open
+
+            def add_row(info, p=p, older=older, opened=opened):
                 selected = (cur is p and self.sel_header != p.name
                             and (self.sel_version == info.version or
                                  (self.sel_version is None and info is p.latest)))
@@ -507,19 +518,20 @@ class ExportPage(ListKeys, QWidget):
                     lambda inf=info: self.open_requested.emit(str(inf.path)))
                 row.menu_requested.connect(
                     lambda pos, pr=p, inf=info: self._version_menu(pos, vm, pr, inf))
+                # the keyboard: Right on the newest version unfolds the older
+                # ones (Left folds them); Left elsewhere goes to the product's line
+                newest = bool(older) and info is p.latest
                 self.key_row(row, lambda pr=p, inf=info: self._select(pr, inf), selected,
-                             open_=lambda inf=info: self.open_requested.emit(str(inf.path)))
+                             open_=lambda inf=info: self.open_requested.emit(str(inf.path)),
+                             toggle=(lambda name=p.name, o=opened: self._toggle_older(name, not o))
+                             if newest else None,
+                             is_open=opened if newest else None,
+                             parent=lambda name=p.name: self._select_header(name))
                 tl.addWidget(row)
 
-            # in view: the latest, the PUBLISH-tagged ones (what is in use)
-            # and the selected one; the rest of the history folds
-            picked = self.sel_version if cur is p else None
-            shown_v, older = fold(list(reversed(p.versions)),
-                                  lambda i: i.published or i.version == picked)
             for info in shown_v:
                 add_row(info)
             if older:
-                opened = p.name in self._older_open
                 fold_row = OlderRow(len(older), opened, indent=_ROW_MARGINS[0])
                 fold_row.toggled.connect(lambda o, name=p.name: self._toggle_older(name, o))
                 tl.addWidget(fold_row)

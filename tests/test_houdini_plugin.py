@@ -184,3 +184,54 @@ def test_houdini_manifest_ships():
     found = {p.id: p for p in plugins.discover([repo_catalog()])}
     assert found["houdini"].ok and found["houdini"].order < found["macro"].order
     assert "houdini" not in {p.id for p in plugins.discover([plugins.builtin_dir()])}
+
+
+# -- HDA folders and variables for the Houdini ESCALE starts ---------------------------------
+
+def test_hda_folders_are_the_projects_then_the_users_and_only_real_ones(tmp_path):
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    assert hou_app.hda_dirs(project, {}) == [] or all(d.is_dir() for d in hou_app.hda_dirs(project, {}))
+    project_hda = project.pipeline_dir / hou_app.HDA_DIR
+    project_hda.mkdir(parents=True, exist_ok=True)
+    mine = tmp_path / "my_hdas"
+    mine.mkdir()
+    settings = {hou_app.HDA_SETTING: [str(mine), str(tmp_path / "gone"), str(mine), "  "]}
+    assert hou_app.hda_dirs(project, settings) == [project_hda, mine]
+    (mine / "tool.hdanc").write_text("x")
+    (mine / "notes.txt").write_text("x")
+    (project_hda / "ADP_sop_wheat.1.0.hda").write_text("x")
+    assert [f.name for f in hou_app.hda_files([project_hda, mine])] == [
+        "ADP_sop_wheat.1.0.hda", "tool.hdanc"]
+
+
+def test_the_hda_search_path_is_added_to_never_replaced():
+    sep = os.pathsep
+    assert hou_app.otl_scan_path(["/proj/HDA", "/mine"]) == sep.join(["/proj/HDA", "/mine", "&"])
+    kept = hou_app.otl_scan_path(["/mine"], f"/studio/otls{sep}&{sep}/mine")
+    assert kept.split(sep) == ["/mine", "/studio/otls", "&"]       # what was there stays; & last
+
+
+def test_a_houdini_started_from_escale_gets_variables_context_and_hda_folders(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("ESCALE_USER_CONFIG", str(tmp_path / "s.yaml"))
+    monkeypatch.setenv("HOUDINI_OTLSCAN_PATH", "/studio/otls")
+    (info,) = [p for p in plugins.discover([repo_catalog()]) if p.id == "houdini"]
+    plugin = plugins.load_module(info)
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    project.config["variables"] = {"STUDIO_LUTS": {"value": "$PROJECT_ROOT/luts"}}
+    (project.pipeline_dir / "HDA").mkdir(parents=True, exist_ok=True)
+    mine = tmp_path / "my_hdas"
+    mine.mkdir()
+    asset = Asset.create(project, "char", "hero")
+    scene = save_version(asset, "modeling", "main", ".hip")
+    window = SimpleNamespace(pvm=SimpleNamespace(project=project),
+                             user_settings={"login": "me", "houdini_hda_dirs": [str(mine)]})
+    env = plugin._scene_env(window, scene)
+    assert env["ESCALE_ENTITY"] == asset.full_name and env["ESCALE_DEPARTMENT"] == "modeling"
+    assert env["ESCALE_FPS"] == "24" and env["ESCALE_USER"] == "me"
+    assert env["STUDIO_LUTS"] == f"{project.root}/luts"
+    assert env["ESCALE_PROJECT"] == project.root.as_posix()     # the folder, not the name
+    assert env["HOUDINI_OTLSCAN_PATH"].split(os.pathsep) == [
+        (project.pipeline_dir / "HDA").as_posix(), mine.as_posix(), "/studio/otls", "&"]

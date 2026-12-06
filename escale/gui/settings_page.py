@@ -9,7 +9,6 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QScrollArea,
@@ -32,7 +31,6 @@ from escale.gui.widgets import (
     Avatar,
     btn,
     clear_layout,
-    hline,
     label,
     PathBar,
     swap_widget,
@@ -40,6 +38,7 @@ from escale.gui.widgets import (
 
 _SUBS = {
     "profile": "Profile", "apps": "Applications", "prefs": "Preferences",
+    "hotkeys": "Hotkeys",
     "plugins": "Plugins",
     "general": "General", "folders": "Folder structure",
 }
@@ -155,6 +154,9 @@ class SettingsPage(QWidget):
             "email": us.get("email", ""),
             "role": us.get("role", ""),
             "dcc": dict(us.get("dcc", {})),
+            # the user's own HDA folders, added to Houdini's (the Houdini plugin)
+            "houdini_hda_dirs": [str(p) for p in (us.get("houdini_hda_dirs") or [])
+                                 if str(p).strip()],
             "preferences": dict(us.get("preferences", {})),
             # every discovered plugin resolved to its current switch, so a
             # save writes explicit values and a broken manifest keeps its state
@@ -186,9 +188,11 @@ class SettingsPage(QWidget):
             self._render_profile()
         elif self.sub == "apps":
             self._render_apps()
+        elif self.sub == "hotkeys":
+            self._render_hotkeys()
         else:
             self._render_prefs()
-        swap_widget(self.scroll, host)
+        swap_widget(self.scroll, host, key=(self.cat, self.sub))
 
     def _render_nav(self) -> None:
         clear_layout(self._nav)
@@ -196,7 +200,7 @@ class SettingsPage(QWidget):
                 # plugins are not here: their one door is the plug button of
                 # the left panel
                 ("user", "USER", [("profile", "user"), ("apps", "cube"),
-                                  ("prefs", "gear")]),
+                                  ("prefs", "gear"), ("hotkeys", "keyboard")]),
                 ("project", "PROJECT", [("general", "info"), ("folders", "folder")])):
             box = QVBoxLayout()
             box.setSpacing(2)
@@ -501,6 +505,51 @@ class SettingsPage(QWidget):
             row.addWidget(browse)
             sec.addWidget(_field(name, self._wrap(row)))
         self._content.addLayout(sec)
+        self._render_hda_dirs()
+
+    def _render_hda_dirs(self) -> None:
+        """Houdini: the user's own HDA folders. They are **added** to what
+        Houdini already loads — its own folders, its preferences, the
+        project's ``<pipeline>/HDA`` — never put in their place."""
+        dirs = self._user.setdefault("houdini_hda_dirs", [])
+        sec = _section("Houdini — your HDA folders")
+        hint = label(
+            "Folders holding your own digital assets (.hda). They are added to what "
+            "Houdini already loads — its own, and the project's HDA folder — "
+            "nothing is replaced. Used by the next Houdini started from ESCALE.", "dim")
+        hint.setWordWrap(True)
+        sec.addWidget(hint)
+        for index, folder in enumerate(dirs):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            edit = line_edit(text=folder, mono=True)
+            edit.textChanged.connect(lambda t, i=index: dirs.__setitem__(i, t.strip()))
+            row.addWidget(edit, 1)
+            if not Path(folder).expanduser().is_dir():
+                gone = label("not found", "small")
+                gone.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
+                row.addWidget(gone)
+            drop = btn("Remove", "x", sm=True)
+            drop.clicked.connect(lambda _=False, i=index: self._remove_hda_dir(i))
+            row.addWidget(drop)
+            sec.addWidget(self._wrap(row))
+        add = btn("Add a folder…", "plus")
+        add.clicked.connect(lambda *_: self._add_hda_dir())
+        sec.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
+        self._content.addLayout(sec)
+
+    def _add_hda_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "A folder of Houdini digital assets",
+                                                str(Path.home()))
+        if path and path not in self._user["houdini_hda_dirs"]:
+            self._user["houdini_hda_dirs"].append(path)
+            self.render()
+
+    def _remove_hda_dir(self, index: int) -> None:
+        dirs = self._user["houdini_hda_dirs"]
+        if 0 <= index < len(dirs):
+            del dirs[index]
+            self.render()
 
     def _browse(self, key: str, edit) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Locate executable")
@@ -555,6 +604,19 @@ class SettingsPage(QWidget):
         browse.clicked.connect(lambda _=False, e=folder: self._browse_dir(e))
         row.addWidget(browse)
         sec.addWidget(_field("Protocol folder", self._wrap(row), "blank = built-in"))
+        self._content.addLayout(sec)
+
+    def _render_hotkeys(self) -> None:
+        """Every hotkey of ESCALE, by where it works — and those of the
+        plugins that are on. The list is `keys.hotkeys`; F1 shows the same."""
+        from escale.gui import keys
+
+        sec = _section("Hotkeys")
+        hint = label("Every hotkey, by where it works. Press F1 anywhere for this list. "
+                     "They cannot be changed yet.", "dim")
+        hint.setWordWrap(True)
+        sec.addWidget(hint)
+        keys.hotkey_rows(sec, self.win)
         self._content.addLayout(sec)
 
     def _browse_dir(self, edit) -> None:

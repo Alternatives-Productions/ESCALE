@@ -146,21 +146,45 @@ def preset_items(window, dept: str, task: str) -> list:
 
 
 def _scene_env(window, path) -> dict:
-    """The environment of the Houdini being opened: the scene's **context**
-    (``ESCALE_PROJECT``, ``ESCALE_ENTITY``, ``ESCALE_DEPARTMENT``,
-    ``ESCALE_TASK``… — ``core/context.py``), read from where the scene is.
-    The ESCALE nodes use it to import and write at the right place."""
+    """The environment of the Houdini being opened. Three things, each
+    added to what the machine already has:
+
+    - the **variables** of the Variables page (``core/variables.py``): the
+      pipeline's own as ``$ESCALE_FPS``, ``$ESCALE_RES_W``…, the ones the
+      user created under their own name (``$STUDIO_LUTS``);
+    - the scene's **context** (``ESCALE_PROJECT``, ``ESCALE_ENTITY``,
+      ``ESCALE_DEPARTMENT``, ``ESCALE_TASK``… — ``core/context.py``), read
+      from where the scene is. The ESCALE nodes use it to import and write
+      at the right place;
+    - the **HDA folders**: the project's ``<pipeline>/HDA`` and the user's
+      own (Settings → User → Applications), added to Houdini's search path."""
+    import os
+
     from escale.core import context as core_context
+    from escale.core import variables as core_variables
 
     try:
         project = window.pvm.project
     except AttributeError:
         project = None
+    settings = getattr(window, "user_settings", None) or {}
+    env: dict = {}
+    export = getattr(core_variables, "environment", None)      # ESCALE 0.2.1 and later
+    if callable(export):
+        try:
+            env.update(export(project, settings))
+        except Exception:
+            log.debug("variables not exported", exc_info=True)
     try:
-        return core_context.environment(path, project)
+        env.update(core_context.environment(path, project))
     except Exception:
         log.debug("no context for %s", path, exc_info=True)
-        return {}
+    folders = houdini_app.hda_dirs(project, settings)
+    if folders:
+        current = env.get(houdini_app.OTL_SCAN) or os.environ.get(houdini_app.OTL_SCAN, "")
+        env[houdini_app.OTL_SCAN] = houdini_app.otl_scan_path(folders, current)
+        log.debug("HDA folders added: %s", ", ".join(str(f) for f in folders))
+    return env
 
 
 def open_in_houdini(window, path) -> bool:

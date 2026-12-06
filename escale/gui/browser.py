@@ -1,8 +1,10 @@
 """Production page — breadcrumb path bar + folder-style drill-down:
 
 entity → departments (list, expandable) → tasks (list) → scene files
-(list / grid). Double-click a folder to dive in, the arrow expands a
-department in place.
+(list / grid). Two ways to go down, both always there: **double-click** a
+folder to dive into it (the path bar follows), or **unfold it in place**
+with its arrow — a department shows its tasks, a task its softwares, a
+software its versions — so a whole asset can be read on one screen.
 
 Nothing lives only in a right-click: every row has a "…" at its end (the
 same menu), an unfolded department ends with an *Add task* line, the page's
@@ -16,7 +18,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from qtpy.QtCore import QPoint, Qt, QTimer, Signal
+from qtpy.QtCore import QPoint, Qt, Signal
 from qtpy.QtGui import QTransform
 from qtpy.QtWidgets import (
     QCheckBox,
@@ -52,7 +54,6 @@ from escale.gui.widgets import (
     more_spacer,
     when_label,
     PathBar,
-    Pill,
     Seg2,
     StatusPill,
     Tag,
@@ -62,7 +63,6 @@ from escale.gui.widgets import (
     label,
     mark_selected,
     rel_time,
-    set_cls,
     status_menu,
     swap_widget,
     vstr,
@@ -120,7 +120,10 @@ _FOLDER_COLS = [("Status", STATUS_W, 520), ("Versions", VERSIONS_W, 0), ("Modifi
 class FileRow(DragOut, HoverMore, QFrame):
     """One file of the task folder. Draggable out (``drag_paths`` set by the
     page): drop it on a file manager to copy, on Houdini to open/merge.
-    *date_text*: a datetime (shown as "3 days ago") or a ready text."""
+    *date_text*: a datetime (shown as "3 days ago") or a ready text.
+    *tree*: the row sits in the departments / tasks table (a task unfolded
+    in place): its cells then line up under that table's columns — nothing
+    under Status (a file has none), version and size under Versions."""
 
     clicked = Signal()
     opened = Signal()
@@ -128,10 +131,10 @@ class FileRow(DragOut, HoverMore, QFrame):
 
     def __init__(self, filename: str, version_text: str, user: str, date_text: str,
                  size_text: str, latest: bool, kind_label: str = "",
-                 conforms: bool = True, depth: int = 0, parent=None):
+                 conforms: bool = True, depth: int = 0, parent=None, tree: bool = False):
         super().__init__(parent)
         self._selected = False
-        self.setFixedHeight(48)
+        self.setFixedHeight(44 if tree else 48)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(16 + depth * 26, 0, 16, 0)
@@ -152,7 +155,7 @@ class FileRow(DragOut, HoverMore, QFrame):
         name_wrap.addWidget(name, 1)
         if kind_label:
             name_wrap.addWidget(Tag(kind_label, theme.SHOT_HUE if conforms else theme.FAINT))
-        if latest:
+        if latest and not tree:
             name_wrap.addWidget(LatestTag())
         host = QWidget()
         host.setLayout(name_wrap)
@@ -161,8 +164,23 @@ class FileRow(DragOut, HoverMore, QFrame):
         lay.addWidget(host, 22)
 
         self._cols: list[QWidget] = []
-        ver = label(version_text, "mono")
-        ver.setFixedWidth(72)
+        if tree:
+            # under Status a file has no status of its own: the place holds
+            # its LATEST tag, which leaves the name its whole column
+            under_status = QWidget()
+            sl = QHBoxLayout(under_status)
+            sl.setContentsMargins(0, 0, 0, 0)
+            if latest:
+                sl.addWidget(LatestTag())
+            sl.addStretch(1)
+            under_status.setFixedWidth(STATUS_W)
+            lay.addWidget(under_status)
+            self._cols.append(under_status)
+            ver = label(f"{version_text}  ·  {size_text}" if size_text else version_text, "mono")
+            ver.setFixedWidth(VERSIONS_W)
+        else:
+            ver = label(version_text, "mono")
+            ver.setFixedWidth(72)
         lay.addWidget(ver)
         self._cols.append(ver)
 
@@ -175,11 +193,12 @@ class FileRow(DragOut, HoverMore, QFrame):
         lay.addWidget(date)
         self._cols.append(date)
 
-        size = label(size_text, "dim")
-        size.setFixedWidth(70)
-        size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        lay.addWidget(size)
-        self._cols.append(size)
+        if not tree:
+            size = label(size_text, "dim")
+            size.setFixedWidth(70)
+            size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            lay.addWidget(size)
+            self._cols.append(size)
         self.add_more(lay, "Open, save a version, the plugins' actions, open the folder")
         self._sync()
 
@@ -275,15 +294,19 @@ class GroupRow(HoverMore, QFrame):
     menu_requested = Signal(object)   # global QPoint
 
     def __init__(self, title: str, count: int, version_text: str, user: str,
-                 date_text, size_text: str, open_: bool, hue: str, parent=None):
+                 date_text, size_text: str, open_: bool, hue: str, parent=None,
+                 depth: int = 0, tree: bool = False):
+        """*depth* / *tree*: the group sits under a task unfolded in place,
+        in the departments / tasks table (see `FileRow`)."""
         super().__init__(parent)
         self._open = open_
         self._hue = hue
         self._selected = False
+        self._tree = tree
         self.setFixedHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 0, 16, 0)
+        lay.setContentsMargins(16 + depth * 26, 0, 16, 0)
         lay.setSpacing(12)
 
         name_wrap = QHBoxLayout()
@@ -307,8 +330,16 @@ class GroupRow(HoverMore, QFrame):
         lay.addWidget(host, 22)
 
         self._cols: list[QWidget] = []
-        ver = label(version_text, "mono")
-        ver.setFixedWidth(72)
+        if tree:
+            blank = QWidget()
+            blank.setFixedWidth(STATUS_W)
+            lay.addWidget(blank)
+            self._cols.append(blank)
+            ver = label(f"{version_text}  ·  {size_text}" if size_text else version_text, "mono")
+            ver.setFixedWidth(VERSIONS_W)
+        else:
+            ver = label(version_text, "mono")
+            ver.setFixedWidth(72)
         lay.addWidget(ver)
         self._cols.append(ver)
 
@@ -321,11 +352,12 @@ class GroupRow(HoverMore, QFrame):
         lay.addWidget(date)
         self._cols.append(date)
 
-        size = label(size_text, "dim")
-        size.setFixedWidth(70)
-        size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        lay.addWidget(size)
-        self._cols.append(size)
+        if not tree:
+            size = label(size_text, "dim")
+            size.setFixedWidth(70)
+            size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            lay.addWidget(size)
+            self._cols.append(size)
         self.add_more(lay, "Save a version, the plugins' actions, open the folder")
         self._sync()
 
@@ -351,9 +383,13 @@ class GroupRow(HoverMore, QFrame):
         self._ico.setPixmap(icons.icon_pixmap(
             "folderOpen" if self._open else "folder", self._hue, 16))
         mark_selected(self, self._selected)
+        # at the files level a group is a band; under a task unfolded in place
+        # it is one more line of the tree
+        ground = theme.SELECT if self._selected else (
+            "transparent" if self._tree else theme.PANEL2)
         self.setStyleSheet(
-            f"GroupRow {{ background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE}; }}"
-            f"GroupRow:hover {{ background: {theme.HOVER}; }}")
+            f"GroupRow {{ background: {ground}; border-bottom: 1px solid {theme.LINE}; }}"
+            + ("" if self._selected else f"GroupRow:hover {{ background: {theme.HOVER}; }}"))
 
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)
@@ -617,6 +653,20 @@ class AddLine(QFrame):
             self.clicked.emit()          # last: a dialog opens, then the page rebuilds
 
 
+class _NoteLine(QFrame):
+    """A quiet line inside a table: says why nothing is listed here."""
+
+    def __init__(self, text: str, depth: int = 0, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(36)
+        self.setObjectName("noteLine")
+        self.setStyleSheet(f"#noteLine {{ border-bottom: 1px solid {theme.LINE}; }}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16 + depth * 26 + 24, 0, 16, 0)
+        lay.addWidget(label(text, "faint small"))
+        lay.addStretch(1)
+
+
 # ---------------------------------------------------------------------------
 # Levels
 # ---------------------------------------------------------------------------
@@ -656,6 +706,7 @@ class BrowserPage(ListKeys, QWidget):
         super().__init__(parent)
         self.win = window
         self._open_depts: set[str] = set()   # "<entity id>/<dept>" expanded in place
+        self._open_tasks: set[str] = set()     # "<entity id>/<dept>/<task>" unfolded in place
         self._open_groups: set[str] = set()    # "<entity>/<dept>/<task>/<dcc>" unfolded
         self._older_open: set[str] = set()     # groups whose older versions are shown
         self._revealed = None                  # the selected file its group was last opened for
@@ -796,11 +847,14 @@ class BrowserPage(ListKeys, QWidget):
     # -- keyboard ---------------------------------------------------------
 
     def _key_row(self, row, sel: dict, selected: bool, open_=None, toggle=None,
-                 is_open=None) -> None:
+                 is_open=None, parent: dict | None = None) -> None:
         """Register a row of the level for the keyboard (`ListKeys`): the
-        arrows select *sel*."""
+        arrows select *sel*; *parent* is the selection of the line it sits
+        under (Left goes there when there is nothing to fold)."""
         self.key_row(row, lambda s=sel: self.selection_changed.emit(s), selected,
-                     open_=open_, toggle=toggle, is_open=is_open)
+                     open_=open_, toggle=toggle, is_open=is_open,
+                     parent=(lambda s=parent: self.selection_changed.emit(s))
+                     if parent else None)
 
     def _show_selected(self) -> None:
         self.keys_show_selected(self.scroll)
@@ -819,6 +873,19 @@ class BrowserPage(ListKeys, QWidget):
             super().keyPressEvent(event)
             return
         event.accept()
+
+    def shows_task(self, dept: str, task: str) -> bool:
+        """Are the files of *dept/task* in view — at the files level, or
+        because the task is unfolded in place?"""
+        vm, nav = self.win.entity, self.win.nav
+        if vm is None:
+            return False
+        if nav.get("task"):
+            return nav.get("dept") == dept and nav.get("task") == task
+        if f"{vm.id}/{dept}/{task}" not in self._open_tasks:
+            return False
+        return nav.get("dept") == dept or (
+            not nav.get("dept") and f"{vm.id}/{dept}" in self._open_depts)
 
     def reveal_dept(self, dept: str) -> None:
         """Unfold *dept* in the departments list (a task was just added)."""
@@ -887,8 +954,7 @@ class BrowserPage(ListKeys, QWidget):
                           toggle=lambda k=key: self._toggle_dept(k), is_open=open_)
             if open_:
                 for task, tversions in tasks.items():
-                    table.add_row(self._task_row(vm, dept, task, tversions, pad,
-                                                 depth=1))
+                    self._add_task(table, vm, dept, task, tversions, pad, depth=1)
                 # the visible way to add a task: where the new one will appear
                 add = AddLine("Add task", depth=1)
                 add.clicked.connect(lambda d=dept: self._request_task(d))
@@ -914,6 +980,13 @@ class BrowserPage(ListKeys, QWidget):
             self._open_depts.discard(key)
         else:
             self._open_depts.add(key)
+        self.render()
+
+    def _toggle_task(self, key: str) -> None:
+        if key in self._open_tasks:
+            self._open_tasks.discard(key)
+        else:
+            self._open_tasks.add(key)
         self.render()
 
     def _toggle_grid_older(self, on: bool) -> None:
@@ -962,8 +1035,11 @@ class BrowserPage(ListKeys, QWidget):
             pos = QPoint(pos.x(), pos.y() - menu.sizeHint().height() - 4)
         menu.exec(pos)
 
-    def _task_row(self, vm, dept: str, task: str, versions, pad: int,
-                  depth: int = 0) -> FolderLine:
+    def _add_task(self, table, vm, dept: str, task: str, versions, pad: int,
+                  depth: int = 0) -> None:
+        """A task's line in *table* — and, when it is unfolded in place, its
+        softwares and their versions under it (the files level, without
+        leaving the list). Double-click still dives into the task."""
         last = versions[-1] if versions else None
         # a task inherits its department's status unless it has its own
         st = vm.status_of(dept, task)
@@ -975,24 +1051,37 @@ class BrowserPage(ListKeys, QWidget):
         count = (f"{len(versions)} · latest {vstr(last.version, pad)}" if last else "0")
         if n_files > len(versions):
             count = f"{len(versions)} · {n_files} files"
+        key = f"{vm.id}/{dept}/{task}"
+        open_ = key in self._open_tasks
         row = FolderLine(
             task, theme.STATUS_COLORS.get(st, theme.FAINT), pill, count,
             last.user if last else "",
             last.date if last else None,
-            depth=depth, mono=True)
+            depth=depth, mono=True, expandable=True, open_=open_)
         picked = bool(sel and sel.get("type") == "task"
                       and sel.get("dept") == dept and sel.get("task") == task)
         row.set_selected(picked)
         self._key_row(row, {"type": "task", "dept": dept, "task": task}, picked,
-                      open_=lambda t=task: self.nav_changed.emit({"dept": dept, "task": t}))
+                      open_=lambda t=task: self.nav_changed.emit({"dept": dept, "task": t}),
+                      toggle=lambda k=key: self._toggle_task(k), is_open=open_,
+                      parent={"type": "dept", "dept": dept} if depth else None)
         row.clicked.connect(
             lambda t=task: self.selection_changed.emit(
                 {"type": "task", "dept": dept, "task": t}))
         row.opened.connect(
             lambda t=task: self.nav_changed.emit({"dept": dept, "task": t}))
+        row.toggled.connect(lambda k=key: self._toggle_task(k))
         row.menu_requested.connect(
             lambda pos, t=task: self._task_menu(pos, vm, dept, t))
-        return row
+        table.add_row(row)
+        if not open_:
+            return
+        files = list(reversed(vm.files_for(dept, task)))      # software files, newest first
+        if files:
+            self._add_files(table, vm, dept, task, files, depth=depth + 1, tree=True)
+        else:
+            table.add_row(_NoteLine("No software file yet — save a version to start",
+                                    depth + 1))
 
     # -- context menus --------------------------------------------------------
 
@@ -1177,7 +1266,7 @@ class BrowserPage(ListKeys, QWidget):
         table = self._table(_FOLDER_COLS)
         pad = self.win.pvm.version_padding
         for task, versions in tasks.items():
-            table.add_row(self._task_row(vm, dept, task, versions, pad))
+            self._add_task(table, vm, dept, task, versions, pad)
         host.lay.addWidget(table)
         host.lay.addStretch(1)
         self._add_row("Add task", lambda: self._request_task(dept))
@@ -1240,13 +1329,30 @@ class BrowserPage(ListKeys, QWidget):
                        f"the naming convention)" if odd else "")
                     + (" · every file type" if self.show_all else " · software files"))
         table = self._table()
+        self._add_files(table, vm, dept, task, files)
+        host.lay.addWidget(table)
+        host.lay.addStretch(1)
+        self._all_files_switch()
+        self._files_more(vm, dept, task)
+        return host
+
+    def _add_files(self, table, vm, dept: str, task: str, files, depth: int = 0,
+                   tree: bool = False) -> None:
+        """The files of a task as rows of *table*: one foldable group per
+        software, its latest version in view, the older ones behind a line.
+        Used by the files level (*depth* 0) and by a task unfolded in place
+        in the departments / tasks list (*tree*: the cells follow that
+        table's columns)."""
         pad = self.win.pvm.version_padding
         sel = self.win.sel
+        here = bool(sel and sel.get("dept") == dept and sel.get("task") == task)
+        versions = [f for f in files if f.conforms]
         latest = versions[0].filename if versions else None
+        task_sel = {"type": "task", "dept": dept, "task": task} if tree else None
         # one foldable group per software (display only — no folder on disk),
         # closed until it is opened — or until it holds the selected file
         chosen_any = None
-        if sel and sel.get("type") == "file":      # by name, or by version alone
+        if here and sel.get("type") == "file":      # by name, or by version alone
             chosen_any = sel.get("filename") or next(
                 (f.filename for f in versions if f.version == sel.get("version")), None)
         for dcc, group in self._group_by_software(files):
@@ -1267,15 +1373,17 @@ class BrowserPage(ListKeys, QWidget):
                 user=(newest or group[0]).user or "",
                 date_text=max(f.date for f in group),
                 size_text=fmt_bytes(sum(f.size for f in group)),
-                open_=open_, hue=theme.SHOT_HUE if dcc != "other" else theme.FAINT)
+                open_=open_, hue=theme.SHOT_HUE if dcc != "other" else theme.FAINT,
+                depth=depth, tree=tree)
             head.toggled.connect(lambda k=key: self._toggle_group(k))
             head.menu_requested.connect(
                 lambda pos: self._files_menu_at(pos, vm, dept, task))
             group_sel = {"type": "group", "dept": dept, "task": task, "group": dcc}
-            on_group = bool(sel and sel.get("type") == "group" and sel.get("group") == dcc)
+            on_group = bool(here and sel.get("type") == "group" and sel.get("group") == dcc)
             head.set_selected(on_group)
             self._key_row(head, group_sel, on_group,
-                          toggle=lambda k=key: self._toggle_group(k), is_open=open_)
+                          toggle=lambda k=key: self._toggle_group(k), is_open=open_,
+                          parent=task_sel)
             table.add_row(head)
             if not open_:
                 continue
@@ -1289,7 +1397,7 @@ class BrowserPage(ListKeys, QWidget):
             fold_mark = object()
             for f in keep + ([fold_mark] if older else []) + (older if opened else []):
                 if f is fold_mark:
-                    fold_row = OlderRow(len(older), opened, indent=16 + 26)
+                    fold_row = OlderRow(len(older), opened, indent=16 + (depth + 1) * 26)
                     fold_row.toggled.connect(lambda o, k=key: self._toggle_older(k, o))
                     table.add_row(fold_row)
                     continue
@@ -1298,8 +1406,8 @@ class BrowserPage(ListKeys, QWidget):
                     version_text=vstr(f.version, pad) if f.version is not None else "—",
                     user=f.user, date_text=f.date,
                     size_text=fmt_bytes(f.size), latest=f.filename == latest,
-                    kind_label=f.dcc_label if f.dcc != "other" else "",
-                    conforms=f.conforms, depth=1,
+                    kind_label=f.dcc_label if f.dcc != "other" and not tree else "",
+                    conforms=f.conforms, depth=depth + 1, tree=tree,
                 )
                 picked = f.filename == chosen_any
                 row.set_selected(picked)
@@ -1311,7 +1419,8 @@ class BrowserPage(ListKeys, QWidget):
                     open_=lambda p=str(f.path): self.open_requested.emit(p),
                     toggle=(lambda k=key, o=opened: self._toggle_older(k, not o))
                     if newest_here else None,
-                    is_open=opened if newest_here else None)
+                    is_open=opened if newest_here else None,
+                    parent=group_sel)
                 row.drag_paths = [str(f.path)]
                 row.clicked.connect(
                     lambda name=f.filename, ver=f.version: self.selection_changed.emit(
@@ -1321,11 +1430,6 @@ class BrowserPage(ListKeys, QWidget):
                 row.menu_requested.connect(
                     lambda pos, fi=f: self._file_menu(pos, vm, dept, task, fi))
                 table.add_row(row)
-        host.lay.addWidget(table)
-        host.lay.addStretch(1)
-        self._all_files_switch()
-        self._files_more(vm, dept, task)
-        return host
 
     def _file_grid(self, vm, dept: str, task: str, files) -> QWidget:
         host = LevelHost()
@@ -1389,6 +1493,13 @@ class BrowserPage(ListKeys, QWidget):
                     {"type": "file", "dept": dept, "task": task, "version": ver,
                      "filename": name}))
             card.opened.connect(lambda p=str(v.path): self.open_requested.emit(p))
+            # the keyboard: the four arrows move as on a board, Enter opens
+            self.key_row(card, lambda ver=v.version, name=v.filename:
+                         self.selection_changed.emit(
+                             {"type": "file", "dept": dept, "task": task, "version": ver,
+                              "filename": name}),
+                         selected, open_=lambda p=str(v.path): self.open_requested.emit(p),
+                         grid="files", cols=grid.columns)
             grid.addWidget(card)
         host.lay.addWidget(grid_host)
         host.lay.addStretch(1)

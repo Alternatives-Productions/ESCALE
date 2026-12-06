@@ -952,6 +952,17 @@ class HoverMore:
             self._more.set_shown(False)
 
 
+def share_cell(widget: QWidget, minimum: int = 0) -> QWidget:
+    """Make *widget* a cell that takes its share of a row's spare width
+    **only by its stretch**, never by what it holds. A table's title and the
+    cell under it must be told the same (same stretch, same *minimum*): left
+    to themselves, each asks for the room of its own content and the two
+    split the width differently — the cell then sits beside its title."""
+    widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    widget.setMinimumWidth(minimum)
+    return widget
+
+
 def more_spacer() -> QWidget:
     """The room a table header leaves above its rows' "…" buttons."""
     gap = QWidget()
@@ -1438,13 +1449,20 @@ class FlowGridLayout(QLayout):
     def minimumSize(self):  # noqa: N802
         return QSize(self._minw, 40)
 
+    def columns(self, width: int | None = None) -> int:
+        """How many columns the grid has at *width* (its own, by default) —
+        the keyboard moves a whole line of cards with Up / Down."""
+        if width is None:
+            width = self.geometry().width()
+        return max(1, (width + self._gap) // (self._minw + self._gap))
+
     def _layout(self, width: int, apply: bool, origin: QPoint | None = None) -> int:
         if not self._items:
             return 0
         gap = self._gap
         # CSS auto-fill semantics: track count comes from the width alone,
         # so a lone item stays one-track wide instead of stretching.
-        cols = max(1, (width + gap) // (self._minw + gap))
+        cols = self.columns(width)
         cell_w = (width - (cols - 1) * gap) // cols
         x0, y0 = (origin.x(), origin.y()) if origin else (0, 0)
         y = y0
@@ -1752,9 +1770,11 @@ class GroupHeader(HoverMore, QWidget):
         self._ico.setPixmap(icons.icon_pixmap(
             "folderOpen" if self._open else "folder", self._hue, 16))
         mark_selected(self, self._selected)
-        ground = theme.PANEL2 if not self._flat else "transparent"
+        ground = theme.SELECT if self._selected and self._flat else (
+            theme.PANEL2 if not self._flat else "transparent")
         self.setStyleSheet(
-            f"GroupHeader {{ background: {ground}; }}"
+            f"GroupHeader {{ background: {ground}; border-radius: "
+            f"{theme.RADIUS_SM if self._flat else 0}px; }}"
             f"GroupHeader:hover {{ background: {'#2F3036' if not self._flat else theme.HOVER}; }}")
         if self._when is not None:
             # keep its room when hidden: the "…" must not jump sideways
@@ -1783,10 +1803,13 @@ class ListKeys:
     not its rows, which do not live long enough — takes the keyboard.
 
     While drawing, the page registers each row with `key_row`; then
-    Up / Down move the selection, Right / Left unfold and fold, Enter opens
+    Up / Down move the selection, Right / Left unfold and fold (Left on a
+    line with nothing to fold goes to the line it belongs to), Enter opens
     (or folds, for a group), the Menu key (or Shift+F10) opens the row's
-    "…" menu. `keys_press` returns False for any other key. The selected
-    row itself (its lift and red mark) is what shows where the keyboard is.
+    "…" menu. Rows of a **grid** (cards) say so with *grid* and *cols*:
+    there the four arrows move as on a board. `keys_press` returns False
+    for any other key. The selected row itself (its lift and red mark) is
+    what shows where the keyboard is.
     """
 
     _key_rows: list = []
@@ -1795,11 +1818,16 @@ class ListKeys:
         self._key_rows = []
 
     def key_row(self, row, select, selected: bool, open_=None, toggle=None,
-                is_open=None) -> None:
+                is_open=None, parent=None, grid=None, cols=1) -> None:
         """*select*: what the arrows call to select this row; *open_*: what
-        Enter does; *toggle*: what Right / Left do (*is_open*: its state)."""
+        Enter does; *toggle*: what Right / Left do (*is_open*: its state);
+        *parent*: selects the line this one belongs to (Left, when there is
+        nothing to fold). A card of a grid gives *grid* (anything that names
+        its grid) and *cols* (its number of columns, or a function that
+        returns it — the layout knows it only once it is on screen)."""
         self._key_rows.append({"row": row, "select": select, "selected": bool(selected),
-                               "open": open_, "toggle": toggle, "is_open": is_open})
+                               "open": open_, "toggle": toggle, "is_open": is_open,
+                               "parent": parent, "grid": grid, "cols": cols})
 
     def keys_show_selected(self, scroll) -> None:
         """After a redraw, keep the selected row in view."""
@@ -1815,19 +1843,58 @@ class ListKeys:
 
         QTimer.singleShot(0, bring)
 
+    @staticmethod
+    def _cols_of(entry) -> int:
+        cols = entry["cols"]
+        try:
+            return max(1, int(cols() if callable(cols) else cols))
+        except (RuntimeError, TypeError, ValueError):
+            return 1
+
+    def _key_target(self, at: int, key) -> int:
+        """Where an arrow leads from row *at* (the same index: nowhere)."""
+        rows = self._key_rows
+        last = len(rows) - 1
+        if at < 0:
+            return 0
+        cur = rows[at]
+        step = 1 if key in (Qt.Key.Key_Down, Qt.Key.Key_Right) else -1
+        if cur["grid"] is None:                      # a line of a list
+            return max(0, min(last, at + step))
+        same = [i for i, r in enumerate(rows) if r["grid"] == cur["grid"]]
+        first, end = same[0], same[-1]
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):   # along the row of cards
+            return max(first, min(end, at + step))
+        cols = self._cols_of(cur)
+        target = at + step * cols
+        if first <= target <= end:
+            return target
+        if step > 0:
+            # the last line of cards may be shorter: land on its last card,
+            # else leave the grid for what follows it
+            if (at - first) // cols < (end - first) // cols:
+                return end
+            return min(last, end + 1)
+        return max(0, first - 1) if first > 0 else at    # up: the line above the grid
+
     def keys_press(self, event) -> bool:
         key = event.key()
         rows = self._key_rows
         at = next((i for i, r in enumerate(rows) if r["selected"]), -1)
         cur = rows[at] if at >= 0 else None
-        if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+        anchor = cur if cur is not None else (rows[0] if rows else None)
+        in_grid = anchor is not None and anchor["grid"] is not None   # nothing selected yet:
+        # the first row decides (a wall of cards takes Left / Right from the start)
+        arrows = (Qt.Key.Key_Down, Qt.Key.Key_Up)
+        if in_grid:
+            arrows += (Qt.Key.Key_Left, Qt.Key.Key_Right)
+        if key in arrows:
             if not rows:
                 return False
-            step = 1 if key == Qt.Key.Key_Down else -1
-            target = rows[max(0, min(len(rows) - 1, at + step))] if at >= 0 else rows[0]
-            if target is not cur:
+            target = self._key_target(at, key)
+            if target != at or at < 0:
                 motion.arm("trace")
-                target["select"]()
+                rows[target]["select"]()
             return True
         if cur is None:
             return False
@@ -1836,9 +1903,13 @@ class ListKeys:
             if action is not None:
                 action()
             return True
-        if key in (Qt.Key.Key_Right, Qt.Key.Key_Left) and cur["toggle"] is not None:
-            if bool(cur["is_open"]) != (key == Qt.Key.Key_Right):
+        if key in (Qt.Key.Key_Right, Qt.Key.Key_Left):
+            unfold = key == Qt.Key.Key_Right
+            if cur["toggle"] is not None and bool(cur["is_open"]) != unfold:
                 cur["toggle"]()
+            elif not unfold and cur["parent"] is not None:
+                motion.arm("trace")
+                cur["parent"]()              # nothing to fold: up to its line
             return True
         if key == Qt.Key.Key_Menu or (key == Qt.Key.Key_F10 and event.modifiers()
                                       & Qt.KeyboardModifier.ShiftModifier):

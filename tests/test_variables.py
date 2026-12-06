@@ -91,3 +91,67 @@ def test_used_in():
     known = ["ENTITY", "DEPT", "VERSION", "EXT", "PROJECT", "PROJECT_ABBR", "NAME"]
     assert variables.used_in("DEPT", templates, known) == ["scene"]
     assert variables.used_in("PROJECT", templates, known) == []  # not PROJECT_ABBR
+
+
+# --- for the software ESCALE starts ---
+
+def test_a_software_gets_the_pipeline_variables_and_the_ones_you_create(project):
+    import os
+
+    project.config["variables"] = {
+        "STUDIO_LUTS": {"value": "$PROJECT_ROOT/luts", "desc": "the grade"},
+        "EMPTY": "",
+    }
+    settings = {"login": "a.rourke", "variables": {"MY_TOOLS": "/tools"}}
+    env = variables.environment(project, settings, base={})
+    assert env["ESCALE_FPS"] == "24" and env["ESCALE_PROJECT_ABBR"] == "ADP"
+    assert env["ESCALE_RES_W"] == "3840" and env["ESCALE_USER"] == "a.rourke"
+    assert env["STUDIO_LUTS"] == f"{project.root}/luts"      # its own name, $TOKENS replaced
+    assert env["MY_TOOLS"] == "/tools"
+    assert "EMPTY" not in env and "FPS" not in env           # never a bare $FPS or $USER
+    assert not any(key in env for key in ("HOUDINI_PATH", "PROJECT", "USER"))
+
+
+def test_a_created_variable_never_takes_over_what_the_system_needs(project):
+    project.config["variables"] = {"PATH": "/evil", "HOME": "/x", "HFS": "/y",
+                                   "ESCALE_ENTITY": "fake", "OCIO": "/cfg/config.ocio"}
+    env = variables.environment(project, {}, base={"PATH": "/usr/bin"})
+    assert "PATH" not in env and "HOME" not in env and "HFS" not in env
+    assert "ESCALE_ENTITY" not in env                        # the context is ESCALE's to set
+    assert env["OCIO"] == "/cfg/config.ocio"                 # a studio may set that one
+    assert variables.env_state("PATH") == "reserved"
+    assert variables.env_state("HOUDINI_OTLSCAN_PATH") == "added"
+    assert variables.env_state("STUDIO_LUTS") == "sent"
+
+
+def test_a_search_path_is_added_to_never_replaced(project):
+    import os
+
+    sep = os.pathsep
+    project.config["variables"] = {"HOUDINI_OTLSCAN_PATH": "/proj/hda"}
+    settings = {"variables": {"HOUDINI_OTLSCAN_PATH": "/my/hda", "PYTHONPATH": "/my/py"}}
+    base = {"HOUDINI_OTLSCAN_PATH": f"/studio/hda{sep}&", "PYTHONPATH": "/site"}
+    env = variables.environment(project, settings, base=base)
+    assert env["HOUDINI_OTLSCAN_PATH"].split(sep) == ["/proj/hda", "/my/hda", "/studio/hda", "&"]
+    assert env["PYTHONPATH"].split(sep) == ["/my/py", "/site"]
+    # nothing set before: Houdini's own default places stay searched ("&")
+    assert variables.add_to_path_list("HOUDINI_OTLSCAN_PATH", ["/a", "/a", "/b"]) \
+        == sep.join(["/a", "/b", "&"])
+    assert variables.add_to_path_list("PYTHONPATH", "/a", f"/x{sep}/a") == sep.join(["/a", "/x"])
+
+
+def test_each_variable_says_its_name_in_a_software(project):
+    project.config["variables"] = {"STUDIO_LUTS": "/luts", "PATH": "/evil",
+                                   "HOUDINI_OTLSCAN_PATH": "/hda"}
+    table = variables.collect(project, {"dept": "modeling"}, {"login": "me",
+                                                               "dcc": {"houdini": "/opt/hfs"}})
+    name = {key: variables.env_name(var) for key, var in table.items()}
+    assert name["FPS"] == ("ESCALE_FPS", "builtin")
+    assert name["PROJECT"] == ("ESCALE_PROJECT_NAME", "builtin")
+    assert name["PROJECT_ROOT"] == ("ESCALE_PROJECT", "builtin")
+    assert name["DEPT"] == ("ESCALE_DEPARTMENT", "builtin")
+    assert name["STUDIO_LUTS"] == ("STUDIO_LUTS", "sent")
+    assert name["HOUDINI_OTLSCAN_PATH"] == ("HOUDINI_OTLSCAN_PATH", "added")
+    assert name["PATH"] == ("", "reserved")
+    assert name["HOUDINI_PATH"] == ("", "no")                # where Houdini is installed: ESCALE's own
+    assert table["STUDIO_LUTS"].custom and not table["FPS"].custom

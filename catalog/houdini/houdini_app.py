@@ -227,6 +227,67 @@ def new_scene_in_temp(install: Install) -> Path:
     return create_empty_scene(install, folder / "untitled.hip")
 
 
+# -- HDA folders ---------------------------------------------------------------------
+# Houdini looks for digital assets in the folders of HOUDINI_OTLSCAN_PATH. A
+# Houdini started from ESCALE gets two more places ADDED to its own (never
+# in their place): the project's <pipeline folder>/HDA, and the folders the
+# user lists in Settings → User → Applications.
+
+HDA_DIR = "HDA"                         # inside the project's pipeline folder
+HDA_SETTING = "houdini_hda_dirs"        # user setting: a list of folders
+OTL_SCAN = "HOUDINI_OTLSCAN_PATH"
+HDA_EXTENSIONS = (".hda", ".hdanc", ".hdalc", ".otl", ".otlnc", ".otllc")
+
+
+def hda_dirs(project=None, user_settings: dict | None = None) -> list[Path]:
+    """The folders of digital assets to add: the project's own first, then
+    the user's. Only folders that exist, each once."""
+    found: list[Path] = []
+    wanted = []
+    if project is not None:
+        try:
+            wanted.append(Path(project.pipeline_dir) / HDA_DIR)
+        except (AttributeError, KeyError, TypeError):
+            pass
+    listed = (user_settings or {}).get(HDA_SETTING) or []
+    if isinstance(listed, str):
+        listed = [listed]
+    wanted += [Path(str(p).strip()).expanduser() for p in listed if str(p).strip()]
+    for folder in wanted:
+        try:
+            if folder.is_dir() and folder not in found:
+                found.append(folder)
+        except OSError:
+            continue
+    return found
+
+
+def otl_scan_path(folders, current: str = "") -> str:
+    """Houdini's HDA search path with *folders* added in front of *current*
+    (what the environment already holds): nothing already there is dropped,
+    nothing is listed twice, and ``&`` — Houdini's word for "my own default
+    folders" — closes the list, so the HDAs Houdini ships with and those of
+    its preferences are still found."""
+    parts: list[str] = []
+    old = [p for p in str(current or "").split(os.pathsep) if p]
+    for part in [Path(f).as_posix() for f in folders] + old:
+        if part != "&" and part not in parts:
+            parts.append(part)
+    return os.pathsep.join(parts + ["&"])
+
+
+def hda_files(folders) -> list[Path]:
+    """Every digital asset file directly inside *folders*, in name order."""
+    out: list[Path] = []
+    for folder in folders:
+        try:
+            out += sorted(f for f in Path(folder).iterdir()
+                          if f.is_file() and f.suffix.lower() in HDA_EXTENSIONS)
+        except OSError:
+            continue
+    return out
+
+
 def open_scene(install: Install, path: Path | str, extra_args: list[str] | None = None,
                env: dict | None = None):
     """Launch Houdini on *path* (non-blocking). Returns the Popen. *env* adds

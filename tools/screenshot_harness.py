@@ -71,7 +71,14 @@ def main() -> None:
     win.sel = {"type": "dept", "dept": "model"}
     win.render()
     shot("prod_departments_expanded")
+    # 1c — everything in place: a department, its task, the software, its versions
+    win.browser._open_tasks.add(f"{tank.id}/model/main")
+    win.browser._open_groups.add(f"{tank.id}/model/main/houdini")
+    win.render()
+    shot("prod_tree_in_place")
     win.browser._open_depts.clear()
+    win.browser._open_tasks.clear()
+    win.browser._open_groups.clear()
     win.nav = {"dept": "model"}
     win.sel = None
     win.render()
@@ -166,6 +173,16 @@ def main() -> None:
     win.settings_page.sub = "profile"
     win.settings_page.render()
     shot("settings_profile")
+
+    # 10b — Settings: the hotkeys, then the applications (with the HDA folders)
+    win.settings_page.sub = "hotkeys"
+    win.settings_page.render()
+    shot("settings_hotkeys")
+    win.settings_page.sub = "apps"
+    win.settings_page._user["houdini_hda_dirs"] = [str(DEMO.parent)]
+    win.settings_page.render()
+    shot("settings_applications")
+    win.settings_page._user["houdini_hda_dirs"] = []
 
     # 11 — DERIVE (needs USD): the demo graph on spaceMarine, the package
     # selected, then the texture node with the layer stack, then a shot
