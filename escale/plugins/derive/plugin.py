@@ -13,6 +13,20 @@ import importlib
 from pathlib import Path
 
 
+# DERIVE's own hotkeys, listed in Settings → User → Hotkeys and by F1
+# (they work while the graph has the keyboard)
+HOTKEYS = [
+    ("Tab", "Search a node and add it under the mouse (right-click does the same)"),
+    (("Delete", "Backspace"), "Remove the selected nodes and links"),
+    ("F", "Frame the selected nodes — or the whole graph"),
+    ("Ctrl+A", "Select every node"),
+    (("Ctrl+Z", "Ctrl+Shift+Z"), "Undo / redo"),
+    ("Mouse wheel", "Zoom"),
+    (("Middle button", "Alt + drag"), "Move the view"),
+    (("Up", "Down", "Enter", "Esc"), "In the node search: choose, add, close"),
+]
+
+
 def _module(name: str):
     """A DERIVE module, imported once. The built-in copy is the real package
     ``escale.plugins.derive`` (the one the command line and tests use, so

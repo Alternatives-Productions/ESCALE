@@ -37,8 +37,8 @@ from escale.core.exceptions import PluginError
 from escale.gui import icons, theme
 from escale.gui.dialogs import Modal, line_edit
 from escale.gui.widgets import (ChipRow, ClampLabel, ElidedLabel, FlowGridLayout,
-                                IconButton, KVRow, PathBar, Switch, Tag, btn, clear_layout,
-                                edge, label, right_panels, swap_widget)
+                                IconButton, KVRow, ListKeys, PathBar, Switch, Tag, btn,
+                                clear_layout, edge, label, right_panels, swap_widget)
 
 log = logging.getLogger(__name__)
 
@@ -261,7 +261,7 @@ class SourcesDialog(Modal):
         self.accept()
 
 
-class PluginsPage(QWidget):
+class PluginsPage(ListKeys, QWidget):
     """The plugin store. ``render()`` is called by the window."""
 
     def __init__(self, window, parent=None):
@@ -292,10 +292,14 @@ class PluginsPage(QWidget):
         self.refresh_btn.clicked.connect(lambda *_: self.reload())
         self.pathbar.add_right(self.refresh_btn)
         lay.addWidget(self.pathbar)
+        self.keys_reset()                    # the cards, for the keyboard (ListKeys)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setProperty("ring", "off")      # the selected card shows the keyboard
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)      # the page takes the keys
         lay.addWidget(self.scroll, 1)
         outer.addWidget(main, 1)
 
@@ -449,6 +453,7 @@ class PluginsPage(QWidget):
             return
         rows = self.rows()
         counts = self.counts(rows)
+        self.keys_reset()
         host = QWidget()
         lay = QVBoxLayout(host)
         lay.setContentsMargins(28, 24, 28, 28)
@@ -497,11 +502,12 @@ class PluginsPage(QWidget):
                 first = False
                 lay.addLayout(self._section_head(key, name, len(members)))
                 lay.addSpacing(12)
-                lay.addWidget(self._grid(members))
+                lay.addWidget(self._grid(members, key))
         else:
             lay.addWidget(self._grid(shown))
         lay.addStretch(1)
-        swap_widget(self.scroll, host)
+        swap_widget(self.scroll, host, key="plugins")     # keeps its scroll when redrawn
+        self.keys_show_selected(self.scroll)
         if self.sel is not None and self.sel not in {r.id for r in rows}:
             self.sel = None                         # uninstalled, or gone from the sources
         self._render_insp(rows, counts)
@@ -552,13 +558,29 @@ class PluginsPage(QWidget):
             row.addWidget(every)
         return row
 
-    def _grid(self, rows) -> QWidget:
+    def _grid(self, rows, name: str = "all") -> QWidget:
         host = QWidget()
         grid = FlowGridLayout(min_width=CARD_MIN_W, gap=14)
         host.setLayout(grid)
         for r in rows:
-            grid.addWidget(self._card(r))
+            card = self._card(r)
+            # the keyboard: the arrows move from card to card (and from one
+            # section to the next), the details show in the panel
+            self.key_row(card, lambda pid=r.id: self.show_details(pid), r.id == self.sel,
+                         grid=name, cols=grid.columns)
+            grid.addWidget(card)
         return host
+
+    def show_details(self, plugin_id: str) -> None:
+        """Select a plugin (never unselect: what the arrows do)."""
+        self.sel = plugin_id
+        self.render()
+
+    def keyPressEvent(self, event) -> None:
+        if self.keys_press(event):
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
     def _keep(self, row) -> bool:
         state = row.state

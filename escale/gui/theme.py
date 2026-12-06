@@ -6,7 +6,6 @@ v02 design handoff (`design_handoff_escale_v02`).
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from qtpy.QtGui import QColor, QFont, QFontDatabase, QPalette
@@ -317,7 +316,6 @@ QLabel[cls~="sec-title"] {{
 }}
 QLabel[cls~="lvl-title"] {{ font-size: {fs_title}px; font-weight: 700; }}
 QLabel[cls~="lvl-sub"] {{ color: {MUTE}; font-size: {fs_small}px; }}
-QLabel[cls~="tb-title"] {{ font-size: {fs_title}px; font-weight: 700; }}
 QLabel[cls~="insp-kind"] {{
     color: {FAINT}; font-size: {fs_sec}px; font-weight: 700; letter-spacing: 1px;
 }}

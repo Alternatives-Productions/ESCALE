@@ -31,7 +31,7 @@ from qtpy.QtWidgets import (
 from escale.core import thumbs as core_thumbs
 from escale.core.media import identifier_catalog
 from escale.gui import icons, theme
-from escale.gui.browser import DATE_FMT, _global_pos, crumb_name
+from escale.gui.browser import _global_pos, crumb_name
 from escale.gui.thumb import ThumbWidget
 from escale.gui.widgets import (
     OlderRow,
@@ -53,6 +53,7 @@ from escale.gui.widgets import (
     label,
     mark_selected,
     more_spacer,
+    share_cell,
     LatestTag,
     PathBar,
     PathLine,
@@ -80,6 +81,7 @@ _PREVIEW_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 _COLUMNS = (("TYPE", 196), ("NOTE", 0), ("DATE", 108), ("BY", 132))
 # the room, right of a closed identifier's date, that lines it up under DATE
 _DATE_TRAIL = dict(_COLUMNS)["BY"] + 16
+VERSION_MIN = 150          # the VERSION cell: a version and its LATEST tag
 _ROW_MARGINS = (38, 0, 16, 0)
 _ROW_SPACING = 12
 _ICON_W, _ICON_H = 46, 26                # the small picture at the start of a row
@@ -186,16 +188,22 @@ class MediaRow(HoverMore, QFrame):
         name_wrap = QHBoxLayout()
         name_wrap.setContentsMargins(0, 0, 0, 0)
         name_wrap.setSpacing(14)
-        name = label(title or "—")
+        # shortens with "…" when it is a long file name (Other media); never
+        # wider than its text, so the LATEST tag stays beside a version
+        name = ElidedLabel(title or "—")
         name.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; font-weight: 600;')
-        name_wrap.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
+        name.ensurePolished()
+        name.setMaximumWidth(name.fontMetrics().horizontalAdvance(title or "—") + 4)
+        name_wrap.addWidget(name, 1000, Qt.AlignmentFlag.AlignVCenter)
         if latest:
             name_wrap.addWidget(LatestTag(), 0, Qt.AlignmentFlag.AlignVCenter)
         name_wrap.addStretch(1)
         name_host = QWidget()
         name_host.setLayout(name_wrap)
-        lay.addWidget(name_host, 14)
+        # the same share and floor as the VERSION title: TYPE and NOTE then
+        # start under theirs
+        lay.addWidget(share_cell(name_host, VERSION_MIN), 14)
 
         # TYPE — what the version holds: Render 1001–1050, Movie, Still…
         type_host = QWidget()
@@ -540,7 +548,13 @@ class MediaPage(ListKeys, QWidget):
             tl.addWidget(gh)
             if not open_:
                 continue
-            def add_row(v, ident=ident, hue=hue):
+            # the latest stays in view (and the selected one); the history folds
+            picked = self.sel_version if cur is ident else None
+            shown_v, older = fold(list(reversed(ident.versions)),
+                                  lambda v: v.version == picked)
+            opened = ident.name in self._older_open
+
+            def add_row(v, ident=ident, hue=hue, older=older, opened=opened):
                 selected = cur is ident and self.sel_header != ident.name and (
                     self.sel_version == v.version
                     or (self.sel_version is None and v is ident.latest))
@@ -551,19 +565,21 @@ class MediaPage(ListKeys, QWidget):
                 row.played.connect(lambda ver=v: self._play(ver.items))
                 row.menu_requested.connect(
                     lambda pos, i=ident, ver=v: self._version_menu(pos, i, ver))
+                # the keyboard: Right on the newest version unfolds the older
+                # ones; Left elsewhere goes to the identifier's line
+                newest = bool(older) and v is ident.latest
                 self.key_row(row, lambda i=ident, ver=v: self._select(i.name, ver.version),
-                             selected, open_=lambda ver=v: self._play(ver.items))
+                             selected, open_=lambda ver=v: self._play(ver.items),
+                             toggle=(lambda name=ident.name, o=opened:
+                                     self._toggle_older(name, not o)) if newest else None,
+                             is_open=opened if newest else None,
+                             parent=lambda name=ident.name: self._select_header(name))
                 self._row_picture(row, v.items)
                 tl.addWidget(row)
 
-            # the latest stays in view (and the selected one); the history folds
-            picked = self.sel_version if cur is ident else None
-            shown_v, older = fold(list(reversed(ident.versions)),
-                                  lambda v: v.version == picked)
             for v in shown_v:
                 add_row(v)
             if older:
-                opened = ident.name in self._older_open
                 fold_row = OlderRow(len(older), opened, indent=_ROW_MARGINS[0])
                 fold_row.toggled.connect(
                     lambda o, name=ident.name: self._toggle_older(name, o))
@@ -597,7 +613,8 @@ class MediaPage(ListKeys, QWidget):
                     row.played.connect(lambda m=item: self._play([m]))
                     row.menu_requested.connect(lambda pos, m=item: self._loose_menu(pos, m))
                     self.key_row(row, lambda m=item: self._select(OTHER, id(m)), selected,
-                                 open_=lambda m=item: self._play([m]))
+                                 open_=lambda m=item: self._play([m]),
+                                 parent=lambda: self._select_header(OTHER))
                     tl.addWidget(row)
 
         lay.addWidget(table)
@@ -622,14 +639,14 @@ class MediaPage(ListKeys, QWidget):
         hl = QHBoxLayout(head)
         hl.setContentsMargins(_ROW_MARGINS[0] + _ICON_W + _ROW_SPACING, 0, _ROW_MARGINS[2], 0)
         hl.setSpacing(_ROW_SPACING)
-        hl.addWidget(label("VERSION", "sec-title"), 14)
+        hl.addWidget(share_cell(label("VERSION", "sec-title"), VERSION_MIN), 14)
         for text, width in _COLUMNS:
             col = label(text, "sec-title")
             if width:
                 col.setFixedWidth(width)
                 hl.addWidget(col)
             else:
-                hl.addWidget(col, 30)
+                hl.addWidget(share_cell(col), 30)       # NOTE: as the rows' note cell
         hl.addWidget(more_spacer())              # above the rows' "…" buttons
         return head
 

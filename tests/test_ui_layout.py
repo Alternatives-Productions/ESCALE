@@ -655,3 +655,43 @@ def test_enter_approves_a_dialog(app, win):
     QTest.keyClick(confirm, Qt.Key.Key_Return)
     assert confirm.isVisible() and confirm.result() == 0
     confirm.reject()
+
+
+def test_the_library_takes_the_keyboard(app, win, tmp_path):
+    """Sections and what they hold: Up / Down, Right / Left to unfold and
+    fold, the arrows on the wall, Left back to the section's line."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+
+    src = tmp_path / "pack"
+    src.mkdir()
+    for name in ("a.hdr", "b.hdr", "c.hdr"):
+        (src / name).write_text("h")
+    win.entity = None
+    win._tabs._pick("library")
+    _pump(app)
+    page, lp, library = _library(win)
+    library.import_items(page.level(), sorted(src.iterdir()), category="HDRI")
+    page.render()
+    _pump(app)
+    assert not page.findChildren(lp.ResourceCard)            # sections start closed
+    QTest.keyClick(page, Qt.Key.Key_Down)                    # onto the first section's line
+    assert page.sel_header is not None
+    section = page.sel_header
+    QTest.keyClick(page, Qt.Key.Key_Right)                   # unfold it
+    _pump(app)
+    cards = page.findChildren(lp.ResourceCard)
+    assert len(cards) == 3
+    QTest.keyClick(page, Qt.Key.Key_Down)                    # the first card
+    assert page.sel_header is None and page.sel is not None
+    first = page.sel
+    QTest.keyClick(page, Qt.Key.Key_Right)                   # along the wall
+    assert page.sel != first
+    QTest.keyClick(page, Qt.Key.Key_Left)
+    assert page.sel == first
+    QTest.keyClick(page, Qt.Key.Key_Up)                      # above the wall: its section
+    assert page.sel_header == section
+    QTest.keyClick(page, Qt.Key.Key_Left)                    # fold it
+    _pump(app)
+    assert not page.findChildren(lp.ResourceCard)
+    page._set_view("list") if hasattr(page, "_set_view") else None

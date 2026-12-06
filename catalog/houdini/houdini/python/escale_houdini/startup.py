@@ -134,6 +134,8 @@ def sync_project(event_type=None) -> None:
         return
     if root is not None:                    # a scene of a project: wipe the last one's context
         values = {**core_context.cleared(), **values}
+    values.update(_pipeline_variables(root))
+    load_hda_dirs(root)
     changed = []
     for name, value in values.items():
         if (hou.getenv(name) or "") != value:
@@ -145,6 +147,86 @@ def sync_project(event_type=None) -> None:
             hou.hscript(f"varchange {name}")
         except Exception:
             pass
+
+
+def _plugin_module(name: str):
+    """A module of the plugin's own folder (two levels above ``python/``):
+    it is not on Houdini's Python path, so it is loaded by its file."""
+    from pathlib import Path
+
+    known = f"escale_houdini_plugin_{name}"
+    if known in sys.modules:
+        return sys.modules[known]
+    path = Path(__file__).resolve().parents[3] / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(known, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[known] = module                  # dataclasses look their module up there
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(known, None)
+        raise
+    return module
+
+
+def _project_at(root):
+    if root is None:
+        return None
+    try:
+        from escale.core.project import Project
+        return Project.load(root)
+    except Exception:
+        return None
+
+
+def _pipeline_variables(root) -> dict:
+    """The variables of ESCALE's Variables page for this scene's project —
+    ``$ESCALE_FPS``…, and the ones the user created under their own name —
+    so a scene opened by hand has them like one opened from ESCALE. Search
+    paths are left alone here: Houdini read them when it started."""
+    try:
+        from escale.core import user_settings as core_user
+        from escale.core import variables as core_variables
+
+        export = getattr(core_variables, "environment", None)
+        if not callable(export):
+            return {}
+        found = export(_project_at(root), core_user.load())
+        lists = getattr(core_variables, "PATH_LISTS", {})
+        return {name: value for name, value in found.items() if name not in lists}
+    except Exception as exc:
+        _say(f"variables not set - {type(exc).__name__}: {exc}")
+        return {}
+
+
+def load_hda_dirs(root=None) -> list:
+    """Load the digital assets of the project's HDA folder and of the
+    user's own HDA folders (ESCALE: Settings → User → Applications) — for a
+    Houdini that was not started from ESCALE, or a project opened later.
+    This session only, like the ESCALE nodes: nothing is written in
+    Houdini's own files, and a file already loaded is left alone."""
+    loaded = []
+    try:
+        import hou
+
+        from escale.core import user_settings as core_user
+
+        houdini_app = _plugin_module("houdini_app")
+
+        folders = houdini_app.hda_dirs(_project_at(root), core_user.load())
+        have = {str(name).replace("\\", "/") for name in hou.hda.loadedFiles()}
+        for path in houdini_app.hda_files(folders):
+            name = path.as_posix()
+            if name in have:
+                continue
+            try:
+                hou.hda.installFile(name, change_oplibraries_file=False)
+                loaded.append(name)
+            except Exception as exc:              # one bad file must not stop the others
+                _say(f"HDA not loaded - {path.name}: {exc}")
+    except Exception as exc:
+        _say(f"HDA folders not read - {type(exc).__name__}: {exc}")
+    return loaded
 
 
 def state_file():

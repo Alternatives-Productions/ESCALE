@@ -271,6 +271,8 @@ class VariablesPage(QWidget):
         used_box.addLayout(chips)
         form.addLayout(used_box)
 
+        form.addLayout(self._in_software(var))
+
         if var.scope == "derived":
             note = label("Derived variables are computed from other variables "
                          "and can't be edited directly.", "dim small")
@@ -299,6 +301,31 @@ class VariablesPage(QWidget):
         save.clicked.connect(lambda: self._save(var))
         al.addWidget(save, 13)
         self._insp_lay.addWidget(actions)
+
+    def _in_software(self, var) -> QVBoxLayout:
+        """How this variable reaches a software started from ESCALE
+        (Houdini…): its name there, or why it is not sent — the rules are
+        `core.variables.env_name`."""
+        box = QVBoxLayout()
+        box.setSpacing(8)
+        box.addWidget(label("In your software", "dim"))
+        name, how = getattr(core_vars, "env_name", lambda v: ("", "no"))(var)
+        if name:
+            row = QHBoxLayout()
+            row.addWidget(Tag(f"${name}", theme.INK, mono=True))
+            row.addStretch(1)
+            box.addLayout(row)
+        said = {
+            "builtin": "set by ESCALE in the software it starts",
+            "sent": "sent under its own name",
+            "added": "added to the software's own search path — nothing is replaced",
+            "reserved": "not sent: the system or the software needs this name for itself",
+            "no": "only used inside ESCALE",
+        }.get(how, "")
+        note = label(said, "faint small")
+        note.setWordWrap(True)
+        box.addWidget(note)
+        return box
 
     def _wrap_field(self, text: str, widget: QWidget) -> QWidget:
         box = QWidget()

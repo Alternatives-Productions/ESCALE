@@ -32,6 +32,7 @@ class Variable:
     scope: str = "project"
     desc: str = ""
     editable: bool = True
+    custom: bool = False          # created by the user (project or user variables)
 
 
 def is_valid_key(key: str) -> bool:
@@ -168,9 +169,9 @@ def custom_variables(mapping: dict | None, scope: str) -> list[Variable]:
             continue
         if isinstance(spec, dict):
             out.append(Variable(str(key), str(spec.get("value", "")), scope,
-                                str(spec.get("desc", ""))))
+                                str(spec.get("desc", "")), custom=True))
         else:
-            out.append(Variable(str(key), str(spec), scope))
+            out.append(Variable(str(key), str(spec), scope, custom=True))
     return out
 
 
@@ -267,3 +268,142 @@ def used_in(key: str, templates: dict, known_keys=None) -> list[str]:
         if key in rx.findall(tpl):
             out.append(tkey)
     return out
+
+
+# ---------------------------------------------------------------------------
+# For the software ESCALE starts (Houdini, Maya, Nuke…)
+# ---------------------------------------------------------------------------
+# A DCC plugin gives these to the software it launches, next to the scene's
+# context (``ESCALE_PROJECT``, ``ESCALE_ENTITY``… — core/context.py):
+#
+# - the pipeline's own variables, under ``ESCALE_<KEY>`` — ``$ESCALE_FPS``,
+#   ``$ESCALE_RES_W``, ``$ESCALE_PROJECT_ABBR``… A bare ``$FPS`` or ``$USER``
+#   would fight the software's or the system's own;
+# - the variables **you create** (project or user), under the name you gave
+#   them — ``STUDIO_LUTS`` is ``$STUDIO_LUTS`` in Houdini — with any
+#   ``$OTHER`` variable inside their value already replaced;
+# - a created variable that bears the name of a software's **search path**
+#   (``HOUDINI_OTLSCAN_PATH``, ``PYTHONPATH``…) is **added** to what the
+#   software already has, never put in its place;
+# - a created variable that bears a name the system or the software cannot
+#   live without (``PATH``, ``HOME``, ``HFS``…) is not sent at all.
+
+ENV_PREFIX = "ESCALE_"
+
+# the built-in variables a software receives, as ESCALE_<KEY>. (The project's
+# name and folder are already ESCALE_PROJECT_NAME / ESCALE_PROJECT.)
+EXPORTED = ("PROJECT_ABBR", "FPS", "RES_W", "RES_H", "COLORSPACE", "START_FRAME",
+            "VERSION_PADDING", "FRAME_PADDING", "USER")
+
+# search paths: a created variable of that name is ADDED to the software's
+# own. The value is what stands for "the default places" in that software's
+# syntax (Houdini: ``&``), kept at the end so they are still searched.
+PATH_LISTS = {
+    "HOUDINI_PATH": "&", "HOUDINI_OTLSCAN_PATH": "&", "HOUDINI_SCRIPT_PATH": "&",
+    "HOUDINI_TOOLBAR_PATH": "&", "HOUDINI_VEX_PATH": "&", "HOUDINI_MENU_PATH": "&",
+    "PYTHONPATH": "", "NUKE_PATH": "", "MAYA_MODULE_PATH": "", "MAYA_SCRIPT_PATH": "",
+    "MAYA_PLUG_IN_PATH": "", "XBMLANGPATH": "", "OFX_PLUGIN_PATH": "",
+    "PXR_PLUGINPATH_NAME": "",
+}
+
+# names a created variable may not take over in a software's environment
+RESERVED_ENV = frozenset({
+    "PATH", "HOME", "USER", "USERNAME", "USERPROFILE", "LOGNAME", "SHELL", "PWD", "LANG",
+    "TEMP", "TMP", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "APPDATA", "LOCALAPPDATA", "PROGRAMFILES",
+    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME",
+    "HFS", "HH", "HB", "HIP", "HIPNAME", "HIPFILE", "JOB",
+    "MAYA_LOCATION", "NUKE_TEMP_DIR",
+})
+
+
+# the scene's context, as core/context.py names it in a software
+_CONTEXT_ENV = {"DEPT": "DEPARTMENT", "TASK": "TASK", "VERSION": "VERSION",
+                "CATEGORY": "CATEGORY", "SEQUENCE": "SEQUENCE", "ENTITY": "ENTITY"}
+
+
+def env_state(key: str) -> str:
+    """How a **created** variable named *key* reaches a software ESCALE
+    starts: ``sent`` (under its own name), ``added`` (to the software's own
+    search path of that name) or ``reserved`` (not sent: the system or the
+    software needs that name for itself)."""
+    key = str(key)
+    if key in PATH_LISTS:
+        return "added"
+    if key in RESERVED_ENV or key.startswith(ENV_PREFIX):
+        return "reserved"
+    return "sent"
+
+
+def env_name(var: Variable) -> tuple[str, str]:
+    """``(name, how)`` of *var* in a software ESCALE starts — the name is
+    empty when it is not sent. *how* is ``builtin`` (``ESCALE_<KEY>``),
+    ``sent``, ``added``, ``reserved`` or ``no`` (a variable that only means
+    something inside ESCALE: a naming template, the path of a software)."""
+    if var.custom:
+        state = env_state(var.key)
+        return ("" if state == "reserved" else var.key), state
+    if var.scope in ("project", "user") and var.key in EXPORTED:
+        return ENV_PREFIX + var.key, "builtin"
+    if var.key in ("PROJECT_ROOT", "ESCALE_PROJECT"):
+        return ENV_PREFIX + "PROJECT", "builtin"
+    if var.key == "PROJECT" and var.scope == "project":
+        return ENV_PREFIX + "PROJECT_NAME", "builtin"
+    if var.scope == "context" and var.key in _CONTEXT_ENV:      # core/context.py
+        return ENV_PREFIX + _CONTEXT_ENV[var.key], "builtin"
+    return "", "no"
+
+
+def add_to_path_list(key: str, paths, current: str = "") -> str:
+    """*current* (a search path as the software reads it: folders joined by
+    the system's separator) with *paths* added in front — what is already
+    there stays, nothing is listed twice, and the mark of "the default
+    places" (Houdini's ``&``) is kept, or put, at the end."""
+    import os
+
+    sep = os.pathsep
+    default = PATH_LISTS.get(key, "")
+    old = [p for p in str(current or "").split(sep) if p]
+    new = [str(p).strip() for p in (paths if not isinstance(paths, str)
+                                    else str(paths).split(sep))]
+    parts: list[str] = []
+    for part in [p for p in new if p] + old:
+        if part != default and part not in parts:
+            parts.append(part)
+    if default:
+        parts.append(default)
+    return sep.join(parts)
+
+
+def environment(project=None, user_settings: dict | None = None, base=None) -> dict:
+    """The variables of the Variables page as environment variables for a
+    software ESCALE starts (see the rules above this function). *base* is
+    the environment the software starts from (the current one by default):
+    a search path is added to what *base* already holds."""
+    import os
+
+    base = os.environ if base is None else base
+    table = collect(project, None, user_settings)
+    values = {key: var.value for key, var in table.items()}
+    out: dict[str, str] = {}
+    for key in EXPORTED:
+        var = table.get(key)
+        if var is not None and var.scope in ("project", "user") and var.value not in (None, ""):
+            out[ENV_PREFIX + key] = str(var.value)
+    created = []                              # the user's, then the project's (which wins)
+    if user_settings:
+        created += custom_variables(user_settings.get("variables"), "user")
+    if project is not None:
+        created += custom_variables(project.config.get("variables"), "project")
+    for var in created:
+        state = env_state(var.key)
+        value = resolve(var.value, values).strip()
+        if state == "reserved" or not value:
+            continue
+        if state == "added":
+            out[var.key] = add_to_path_list(
+                var.key, value, out.get(var.key) or base.get(var.key, ""))
+        else:
+            out[var.key] = value
+    return out
+

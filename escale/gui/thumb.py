@@ -15,7 +15,6 @@ from qtpy.QtCore import QPointF, QRectF, Qt
 from qtpy.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from qtpy.QtWidgets import QSizePolicy, QWidget
 
-from escale.gui import theme
 
 
 _SCROLLBAR_SLACK = 24      # px: wider than any scroll bar, narrower than a real resize

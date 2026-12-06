@@ -6,7 +6,6 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -14,7 +13,7 @@ from qtpy.QtWidgets import (
 )
 
 from escale.core import filetypes
-from escale.gui import icons, theme
+from escale.gui import theme
 from escale.gui.browser import cap
 from escale.gui.thumb import ThumbWidget, readable
 from escale.gui.widgets import (
@@ -22,7 +21,6 @@ from escale.gui.widgets import (
     edge,
     Avatar,
     btn,
-    clear_layout,
     EmptyState,
     fmt_bytes,
     hline,

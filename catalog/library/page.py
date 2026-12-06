@@ -75,6 +75,23 @@ from escale.gui.widgets import (
 
 from . import library as core_library
 
+# the keyboard in the list (ESCALE 0.2.1 and later; an older one has no such
+# helper: the page then works with the mouse only)
+ListKeys = getattr(_widgets, "ListKeys", None)
+if ListKeys is None:
+    class ListKeys:                                  # noqa: D101 - a stand-in that does nothing
+        def keys_reset(self):
+            pass
+
+        def key_row(self, *args, **kwargs):
+            pass
+
+        def keys_show_selected(self, scroll):
+            pass
+
+        def keys_press(self, event):
+            return False
+
 log = logging.getLogger(__name__)
 
 DATE_FMT = "%Y-%m-%d %H:%M"
@@ -1063,8 +1080,11 @@ class MoveDialog(Modal):
         self.accept()
 
 
-class LibraryPage(QWidget):
-    """The wall (or the list) of a level's resources + the details panel."""
+class LibraryPage(ListKeys, QWidget):
+    """The wall (or the list) of a level's resources + the details panel.
+    The sections and what they hold take the keyboard: Up / Down, Right /
+    Left to unfold and fold a section, the four arrows on the wall, Enter
+    to open."""
 
     open_requested = Signal(str)
     follows_entity = True            # the shell keeps this tab when the selection changes
@@ -1082,7 +1102,11 @@ class LibraryPage(QWidget):
         self.tags_on: list[str] = []              # the tag chips that are on (all must match)
         self.query = ""
         self.sel: tuple | None = None             # (category, name)
+        self.sel_header: str | None = None        # the section whose LINE has the keyboard
         self._unfolded: set[str] = set()              # sections unfolded (closed until opened)
+        self.keys_reset()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setProperty("ring", "off")           # the selected line or card shows the keyboard
         self._older_open = False                  # older texture sets shown
         self._levels: list = []
         self._entity_key = None
@@ -1130,6 +1154,7 @@ class LibraryPage(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)      # the page takes the keys
         main.addWidget(self.scroll, 1)
 
         footer = QWidget()
@@ -1198,7 +1223,29 @@ class LibraryPage(QWidget):
 
     def reset(self) -> None:
         self.level_kind, self.query, self.sel = None, "", None
+        self.sel_header = None
         self.category, self.tags_on = ALL, []
+
+    # -- keyboard --------------------------------------------------------------
+
+    def _key(self, row, select, selected, **more) -> None:
+        """Register a line or a card for the keyboard (an ESCALE whose helper
+        does not know an option yet: the row is simply not registered)."""
+        try:
+            self.key_row(row, select, selected, **more)
+        except TypeError:
+            pass
+
+    def _select_header(self, category: str) -> None:
+        """The keyboard is on a section's own line."""
+        self.sel_header = category
+        self.render_content()
+
+    def keyPressEvent(self, event) -> None:
+        if self.keys_press(event):
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
     def _remember(self, key: str, value) -> None:
         keep = getattr(self.win, "_remember_ui", None)
@@ -1282,6 +1329,7 @@ class LibraryPage(QWidget):
     def render_content(self) -> None:
         level = self.level()
         self._waiting = {}
+        self.keys_reset()
         self._size_seg.setVisible(self.view == "grid")
         clear_layout(self._chips_host.layout())
         options = []
@@ -1351,6 +1399,7 @@ class LibraryPage(QWidget):
                 self._wall_section(lay, level, category, items, cur)
         lay.addStretch(1)
         swap_widget(self.scroll, host)
+        self.keys_show_selected(self.scroll)
         self._render_insp(level, cur)
 
     def _fill_filters(self, groups, tag_counts: dict) -> None:
@@ -1418,6 +1467,12 @@ class LibraryPage(QWidget):
         head.setProperty("category", category)        # a drop on it targets the category
         head.toggled.connect(lambda o, c=category: self._toggle(c, o))
         head.menu_requested.connect(lambda pos, c=category: self._category_menu(pos, c))
+        on_line = self.sel_header == category
+        if on_line and hasattr(head, "set_selected"):
+            head.set_selected(True)
+        open_ = category in self._unfolded
+        self._key(head, lambda c=category: self._select_header(c), on_line,
+                  toggle=lambda c=category, o=open_: self._toggle(c, not o), is_open=open_)
         return head
 
     def _visible(self, category: str, items) -> tuple[list, list]:
@@ -1435,9 +1490,17 @@ class LibraryPage(QWidget):
         grid = CardGrid(min_w)
         grid.setProperty("category", category)
         for item in shown + (older if self._older_open else []):
-            card = ResourceCard(item, selected=item is cur, picture_h=picture_h)
+            picked = item is cur and self.sel_header is None
+            card = ResourceCard(item, selected=picked, picture_h=picture_h)
             card.setProperty("category", category)
             self._wire(card, level, item)
+            # the keyboard: the four arrows on the wall, Enter opens, Up from
+            # the first line of cards goes back to the section's line
+            self._key(card, lambda i=item: self._select(i), picked,
+                      open_=lambda i=item: self._open(i),
+                      parent=lambda c=category: self._select_header(c),
+                      grid=f"wall:{category}",
+                      cols=getattr(grid._flow, "columns", lambda: 1))
             self._give_picture(card.picture, item, width=min_w * 2)
             if card.samples:
                 card.picture.scrubbed.connect(
@@ -1470,9 +1533,13 @@ class LibraryPage(QWidget):
                 continue
             shown, older = self._visible(category, items)
             for item in shown + (older if self._older_open else []):
-                row = LibraryRow(item, selected=item is cur)
+                picked = item is cur and self.sel_header is None
+                row = LibraryRow(item, selected=picked)
                 row.setProperty("category", category)
                 self._wire(row, level, item)
+                self._key(row, lambda i=item: self._select(i), picked,
+                          open_=lambda i=item: self._open(i),
+                          parent=lambda c=category: self._select_header(c))
                 self._give_picture(row.icon_label, item, width=_ICON_W * 3, small=True)
                 tl.addWidget(row)
             if older:
@@ -1577,6 +1644,7 @@ class LibraryPage(QWidget):
 
     def _select(self, item) -> None:
         self.sel = (item.category, item.name)
+        self.sel_header = None
         self.render_content()
 
     # -- the details panel ---------------------------------------------------

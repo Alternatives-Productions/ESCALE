@@ -24,7 +24,6 @@ from qtpy.QtWidgets import (
     QStackedWidget,
     QVBoxLayout,
     QWidget,
-    QFrame,
 )
 
 from escale.core import layout as core_layout
@@ -46,7 +45,6 @@ from escale.core.publish import set_published as core_set_published
 from escale.core.publish import suggest_products as core_suggest_products
 from escale.core.entity import DEFAULT_TASK, Asset, Shot
 from escale.core.exceptions import EscaleError, PluginError
-from escale.core.project import Project
 from escale.gui.browser import BrowserPage, cap
 from escale.gui.dialogs import (
     CreateAssetDialog,
@@ -1062,8 +1060,9 @@ class MainWindow(QMainWindow):
         vm.invalidate()
         version = versioning.get_latest_version(vm.entity, dept, task)
         self.toast(f"Saved {vstr(version)} in {dept}/{task}")
-        if self.nav.get("task") == task and self.nav.get("dept") == dept:
-            # at the files level: the new version is selected, and glows
+        if self.browser.shows_task(dept, task):
+            # its files are in view (the files level, or the task unfolded in
+            # place): the new version is selected, and glows
             self.sel = {"type": "file", "dept": dept, "task": task, "version": version,
                         "filename": Path(path).name}
             self.browser.reveal_file(dept, task, Path(path))
@@ -1351,6 +1350,9 @@ class MainWindow(QMainWindow):
             "role": user["role"],
         })
         self.user_settings.setdefault("dcc", {}).update(user["dcc"])
+        # the user's own HDA folders (the Houdini plugin adds them to Houdini's)
+        self.user_settings["houdini_hda_dirs"] = [
+            str(p).strip() for p in user.get("houdini_hda_dirs", []) if str(p).strip()]
         self.user_settings.setdefault("preferences", {}).update(user["preferences"])
         self.user_settings["plugins"] = {
             k: bool(v) for k, v in user.get("plugins", {}).items()}

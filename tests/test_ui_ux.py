@@ -522,3 +522,207 @@ def test_the_window_says_what_is_new_once(app, win, monkeypatch):
     monkeypatch.setattr(main_window, "_updates_told", False)
     win.check_updates()                                      # switched off in Settings
     assert not hasattr(win, "_update_timer")
+
+
+# -- 2026-12-06: everything in place, the last keys, hotkeys, variables ---------------------
+
+def test_a_task_unfolds_in_place_down_to_its_versions(app, win):
+    """Department → task → software → versions, without leaving the list;
+    double-click still dives in."""
+    from escale.gui.browser import FileRow, FolderLine, GroupRow
+
+    hero = _hero(win)
+    page = win.browser
+    page._toggle_dept(f"{hero.id}/modeling")
+    _pump(app)
+    task = next(line for line in win.browser.findChildren(FolderLine) if line._expandable
+                and line is not win.browser.findChildren(FolderLine)[0])
+    assert not page.findChildren(GroupRow)
+    task.toggled.emit()                                      # the task's arrow
+    _pump(app)
+    groups = win.browser.findChildren(GroupRow)
+    assert len(groups) == 1 and groups[0]._tree and not win.browser.findChildren(FileRow)
+    assert page.shows_task("modeling", "main") and win.nav == {}        # still the same level
+    groups[0].toggled.emit()
+    _pump(app)
+    files = win.browser.findChildren(FileRow)
+    assert len(files) == 1                                   # the latest; the others fold
+    assert len(files[0]._cols) == 4                          # under Status, Versions, By, Date
+    win._set_sel({"type": "task", "dept": "modeling", "task": "main"})
+    QTest.keyClick(win.browser, Qt.Key.Key_Down)             # the keyboard walks the tree
+    assert win.sel["type"] == "group"
+    QTest.keyClick(win.browser, Qt.Key.Key_Down)
+    assert win.sel["type"] == "file"
+    QTest.keyClick(win.browser, Qt.Key.Key_Left)             # its older versions are folded:
+    QTest.keyClick(win.browser, Qt.Key.Key_Left)             # Left goes up, line by line
+    assert win.sel["type"] in ("group", "task")
+    task = next(line for line in win.browser.findChildren(FolderLine)
+                if line._selected or line._open)
+    win.browser.nav_changed.emit({"dept": "modeling", "task": "main"})   # the double-click
+    assert win.nav == {"dept": "modeling", "task": "main"}
+
+
+def test_a_version_saved_under_a_task_unfolded_in_place_is_shown(app, win, monkeypatch):
+    from escale.gui import main_window
+    from escale.gui.browser import FileRow
+
+    hero = _hero(win)
+    win.browser._open_depts.add(f"{hero.id}/modeling")
+    win.browser._open_tasks.add(f"{hero.id}/modeling/main")
+    win.sel = {"type": "task", "dept": "modeling", "task": "main"}
+    win.render()
+
+    class _Yes:
+        result_data = {"comment": "from the tree", "value": "minor"}
+
+        def __init__(self, *a, **k):
+            pass
+
+        def exec(self):
+            return True
+
+    monkeypatch.setattr(main_window, "SimplePrompt", _Yes)
+    win.save_version()
+    _pump(app)
+    assert win.sel["type"] == "file" and win.nav == {}
+    rows = win.browser.findChildren(FileRow)
+    assert len(rows) == 1 and rows[0]._selected              # its software unfolded by itself
+
+
+def test_type_and_note_sit_under_their_titles(app, win):
+    from escale.gui.export_page import VersionRow
+
+    hero = _hero(win)
+    win.set_page("export")
+    win.export_page.open_group("usdModeling")
+    win.export_page.render_content()
+    for width in (1400, 1150):
+        win.resize(width, 860)
+        _pump(app)
+        page = win.export_page
+        x = lambda w: w.mapTo(win, QPoint(0, 0)).x()         # noqa: E731
+        heads = {lab.text(): x(lab) for lab in page.findChildren(QLabel)
+                 if lab.text() in ("TYPE", "NOTE", "DATE")}
+        row = page.findChildren(VersionRow)[0]
+        tag = next(t for t in row.findChildren(widgets.Tag) if t.parentWidget().width() == 96)
+        note = next(n for n in row.findChildren(widgets.ElidedLabel) if n.property("cls") == "dim")
+        assert abs(x(tag) - heads["TYPE"]) <= 1 and abs(x(note) - heads["NOTE"]) <= 1
+
+
+def test_older_versions_open_from_the_keyboard_on_export(app, win, tmp_path):
+    from escale.gui.export_page import VersionRow
+
+    hero = _hero(win)
+    src = tmp_path / "hero.usd"
+    for _ in range(2):
+        publish(hero.entity, "usdModeling", [src])
+    hero.invalidate()
+    win.set_page("export")
+    page = win.export_page
+    page._select_header("usdModeling")
+    QTest.keyClick(page, Qt.Key.Key_Right)                   # unfold the product
+    QTest.keyClick(page, Qt.Key.Key_Down)                    # its newest version
+    assert len(page.findChildren(VersionRow)) == 1
+    QTest.keyClick(page, Qt.Key.Key_Right)                   # … and its older versions
+    assert len(page.findChildren(VersionRow)) == 3
+    QTest.keyClick(page, Qt.Key.Key_Left)
+    assert len(page.findChildren(VersionRow)) == 1
+    QTest.keyClick(page, Qt.Key.Key_Left)                    # nothing to fold: up to the product
+    assert page.sel_header == "usdModeling"
+
+
+def test_cards_take_the_four_arrows(app, win):
+    _hero(win)
+    win.nav = {"dept": "modeling", "task": "main"}
+    win.view = "grid"
+    win.browser._grid_older = True                           # every version as a card
+    win.render()
+    _pump(app)
+    page = win.browser
+    assert len(page._key_rows) == 3 and all(r["grid"] == "files" for r in page._key_rows)
+    QTest.keyClick(page, Qt.Key.Key_Right)
+    first = win.sel["filename"]
+    QTest.keyClick(page, Qt.Key.Key_Right)
+    assert win.sel["filename"] != first
+    QTest.keyClick(page, Qt.Key.Key_Left)
+    assert win.sel["filename"] == first
+    # a board of 3 columns: Down from the first card lands on the fourth
+    rows = [{"row": None, "select": None, "selected": i == 0, "open": None, "toggle": None,
+             "is_open": None, "parent": None, "grid": "g", "cols": 3} for i in range(8)]
+    page._key_rows = rows
+    assert page._key_target(0, Qt.Key.Key_Down) == 3
+    assert page._key_target(4, Qt.Key.Key_Down) == 7         # a short last line: its last card
+    assert page._key_target(7, Qt.Key.Key_Down) == 7
+    assert page._key_target(5, Qt.Key.Key_Up) == 2 and page._key_target(2, Qt.Key.Key_Left) == 1
+
+
+def test_plugin_cards_take_the_keyboard(app, win):
+    page = win.plugins_page
+    page.results = []
+    win.set_page("plugins")
+    _pump(app)
+    assert page._key_rows and page.sel is None
+    QTest.keyClick(page, Qt.Key.Key_Down)
+    assert page.sel == page._key_rows[0]["row"].property("pid") or page.sel is not None
+    chosen = page.sel
+    QTest.keyClick(page, Qt.Key.Key_Right)
+    assert page.sel != chosen
+
+
+def test_every_hotkey_is_written_in_settings_and_behind_f1(app, win):
+    listed = keys.hotkeys(win)
+    places = [where for where, _rows in listed]
+    assert places[0] == "Everywhere" and "In the left panel" in places
+    flat = [k for _w, rows in listed for alternatives, _what in rows for k in alternatives]
+    for key in ("Ctrl+S", "Ctrl+K", "/", "F5", "F1", "Alt+Down", "Backspace", "Esc", "Ctrl+,"):
+        assert key in flat, key
+    assert any(where == "DERIVE" for where in places) == ("derive" in win.plugin_modules)
+    win.set_page("settings")
+    win.settings_page.cat, win.settings_page.sub = "user", "hotkeys"
+    win.settings_page.render()
+    _pump(app)
+    shown = {t.text() for t in win.settings_page.findChildren(widgets.Tag)}
+    assert {"Ctrl+S", "F5", "Backspace"} <= shown
+    dialog = keys.shortcuts_dialog(win)
+    assert {"Ctrl+S", "F1"} <= {t.text() for t in dialog.findChildren(widgets.Tag)}
+    dialog.deleteLater()
+    # a plugin lists its own with HOTKEYS in its plugin.py
+    from types import SimpleNamespace
+    fake = SimpleNamespace(plugins=[SimpleNamespace(id="x", name="My plugin")],
+                           plugin_modules={"x": SimpleNamespace(HOTKEYS=[("G", "Go"), (("A", "B"), "Both")])})
+    assert keys.hotkeys(fake)[-1] == ("My plugin", [(("G",), "Go"), (("A", "B"), "Both")])
+
+
+def test_your_hda_folders_are_kept_in_settings(app, win, tmp_path):
+    page = win.settings_page
+    win.set_page("settings")
+    page.cat, page.sub = "user", "apps"
+    page.render()
+    assert page._user["houdini_hda_dirs"] == []
+    page._user["houdini_hda_dirs"].append(str(tmp_path))
+    page._user["houdini_hda_dirs"].append("  ")
+    page.render()
+    assert len([b for b in page.findChildren(QPushButton) if b.text() == "Remove"]) == 2
+    page._save()
+    assert core_user.load()["houdini_hda_dirs"] == [str(tmp_path)]
+    page.begin()
+    page._remove_hda_dir(0)
+    assert page._user["houdini_hda_dirs"] == []
+
+
+def test_a_variable_says_its_name_in_a_software(app, win):
+    if "variables" not in win.pages:
+        pytest.skip("the Variables plugin is off")
+    win.create_variable("STUDIO_LUTS", "/luts", "the grade", "project")
+    page = win.pages["variables"]
+    win.set_page("variables")
+    page.sel_key = "STUDIO_LUTS"
+    page.render()
+    _pump(app)
+    tags = {t.text() for t in page.insp.findChildren(widgets.Tag)} if hasattr(page, "insp") \
+        else {t.text() for t in page.findChildren(widgets.Tag)}
+    assert "$STUDIO_LUTS" in tags
+    page.sel_key = "FPS"
+    page.render()
+    _pump(app)
+    assert "$ESCALE_FPS" in {t.text() for t in page.findChildren(widgets.Tag)}
