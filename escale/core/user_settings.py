@@ -38,7 +38,9 @@ def defaults() -> dict:
             "default_view": "list",        # list | grid
             "open_after_save": "stay",     # stay | open
             "text_size": 14.5,             # px, 13-16
-            "protocol_dir": "",            # folder of notes for the Protocol tab; blank = built-in
+            # a file on a share holding the studio's naming convention, the one
+            # new projects start with; blank = kept on this computer
+            "studio_convention_file": "",
         },
         "variables": {},
         "layout": {},            # my default folder layout for new projects; {} = THE PROTOCOL's

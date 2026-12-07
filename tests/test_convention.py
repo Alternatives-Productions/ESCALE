@@ -230,3 +230,97 @@ def test_a_project_adds_and_removes_its_own_categories(project):
     assert not (project.assets_root / "library").exists()
     with pytest.raises(NamingError, match="Invalid asset category"):
         Asset.create(project, "lib", "rock")
+
+
+# -- the studio's default: what new projects start with -------------------------------------
+
+@pytest.fixture
+def studio(tmp_path, monkeypatch):
+    """A user with settings of their own and no studio file set."""
+    monkeypatch.setenv("ESCALE_USER_CONFIG", str(tmp_path / "user.yaml"))
+    monkeypatch.delenv(convention.STUDIO_ENV, raising=False)
+    return {"preferences": {}}
+
+
+def _own_names(project):
+    convention.save(project, {"asset": {"template": "$CATEGORY-$NAME[-$VARIANT]"},
+                              "scene": {"template": "$ENTITY-$TASK"}})
+    convention.add_category(project, "veh", "vehicle")
+    convention.remove_category(project, "lib")
+    return convention.snapshot(project)
+
+
+def test_a_projects_names_become_what_new_projects_start_with(project, studio, tmp_path):
+    from escale.core.config import Config
+
+    assert convention.studio_default(studio) == {}
+    assert convention.is_studio_default(project, studio)          # THE PROTOCOL, no default
+    config = Config.get_default_config()
+    assert convention.new_project_config(config, settings=studio) is False
+    assert convention.CONFIG_KEY not in config
+
+    snap = _own_names(project)
+    assert not convention.is_studio_default(project, studio)
+    assert convention.save_studio_default(snap, studio) == "this computer"
+    assert convention.is_studio_default(project, studio)
+    assert convention.studio_default() == convention.studio_default(studio)   # it was saved
+
+    config = Config.get_default_config()
+    assert convention.new_project_config(config, settings=studio) is True
+    new = Project.create(tmp_path / "BETA", "Beta", "BET", config=config)
+    assert new.convention.asset_template == "$CATEGORY-$NAME[-$VARIANT]"
+    assert new.convention.scene_template == "$ENTITY-$TASK"
+    assert new.convention.categories == ["char", "prop", "env", "clus", "veh"]
+    assert sorted(p.name for p in new.assets_root.iterdir()) == [
+        "character", "cluster", "environment", "prop", "vehicle"]       # no library folder
+    assert Asset.create(new, "veh", "tank").path == new.assets_root / "vehicle" / "veh-tank"
+    assert convention.locks(Project.load(new.root))["asset"]            # and now it is chosen
+
+    # THE PROTOCOL's own names as the default = no default at all
+    assert convention.save_studio_default(convention.snapshot(
+        Project.create(tmp_path / "PLAIN", "Plain", "PLN")), studio) == "this computer"
+    assert convention.studio_default(studio) == {}
+
+
+def test_the_studio_file_is_shared_and_wins(project, studio, tmp_path, monkeypatch):
+    snap = _own_names(project)
+    shared = tmp_path / "share" / "pipeline" / "escale_convention.yaml"
+    studio["preferences"][convention.STUDIO_PREF] = str(shared)
+    assert convention.studio_file(studio) == shared and convention.studio_default(studio) == {}
+    assert convention.save_studio_default(snap, studio) == str(shared)
+    text = shared.read_text()
+    assert text.startswith("# ESCALE - the studio's naming convention")
+    assert "template: $ENTITY-$TASK" in text and "veh: vehicle" in text
+    # another computer of the studio, pointed at the same file
+    other = {"preferences": {convention.STUDIO_PREF: str(shared)}}
+    assert convention.studio_default(other)[convention.CATEGORIES_KEY][-1] == "veh"
+    assert convention.studio_place(other) == str(shared)
+    # set once for everybody through the environment: it wins over the preference
+    elsewhere = tmp_path / "it" / "names.yaml"
+    monkeypatch.setenv(convention.STUDIO_ENV, str(elsewhere))
+    assert convention.studio_file(other) == elsewhere and convention.studio_default(other) == {}
+    monkeypatch.delenv(convention.STUDIO_ENV)
+    # a file edited by hand into something that cannot work is ignored, not obeyed
+    shared.write_text("convention:\n  scene:\n    template: $DEPT_$TASK\n")
+    assert convention.studio_default(other) == {}
+    shared.write_text("not: [yaml")
+    assert convention.studio_default(other) == {}
+    assert convention.save_studio_default(None, other) == str(shared) and not shared.exists()
+    blocker = tmp_path / "a_file"                  # a file where a folder is needed
+    blocker.write_text("x")
+    studio["preferences"][convention.STUDIO_PREF] = str(blocker / "names.yaml")
+    with pytest.raises(ConventionError, match="could not be written"):
+        convention.save_studio_default(snap, studio)
+
+
+def test_a_layouts_own_category_folder_is_kept(studio):
+    from escale.core.config import Config
+
+    config = Config.get_default_config()
+    config["asset_category_folders"]["char"] = "characters"            # the user's layout
+    default = {convention.CONFIG_KEY: {},
+               convention.CATEGORIES_KEY: ["char", "veh"],
+               convention.CATEGORY_FOLDERS_KEY: {"char": "character", "veh": "vehicle"}}
+    assert convention.new_project_config(config, default) is True
+    assert config["asset_categories"] == ["char", "veh"]
+    assert config["asset_category_folders"] == {"char": "characters", "veh": "vehicle"}

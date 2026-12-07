@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "escale"
-version = "0.4.0"
+version = "0.5.0"
 description = "Open-source VFX pipeline management tool"
 requires-python = ">=3.9"
 license = {text = "MIT"}
@@ -35,8 +35,6 @@ include = ["escale*"]
 escale = [
     "plugins/README.md",
     "plugins/*/plugin.yaml",
-    "protocol/*.md",
-    "protocol/*/*.md",
     "gui/assets/*.png",
     "gui/assets/fonts/IBMPlex*/*",
 ]
