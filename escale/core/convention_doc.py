@@ -450,8 +450,21 @@ def build(project=None) -> dict:
     titles = [rules[r]["title"] for r in changed]
     if conv.categories != list(naming.ASSET_CATEGORIES):
         titles.append("Asset categories")
+    if prism:
+        eyebrow, lead = "Prism project", (
+            "This project follows Prism's own naming. THE PROTOCOL's convention is shown "
+            "here for reference.")
+    elif conv.is_protocol:
+        eyebrow, lead = "THE PROTOCOL", (
+            "How everything is named, from the first asset to the final render — so that "
+            "any file can be understood, and found by a script, from its name alone.")
+    else:
+        eyebrow, lead = "THE PROTOCOL, adapted", (
+            f"How everything is named in {name or 'this project'}. This project changed "
+            "some of THE PROTOCOL's rules; what you read here is what ESCALE writes and "
+            "recognizes in this project.")
     return {
-        "title": "Naming convention",
+        "title": "Naming convention", "eyebrow": eyebrow, "lead": lead,
         "project": name, "abbreviation": abbr, "prism": prism,
         "protocol": conv.is_protocol, "changed": changed,
         "changed_titles": titles,

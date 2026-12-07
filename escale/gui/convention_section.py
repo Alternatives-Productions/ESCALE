@@ -27,8 +27,8 @@ import re
 
 from qtpy.QtCore import QPoint, QUrl, Qt
 from qtpy.QtGui import QDesktopServices
-from qtpy.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
-                            QVBoxLayout, QWidget)
+from qtpy.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                            QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from escale.core import convention as core_convention
 from escale.core import convention_doc, convention_html
@@ -49,9 +49,21 @@ _WORDS = {
 }
 
 
+LINE = 1.45                  # a line of text is this many times its size, at least
+PROSE_W = 780                # a paragraph is not read comfortably wider than this
+PROSE_LINE = 118             # the air between the lines of a paragraph, in percent
+_PIECE = re.compile(r"([A-Za-z0-9#$<>]+|[^A-Za-z0-9#$<>]+)")
+
+
+def _line(size: int) -> int:
+    """The least height of one line of text of *size*: a label is never
+    given less, whatever the layout around it is short of."""
+    return int(round(size * LINE)) + 2
+
+
 def _mono(text: str, size: int, color: str, weight: int = 600,
           fold: bool = False) -> QLabel:
-    """A name or a pattern, in the monospace face. It can be selected and
+    """A short name or code, in the monospace face. It can be selected and
     copied — except with *fold*, for a narrow column: the name then wraps
     at its ``_ . -`` (through invisible break points, which must not end up
     in a copied name)."""
@@ -62,7 +74,57 @@ def _mono(text: str, size: int, color: str, weight: int = 600,
         lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     lab.setWordWrap(True)
     lab.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+    lab.setMinimumHeight(_line(size))
     return lab
+
+
+class Name(QLabel):
+    """A pattern or a file name on a row of its own. It never pushes the
+    page wider than the window: while it fits it is plain text that can be
+    selected and copied; when the row is too narrow it folds at its
+    ``_ . -`` (and can no longer be selected — the fold uses invisible
+    characters that must not end up in a copied name). With *tone*, the
+    signs between the words are drawn quieter than the words."""
+
+    def __init__(self, text: str, size: int, color: str, weight: int = 600,
+                 tone: bool = False, parent=None):
+        super().__init__(parent)
+        self.plain, self._color, self._tone = str(text), color, tone
+        self._folded = None
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.setStyleSheet(f'font-family: "{theme.MONO}"; font-size: {size}px; '
+                           f"font-weight: {weight}; color: {color};")
+        self.setMinimumWidth(0)
+        self.setMinimumHeight(_line(size))
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._draw(False)
+
+    def _markup(self, folded: bool) -> str:
+        out = []
+        for piece in _PIECE.findall(self.plain):
+            word = bool(re.match(r"[A-Za-z0-9#$<>]", piece))
+            shown = html.escape(breakable(piece) if folded and not word else piece)
+            if self._tone and not word:
+                out.append(f'<span style="color:{theme.FAINT}; font-weight:400;">{shown}</span>')
+            else:
+                out.append(shown)
+        return "".join(out)
+
+    def _draw(self, folded: bool) -> None:
+        if folded == self._folded:
+            return
+        self._folded = folded
+        self.setText(self._markup(folded))
+        self.setTextInteractionFlags(
+            Qt.TextInteractionFlag.NoTextInteraction if folded
+            else Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def resizeEvent(self, event) -> None:        # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        self.ensurePolished()
+        self._draw(self.fontMetrics().horizontalAdvance(self.plain) > self.width())
 
 
 def _rich(text: str) -> str:
@@ -75,23 +137,32 @@ def _rich(text: str) -> str:
     return _EM.sub(r"<i>\1</i>", out)
 
 
-def _text(text: str, color: str | None = None, size: int | None = None) -> QLabel:
-    """A paragraph of the convention: wraps, can be selected."""
-    lab = QLabel(_rich(text))
+def _text(text: str, color: str | None = None, size: int | None = None,
+          prose: bool = False) -> QLabel:
+    """A paragraph of the convention: wraps, can be selected. *prose* keeps
+    it to a width that reads comfortably, and airs its lines."""
+    size = size or theme.FS_BASE
+    body = _rich(text)
+    if prose:
+        body = f'<p style="line-height:{PROSE_LINE}%; margin:0;">{body}</p>'
+    lab = QLabel(body)
     lab.setTextFormat(Qt.TextFormat.RichText)
     lab.setWordWrap(True)
     lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     lab.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-    lab.setStyleSheet(f"color: {color or theme.SOFT}; font-size: {size or theme.FS_BASE}px;")
+    lab.setStyleSheet(f"color: {color or theme.SOFT}; font-size: {size}px;")
+    lab.setMinimumHeight(_line(size))
+    if prose:
+        lab.setMaximumWidth(PROSE_W)
     return lab
 
 
-def _card() -> tuple:
+def _card(name: str = "card", extra: str = "") -> tuple:
     card = QFrame()
-    card.setObjectName("card")
+    card.setObjectName(name)
     card.setStyleSheet(
-        f"#card {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
-        f"border-radius: {theme.RADIUS_LG}px; }}")
+        f"#{name} {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
+        f"border-radius: {theme.RADIUS_LG}px; {extra} }}")
     lay = QVBoxLayout(card)
     lay.setContentsMargins(18, 14, 18, 16)
     lay.setSpacing(6)
@@ -99,7 +170,7 @@ def _card() -> tuple:
 
 
 class ConventionSection(QWidget):
-    """The section's content; rebuilt from the project after every change."""
+    """The page's content; rebuilt from the project after every change."""
 
     def __init__(self, window, on_change=None, parent=None):
         super().__init__(parent)
@@ -107,6 +178,7 @@ class ConventionSection(QWidget):
         self.on_change = on_change or (lambda: None)
         self.buttons: dict = {}              # rule -> its Change button
         self.remove_buttons: dict = {}       # category code -> its remove button
+        self.anchors: dict = {}              # chapter id -> the widget that opens it
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(0, 0, 0, 0)
         self._lay.setSpacing(14)
@@ -116,49 +188,33 @@ class ConventionSection(QWidget):
     def project(self):
         return self.win.pvm.project
 
+    def resizeEvent(self, event) -> None:        # noqa: N802 - Qt's name
+        """Keep the page as tall as its text needs at this width. Without
+        it, a narrower window (more lines per paragraph) left the page too
+        short and the tables paid for it: their rows were squeezed until
+        the text was cut in half."""
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        if self._lay.hasHeightForWidth() and self.width() > 0:
+            needed = self._lay.totalHeightForWidth(self.width())
+            if needed != self.minimumHeight():
+                self.setMinimumHeight(needed)
+
     # -- drawing ------------------------------------------------------------------
+
+    def chapters(self) -> list:
+        """``[(id, title)]`` — the places of the page, in order."""
+        return ([("glance", "At a glance")]
+                + [(c["id"], c["title"]) for c in self.doc["chapters"]]
+                + [("changing", self.doc["editing"]["title"])])
 
     def build(self) -> None:
         doc = convention_doc.build(self.project)
         self.doc = doc
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        title = label("Naming convention")
-        title.setStyleSheet(f"font-size: {theme.FS_BASE}px; font-weight: 700;")
-        head.addWidget(title)
-        if not doc["protocol"] and not doc["prism"]:
-            head.addWidget(Tag("CHANGED", theme.AMBER))
-        head.addStretch(1)
-        self.web = btn("Open as a web page", sm=True, ghost=True)
-        self.web.setToolTip("The whole convention of this project, to read, share or print")
-        self.web.clicked.connect(self.open_page)
-        head.addWidget(self.web)
-        same = core_convention.is_studio_default(self.project, self.win.user_settings)
-        self.studio = btn("Studio default" if same else "Make it the studio default",
-                          sm=True, ghost=True)
-        self.studio.setEnabled(not same and not doc["prism"])
-        self.studio.setToolTip(
-            "New projects already start with these names" if same
-            else "New projects will start with this project's names")
-        self.studio.clicked.connect(self.make_studio_default)
-        head.addWidget(self.studio)
-        self.reset = btn("THE PROTOCOL's names", "refresh", sm=True, ghost=True)
-        self.reset.setToolTip("Put every rule that can still change back to THE PROTOCOL")
-        self.reset.setVisible(any(r in doc["changed"] for r in EDITABLE) and not doc["prism"])
-        self.reset.clicked.connect(self.reset_all)
-        head.addWidget(self.reset)
-        self._lay.addLayout(head)
-        self._lay.addWidget(self._hairline())
-
-        # the chapters, to jump to
         self.anchors = {}
-        self.contents = PillRow(
-            [("glance", "At a glance", None)]
-            + [(c["id"], c["title"], None) for c in doc["chapters"]]
-            + [("changing", "Changing it", None)], "glance", wrap=True, cell=140)
-        self.contents.changed.connect(self.jump)
-        self._lay.addWidget(self.contents)
-
+        self._lay.addWidget(self._header(doc))
         self._lay.addWidget(self._glance(doc))
         for number, chapter in enumerate(doc["chapters"], 1):
             self._lay.addWidget(self._chapter_head(chapter["id"], chapter["title"], number))
@@ -168,6 +224,17 @@ class ConventionSection(QWidget):
                     self._lay.addWidget(widget)
         self._lay.addWidget(self._chapter_head("changing", doc["editing"]["title"]))
         self._lay.addWidget(self._changing(doc["editing"]))
+        self._guard_lines()
+        self._fit_height()
+
+    def _guard_lines(self) -> None:
+        """Every one-line label keeps the height of its line, whatever the
+        layout around it is short of: a caption or a table head is never
+        cut either."""
+        for lab in self.findChildren(QLabel):
+            if lab.minimumHeight() == 0 and not lab.wordWrap():
+                lab.ensurePolished()
+                lab.setMinimumHeight(lab.sizeHint().height())
 
     def rebuild(self) -> None:
         clear_layout(self._lay)
@@ -184,66 +251,157 @@ class ConventionSection(QWidget):
         line.setStyleSheet(f"background: {theme.LINE};")
         return line
 
-    def _chapter_head(self, anchor: str, title: str, number: int = 0) -> QWidget:
+    def _header(self, doc: dict) -> QWidget:
+        """The top of the page: what this is, for which project, whether it
+        was changed — and what can be done with the whole of it."""
         host = QWidget()
         lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 22, 0, 0)
+        lay.setContentsMargins(0, 0, 0, 6)
         lay.setSpacing(8)
-        row = QHBoxLayout()
-        row.setSpacing(10)
+        eyebrow = label(doc["eyebrow"].upper())
+        eyebrow.setStyleSheet(f"color: {theme.ACCENT}; font-size: {theme.FS_XS}px; "
+                              "font-weight: 700; letter-spacing: 2px;")
+        lay.addWidget(eyebrow)
+        title = label("Naming convention")
+        title.setStyleSheet(f"font-size: {theme.FS_XL}px; font-weight: 700;")
+        title.setMinimumHeight(_line(theme.FS_XL))
+        lay.addWidget(title)
+        lay.addWidget(_text(doc["lead"], theme.MUTE, theme.FS_BASE, prose=True))
+
+        chips = QHBoxLayout()
+        chips.setSpacing(6)
+        if doc["project"]:
+            chips.addWidget(Tag(doc["project"], theme.SOFT))
+            chips.addWidget(Tag(doc["abbreviation"], theme.SOFT, mono=True))
+        if doc["prism"]:
+            chips.addWidget(Tag("PRISM'S NAMES", theme.BLUE))
+        elif doc["protocol"]:
+            chips.addWidget(Tag("UNCHANGED", theme.FAINT))
+        else:
+            chips.addWidget(Tag("CHANGED · " + ", ".join(doc["changed_titles"]), theme.AMBER))
+        chips.addStretch(1)
+        lay.addLayout(chips)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 8, 0, 0)
+        actions.setSpacing(8)
+        self.web = btn("Open as a web page", "open")
+        self.web.setToolTip("The same page as one file, to send, share or print")
+        self.web.clicked.connect(self.open_page)
+        actions.addWidget(self.web)
+        same = core_convention.is_studio_default(self.project, self.win.user_settings)
+        self.studio = btn("Studio default" if same else "Make it the studio default")
+        self.studio.setEnabled(not same and not doc["prism"])
+        self.studio.setToolTip(
+            "New projects already start with these names" if same
+            else "New projects will start with this project's names")
+        self.studio.clicked.connect(self.make_studio_default)
+        actions.addWidget(self.studio)
+        self.reset = btn("THE PROTOCOL's names", "refresh", ghost=True)
+        self.reset.setToolTip("Put every rule that can still change back to THE PROTOCOL")
+        self.reset.setVisible(any(r in doc["changed"] for r in EDITABLE) and not doc["prism"])
+        self.reset.clicked.connect(self.reset_all)
+        actions.addWidget(self.reset)
+        actions.addStretch(1)
+        lay.addLayout(actions)
+        return host
+
+    def _chapter_head(self, anchor: str, title: str, number: int = 0) -> QWidget:
+        """A chapter opens on a band of its own colour: the eye finds the
+        chapters before it reads them."""
+        host = QWidget()
+        outer = QVBoxLayout(host)
+        outer.setContentsMargins(0, 20, 0, 2)
+        band = QFrame()
+        band.setObjectName("chapter")
+        band.setStyleSheet(
+            f"#chapter {{ background: {theme.PANEL2}; border: none;"
+            f"border-left: 3px solid {theme.BLUE};"
+            f"border-top-right-radius: {theme.RADIUS}px;"
+            f"border-bottom-right-radius: {theme.RADIUS}px; }}")
+        row = QHBoxLayout(band)
+        row.setContentsMargins(14, 9, 14, 9)
+        row.setSpacing(12)
         if number:
-            row.addWidget(_mono(f"{number:02d}", theme.FS_SM, theme.FAINT, 400))
+            row.addWidget(_mono(f"{number:02d}", theme.FS_MD, theme.BLUE, 600))
         name = label(title)
         name.setStyleSheet(f"font-size: {theme.FS_LG}px; font-weight: 700;")
+        name.setMinimumHeight(_line(theme.FS_LG))
         row.addWidget(name)
         row.addStretch(1)
-        lay.addLayout(row)
-        lay.addWidget(self._hairline())
+        outer.addWidget(band)
         self.anchors[anchor] = host
         return host
 
     def _glance(self, doc: dict) -> QFrame:
-        """Every kind of name on one table: pattern and example."""
-        card, lay = _card()
+        """Every kind of name on one table — the part most people come for,
+        so it is the one that stands out: a lit edge, larger patterns, and
+        each line leads to its chapter."""
+        card, lay = _card("glance", f"border: 1px solid {theme.LINE2}; "
+                                    f"border-top: 2px solid {theme.ACCENT};")
+        lay.setContentsMargins(0, 0, 0, 6)
+        lay.setSpacing(0)
         self.anchors["glance"] = card
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(9)
-        for column, text in enumerate(("THING", "PATTERN", "EXAMPLE")):
-            grid.addWidget(label(text, "sec-title"), 0, column)
-        for row, line in enumerate(doc["glance"], 1):
-            thing = label(line["thing"])
-            thing.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-            thing.setStyleSheet(f"color: {theme.SOFT};")
-            grid.addWidget(thing, row, 0)
-            grid.addWidget(_mono(line["pattern"], theme.FS_MD, theme.INK, fold=True), row, 1)
-            grid.addWidget(_mono(line["example"], theme.FS_MD, theme.MUTE, 400, fold=True),
-                           row, 2)
-        grid.setColumnStretch(1, 5)
-        grid.setColumnStretch(2, 5)
-        lay.addLayout(grid)
+        self.glance_links = {}
+        head = QWidget()
+        head.setObjectName("glanceHead")
+        head.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        head.setStyleSheet(f"#glanceHead {{ background: {theme.PANEL2}; }}")
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(18, 12, 18, 12)
+        hl.setSpacing(12)
+        title = label("At a glance")
+        title.setStyleSheet(f"font-size: {theme.FS_LG}px; font-weight: 700;")
+        title.setMinimumHeight(_line(theme.FS_LG))
+        hl.addWidget(title)
+        hl.addWidget(label("every kind of name, its pattern and an example", "faint small"))
+        hl.addStretch(1)
+        lay.addWidget(head)
+        for index, line in enumerate(doc["glance"]):
+            if index:
+                lay.addWidget(self._hairline())
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(18, 9, 18, 9)
+            rl.setSpacing(18)
+            link = QPushButton(line["thing"])
+            link.setCursor(Qt.CursorShape.PointingHandCursor)
+            link.setToolTip("Go to this chapter")
+            link.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: none; text-align: left;"
+                f"color: {theme.BLUE}; font-weight: 600; font-size: {theme.FS_BASE}px;"
+                f"padding: 0; }} QPushButton:hover {{ color: {theme.INK}; }}")
+            link.setMinimumHeight(_line(theme.FS_BASE))
+            link.clicked.connect(lambda _=False, a=line["anchor"]: self.jump(a))
+            self.glance_links[line["anchor"]] = link
+            rl.addWidget(link, 3, Qt.AlignmentFlag.AlignTop)
+            rl.addWidget(Name(line["pattern"], theme.FS_BASE, theme.INK, 600, tone=True), 7)
+            rl.addWidget(Name(line["example"], theme.FS_MD, theme.MUTE, 400), 7)
+            lay.addWidget(row)
         return card
 
     def _block(self, kind: str, value):
         """One block of a chapter (``core/convention_doc.py``) as a widget."""
         if kind == "p":
-            return _text(value)
+            return _text(value, prose=True)
         if kind == "note":
-            return _text(value, theme.FAINT, theme.FS_SM)
+            return _text(value, theme.FAINT, theme.FS_SM, prose=True)
         if kind == "rule":
             return self._rule_card(value)
         if kind == "list":
             host = QWidget()
             lay = QVBoxLayout(host)
             lay.setContentsMargins(4, 0, 0, 0)
-            lay.setSpacing(7)
+            lay.setSpacing(8)
             for item in value:
                 row = QHBoxLayout()
                 row.setSpacing(10)
                 dot = label("•", "faint")
                 dot.setFixedWidth(10)
-                row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
-                row.addWidget(_text(item), 1)
+                dot.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+                row.addWidget(dot)
+                row.addWidget(_text(item, prose=True), 1)
+                row.addStretch(0)
                 lay.addLayout(row)
             return host
         if kind == "examples":
@@ -252,18 +410,16 @@ class ConventionSection(QWidget):
             lay.setContentsMargins(4, 0, 0, 0)
             lay.setSpacing(5)
             for name, what in value:
-                row = QHBoxLayout()
-                row.setSpacing(14)
-                row.addWidget(_mono(name, theme.FS_MD, theme.INK, 400))
+                lay.addWidget(Name(name, theme.FS_MD, theme.INK, 400))
                 if what:
-                    row.addWidget(label(what, "faint small"))
-                row.addStretch(1)
-                lay.addLayout(row)
+                    caption = label(what, "faint small")
+                    caption.setContentsMargins(0, 0, 0, 4)
+                    lay.addWidget(caption)
             return host
         if kind == "path":
             card, lay = _card()
             lay.addWidget(label("ON DISK", "sec-title"))
-            lay.addWidget(_mono(value, theme.FS_MD, theme.INK, 400))
+            lay.addWidget(Name(value, theme.FS_MD, theme.INK, 400, tone=True))
             return card
         if kind == "table":
             if value.get("caption") == "Categories":       # the one table that is edited
@@ -273,24 +429,30 @@ class ConventionSection(QWidget):
 
     def _table(self, table: dict) -> QFrame:
         card, lay = _card()
+        lay.setSpacing(8)
         if table.get("caption"):
-            lay.addWidget(label(table["caption"].upper(), "sec-title"))
+            caption = label(table["caption"])
+            caption.setStyleSheet("font-weight: 700;")
+            lay.addWidget(caption)
         mono = set(table.get("mono") or ())
         grid = QGridLayout()
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(7)
+        grid.setHorizontalSpacing(22)
+        grid.setVerticalSpacing(6)
+        columns = len(table["head"])
         for column, text in enumerate(table["head"]):
             head = label(text.upper(), "sec-title")
-            head.setStyleSheet(f"color: {theme.FAINT};")
+            head.setStyleSheet(f"color: {theme.BLUE};")
             grid.addWidget(head, 0, column)
-        for row, cells in enumerate(table["rows"], 1):
+        grid.addWidget(self._hairline(), 1, 0, 1, columns)
+        for row, cells in enumerate(table["rows"], 2):
             for column, cell in enumerate(cells):
                 if column in mono:
                     widget = _mono(str(cell), theme.FS_MD, theme.INK, 400)
                 else:
                     widget = _text(str(cell), theme.SOFT, theme.FS_MD)
                 grid.addWidget(widget, row, column)
-        grid.setColumnStretch(len(table["head"]) - 1, 1)
+            grid.setRowMinimumHeight(row, _line(theme.FS_MD))    # a row is a line, at least
+        grid.setColumnStretch(columns - 1, 1)
         lay.addLayout(grid)
         return card
 
@@ -299,7 +461,7 @@ class ConventionSection(QWidget):
         warning shown before the first change."""
         card, lay = _card()
         lay.setSpacing(12)
-        lay.addWidget(_text(editing["lead"], theme.INK))
+        lay.addWidget(_text(editing["lead"], theme.INK, prose=True))
         grid = QGridLayout()
         grid.setHorizontalSpacing(24)
         grid.setVerticalSpacing(12)
@@ -308,6 +470,7 @@ class ConventionSection(QWidget):
             box.setSpacing(2)
             head = label(title)
             head.setStyleSheet("font-weight: 700;")
+            head.setMinimumHeight(_line(theme.FS_BASE))
             box.addWidget(head)
             box.addWidget(_text(text, theme.MUTE, theme.FS_MD))
             host = QWidget()
@@ -321,22 +484,47 @@ class ConventionSection(QWidget):
                                 "above, where it is explained.", theme.FAINT, theme.FS_SM))
         return card
 
-    def jump(self, anchor: str) -> None:
-        """Scroll to a chapter."""
-        target = self.anchors.get(anchor)
+    # -- moving in the page ------------------------------------------------------------
+
+    def _area(self):
         area = self.parentWidget()
         while area is not None and not isinstance(area, QScrollArea):
             area = area.parentWidget()
-        if target is None or area is None or area.widget() is None:
+        return area if area is not None and area.widget() is not None else None
+
+    def _top_of(self, anchor: str, area) -> int:
+        return self.anchors[anchor].mapTo(area.widget(), QPoint(0, 0)).y()
+
+    def jump(self, anchor: str) -> None:
+        """Scroll to a chapter."""
+        area = self._area()
+        if anchor not in self.anchors or area is None:
             return
-        top = target.mapTo(area.widget(), QPoint(0, 0)).y()
-        area.verticalScrollBar().setValue(max(0, top - 12))
+        area.verticalScrollBar().setValue(max(0, self._top_of(anchor, area) - 12))
+
+    def current(self, value: int | None = None) -> str:
+        """The chapter being read: the last one whose start is above the
+        upper part of the view (the page's own list of chapters lights it)."""
+        area = self._area()
+        if area is None or not self.anchors:
+            return "glance"
+        bar = area.verticalScrollBar()
+        value = bar.value() if value is None else value
+        if value >= bar.maximum() > 0:
+            return list(self.anchors)[-1]            # the end of the page: its last chapter
+        found = "glance"
+        for anchor in self.anchors:
+            if self._top_of(anchor, area) <= value + 80:
+                found = anchor
+        return found
 
     def _rule_card(self, rule: dict) -> QFrame:
         card, lay = _card()
         top = QHBoxLayout()
         top.setSpacing(8)
-        top.addWidget(label(rule["title"].upper(), "sec-title"))
+        name = label(rule["title"].upper(), "sec-title")
+        name.setStyleSheet(f"color: {theme.BLUE};")
+        top.addWidget(name)
         top.addStretch(1)
         state = rule["state"]
         top.addWidget(Tag(convention_doc.STATE_TEXT[state].upper(),
@@ -348,8 +536,12 @@ class ConventionSection(QWidget):
             self.buttons[rule["key"]] = change
             top.addWidget(change)
         lay.addLayout(top)
-        lay.addWidget(_mono(rule["pattern"], theme.FS_LG, theme.INK))
-        lay.addWidget(_mono("e.g.  " + rule["example"], theme.FS_MD, theme.MUTE, 400))
+        lay.addWidget(Name(rule["pattern"], theme.FS_LG, theme.INK, 600, tone=True))
+        example = QHBoxLayout()
+        example.setSpacing(10)
+        example.addWidget(label("e.g.", "faint small"), 0, Qt.AlignmentFlag.AlignTop)
+        example.addWidget(Name(rule["example"], theme.FS_MD, theme.MUTE, 400), 1)
+        lay.addLayout(example)
         if rule.get("words"):
             words = QGridLayout()
             words.setContentsMargins(0, 8, 0, 0)
@@ -358,11 +550,13 @@ class ConventionSection(QWidget):
             for row, (word, meaning) in enumerate(rule["words"]):
                 words.addWidget(_mono(word, theme.FS_MD, theme.SOFT, 400), row, 0)
                 words.addWidget(_text(meaning, theme.MUTE, theme.FS_MD), row, 1)
+                words.setRowMinimumHeight(row, _line(theme.FS_MD))
             words.setColumnStretch(1, 1)
             lay.addLayout(words)
         if rule["why"]:
             why = label(rule["why"], "faint small")
             why.setWordWrap(True)
+            why.setMinimumHeight(_line(theme.FS_SM))
             lay.addWidget(why)
         return card
 
@@ -372,7 +566,9 @@ class ConventionSection(QWidget):
         meaning = {row[0]: row[3] for row in (table or {}).get("rows", []) if len(row) > 3}
         card, lay = _card()
         top = QHBoxLayout()
-        top.addWidget(label("ASSET CATEGORIES", "sec-title"))
+        name = label("ASSET CATEGORIES", "sec-title")
+        name.setStyleSheet(f"color: {theme.BLUE};")
+        top.addWidget(name)
         top.addStretch(1)
         self.add = btn("Add category…", "plus", sm=True)
         self.add.setEnabled(not self.doc["prism"])

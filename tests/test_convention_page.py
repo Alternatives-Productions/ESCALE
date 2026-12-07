@@ -327,22 +327,33 @@ def test_new_project_offers_the_studio_names_only_when_there_are_some(win):
 
 # -- the whole convention is on the page, not behind a button --------------------------------
 
+def _said(section) -> str:
+    """Everything the page says, as plain text."""
+    from qtpy.QtWidgets import QLabel, QPushButton
+
+    parts = [getattr(w, "plain", None) or w.text() for w in section.findChildren(QLabel)]
+    parts += [b.text() for b in section.findChildren(QPushButton)]
+    return "\n".join(parts).replace("\u200b", "")
+
+
 def test_settings_shows_the_whole_convention_in_place(win):
-    from qtpy.QtWidgets import QApplication, QLabel
+    from qtpy.QtWidgets import QApplication
 
     section = _section(win)
     doc = section.doc
     # every chapter of the document has its place on the page, in order
     assert list(section.anchors) == ["glance"] + [c["id"] for c in doc["chapters"]] + [
         "changing"]
-    said = "\n".join(w.text().replace("​", "") for w in section.findChildren(QLabel))
+    assert [a for a, _title in section.chapters()] == list(section.anchors)
+    said = _said(section)
     # what used to be only on the web page: every rule, the tables, the fixed and
     # reference rules, where things live on disk, what a change does
     for text in ("XXX_category_assetName[_LODGeo]", "entityName_department_task_vMM.mmm.ext",
                  "assetName_matType_matName_MTL", "XXX_context_nameOfHDA.major.minor.hdanc",
                  "Subsurface radius", "usdStaticFurLookdev", "bgeoFX", "slapComp",
                  "Substance Painter", "Intended for rigging and animation",
-                 "Names are chosen once", "ON DISK", "stays last", "RenderMan"):
+                 "Names are chosen once", "ON DISK", "stays last", "RenderMan",
+                 "THE PROTOCOL", "from its name alone", "At a glance"):
         assert text in said, text
     # one Change button per rule a project may change, where the rule is explained
     assert set(section.buttons) == {"names", "asset", "shot", "scene", "export"}
@@ -350,34 +361,79 @@ def test_settings_shows_the_whole_convention_in_place(win):
     assert not win.settings_page.save_btn.isVisible()
     win.settings_page.show_section("project", "general")
     assert win.settings_page.save_btn.isVisible()
+    assert win.settings_page.chapter_links == {}          # the chapters leave with the page
 
-    # the chapters row scrolls to a chapter
+    # the chapters are listed in the left column: a click goes there, the one being
+    # read is lit
     section = _section(win)
-    QApplication.instance().processEvents()
+    app = QApplication.instance()
+    app.processEvents()
+    links = win.settings_page.chapter_links
+    assert list(links) == list(section.anchors)
     bar = win.settings_page.scroll.verticalScrollBar()
-    assert bar.value() == 0
-    section.contents.set_value("textures", emit=True)
-    assert bar.value() > 1000
-    section.jump("glance")
-    assert bar.value() < 400
+    assert bar.value() == 0 and links["glance"].on and not links["textures"].on
+    links["textures"].click()
+    app.processEvents()
+    assert bar.value() > 1000 and links["textures"].on and not links["glance"].on
+    # a line of the summary leads to its chapter too
+    section.glance_links["shots"].click()
+    app.processEvents()
+    assert links["shots"].on
+    bar.setValue(bar.maximum())
+    app.processEvents()
+    assert links["changing"].on
+
+
+def test_no_text_is_cut_whatever_the_width(win):
+    """The page is as tall as its text needs at the width it has, and no
+    line of it is ever given less than a line's height. (On a narrower
+    window the paragraphs take more lines; the page used to stay as short
+    as before and the table rows were squeezed until the text was cut.)"""
+    from qtpy.QtWidgets import QApplication, QLabel
+
+    app = QApplication.instance()
+    for width in (1400, 1020):
+        win.resize(width, 760)
+        section = _section(win)
+        for _ in range(8):
+            app.processEvents()
+        needed = section._lay.totalHeightForWidth(section.width())
+        assert section.height() >= needed, (width, section.height(), needed)
+        labels = section.findChildren(QLabel)
+        assert len(labels) > 300
+        short = [lab.text()[:40] for lab in labels
+                 if lab.text() and lab.height() < lab.minimumHeight()]
+        assert short == []
+        unguarded = [lab.text()[:40] for lab in labels
+                     if lab.text().strip() and lab.minimumHeight() == 0]
+        assert unguarded == [], unguarded[:5]
+        # and nothing pushes the page wider than its view
+        view = win.settings_page.scroll.viewport().width()
+        assert section.width() <= view
 
 
 def test_a_name_copied_from_the_page_is_the_name(win):
-    """Names that wrap in the summary table do it through invisible break
-    points: those cells cannot be selected, so a copied name is never one
-    with hidden characters in it. Everywhere else the text is plain."""
+    """A long name folds at its ``_ . -`` through invisible break points:
+    while folded it cannot be selected, so a copied name is never one with
+    hidden characters in it. A name that fits is plain and can be copied."""
     from qtpy.QtCore import Qt
-    from qtpy.QtWidgets import QLabel
+    from qtpy.QtWidgets import QApplication, QLabel
 
+    from escale.gui import convention_section as cs
+
+    win.resize(1020, 760)
     section = _section(win)
+    for _ in range(8):
+        QApplication.instance().processEvents()
+    selectable = Qt.TextInteractionFlag.TextSelectableByMouse
     for lab in section.findChildren(QLabel):
-        selectable = bool(lab.textInteractionFlags()
-                          & Qt.TextInteractionFlag.TextSelectableByMouse)
-        if "​" in lab.text():
-            assert not selectable, lab.text()
-    card = section.anchors["glance"]
-    folded = [w for w in card.findChildren(QLabel) if "​" in w.text()]
-    assert folded, "the summary table folds its long names"
+        if "\u200b" in lab.text():
+            assert not (lab.textInteractionFlags() & selectable), lab.text()
+    names = section.findChildren(cs.Name)
+    assert any(n._folded for n in names) and any(not n._folded for n in names)
+    for name in names:
+        assert bool(name.textInteractionFlags() & selectable) is (not name._folded)
+        assert "\u200b" not in name.plain
 
 
 def test_the_top_bar_opens_the_convention(win):
