@@ -323,3 +323,70 @@ def test_new_project_offers_the_studio_names_only_when_there_are_some(win):
     studio.names.set_value("protocol")
     studio._create()
     assert studio.result_data["names"] == "protocol"
+
+
+# -- the whole convention is on the page, not behind a button --------------------------------
+
+def test_settings_shows_the_whole_convention_in_place(win):
+    from qtpy.QtWidgets import QApplication, QLabel
+
+    section = _section(win)
+    doc = section.doc
+    # every chapter of the document has its place on the page, in order
+    assert list(section.anchors) == ["glance"] + [c["id"] for c in doc["chapters"]] + [
+        "changing"]
+    said = "\n".join(w.text().replace("​", "") for w in section.findChildren(QLabel))
+    # what used to be only on the web page: every rule, the tables, the fixed and
+    # reference rules, where things live on disk, what a change does
+    for text in ("XXX_category_assetName[_LODGeo]", "entityName_department_task_vMM.mmm.ext",
+                 "assetName_matType_matName_MTL", "XXX_context_nameOfHDA.major.minor.hdanc",
+                 "Subsurface radius", "usdStaticFurLookdev", "bgeoFX", "slapComp",
+                 "Substance Painter", "Intended for rigging and animation",
+                 "Names are chosen once", "ON DISK", "stays last", "RenderMan"):
+        assert text in said, text
+    # one Change button per rule a project may change, where the rule is explained
+    assert set(section.buttons) == {"names", "asset", "shot", "scene", "export"}
+    # the page has nothing waiting to be saved: its Save button is not shown
+    assert not win.settings_page.save_btn.isVisible()
+    win.settings_page.show_section("project", "general")
+    assert win.settings_page.save_btn.isVisible()
+
+    # the chapters row scrolls to a chapter
+    section = _section(win)
+    QApplication.instance().processEvents()
+    bar = win.settings_page.scroll.verticalScrollBar()
+    assert bar.value() == 0
+    section.contents.set_value("textures", emit=True)
+    assert bar.value() > 1000
+    section.jump("glance")
+    assert bar.value() < 400
+
+
+def test_a_name_copied_from_the_page_is_the_name(win):
+    """Names that wrap in the summary table do it through invisible break
+    points: those cells cannot be selected, so a copied name is never one
+    with hidden characters in it. Everywhere else the text is plain."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QLabel
+
+    section = _section(win)
+    for lab in section.findChildren(QLabel):
+        selectable = bool(lab.textInteractionFlags()
+                          & Qt.TextInteractionFlag.TextSelectableByMouse)
+        if "​" in lab.text():
+            assert not selectable, lab.text()
+    card = section.anchors["glance"]
+    folded = [w for w in card.findChildren(QLabel) if "​" in w.text()]
+    assert folded, "the summary table folds its long names"
+
+
+def test_the_top_bar_opens_the_convention(win):
+    from qtpy.QtWidgets import QApplication
+
+    win.set_page("production")
+    assert win.naming_btn.toolTip().startswith("Naming convention")
+    win.naming_btn.click()
+    QApplication.instance().processEvents()
+    assert win.page == "settings"
+    assert (win.settings_page.cat, win.settings_page.sub) == ("project", "naming")
+    assert win.settings_page.convention.anchors
