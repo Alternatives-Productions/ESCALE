@@ -100,9 +100,9 @@ class SettingsPage(QWidget):
         close = btn("Close")
         close.clicked.connect(self.closed.emit)
         self.pathbar.add_right(close)
-        save = btn("Save changes", "check", primary=True)
-        save.clicked.connect(self._save)
-        self.pathbar.add_right(save)
+        self.save_btn = btn("Save changes", "check", primary=True)
+        self.save_btn.clicked.connect(self._save)
+        self.pathbar.add_right(self.save_btn)
         lay.addWidget(self.pathbar)
 
         body = QHBoxLayout()
@@ -167,6 +167,8 @@ class SettingsPage(QWidget):
             {"label": _SUBS[self.sub]},
         ])
         self._render_nav()
+        # the naming convention saves each change at once: nothing waits there
+        self.save_btn.setVisible(not (self.cat == "project" and self.sub == "naming"))
         host = QWidget()
         outer = QVBoxLayout(host)
         outer.setContentsMargins(28, 22, 28, 40)

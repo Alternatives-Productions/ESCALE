@@ -170,6 +170,13 @@ class MainWindow(QMainWindow):
             "folder added outside ESCALE, or on a slow share, is not showing yet.")
         self.refresh_btn.clicked.connect(lambda *_: self.refresh())
         tb.addWidget(self.refresh_btn)
+        # the naming convention, one click away for everyone (it is a page
+        # of Settings, where few artists would look for it)
+        self.naming_btn = IconButton("book")
+        self.naming_btn.setToolTip(
+            "Naming convention — how everything is named in this project")
+        self.naming_btn.clicked.connect(lambda *_: self.show_naming())
+        tb.addWidget(self.naming_btn)
         self.help_btn = IconButton("keyboard")
         self.help_btn.setToolTip("Keyboard shortcuts (F1)")
         self.help_btn.clicked.connect(lambda *_: self.show_shortcuts())
@@ -604,6 +611,11 @@ class MainWindow(QMainWindow):
 
     def toast_info(self, message: str) -> None:
         self.toast(message, kind="info")
+
+    def show_naming(self) -> None:
+        """Open the project's naming convention (Settings → Project)."""
+        self.set_page("settings")
+        self.settings_page.show_section("project", "naming")
 
     def set_page(self, page: str) -> None:
         log.debug("page -> %s", page)
