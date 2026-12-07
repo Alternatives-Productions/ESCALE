@@ -37,7 +37,7 @@ from escale.gui import theme
 from escale.gui.dialogs import Modal, PillRow, field, line_edit, mark_state
 from escale.gui.widgets import Tag, breakable, btn, clear_layout, label
 
-EDITABLE = ("names", "asset", "shot", "scene", "export")
+EDITABLE = ("names", "asset", "shot", "scene", "version", "export", "render")
 _CODE = re.compile(r"`([^`]+)`")
 _STRONG = re.compile(r"\*\*([^*]+)\*\*")
 _EM = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
@@ -46,6 +46,7 @@ _WORDS = {
     "asset": "$PROJECT_ABBR   $CATEGORY   $NAME   [_$VARIANT]",
     "scene": "$ENTITY   $DEPT   $TASK",
     "export": "$ENTITY   $PRODUCT   $PROJECT_ABBR",
+    "render": "[$PROJECT_ABBR_]   $ENTITY   $IDENTIFIER   $VERSION   [_$TYPE]",
 }
 
 
@@ -783,7 +784,8 @@ class EditRuleDialog(Modal):
     not when it would not work."""
 
     TITLES = {"names": "Names typed by people", "asset": "Asset name", "shot": "Shot name",
-              "scene": "Scene file", "export": "Exported file"}
+              "scene": "Scene file", "version": "Version", "export": "Exported file",
+              "render": "Render"}
 
     def __init__(self, parent, project, rule: str):
         super().__init__(parent, self.TITLES[rule], eyebrow="Naming convention", wide=True)
@@ -807,6 +809,14 @@ class EditRuleDialog(Modal):
             self._pills("separator", "Between sequence and shot",
                         [("_", "_", None), ("-", "-", None)], values["separator"])
             self._edit("step", "Numbered by", str(values["step"]), "10")
+        elif rule == "version":
+            digits = lambda options: [(str(n), str(n), None) for n in options]   # noqa: E731
+            self._pills("major_digits", "Digits of the major (a new take)",
+                        digits(core_convention.MAJOR_DIGITS), str(values["major_digits"]))
+            self._pills("minor_digits", "Digits of the minor (the everyday save)",
+                        digits(core_convention.MINOR_DIGITS), str(values["minor_digits"]))
+            self._pills("counter_digits", "Digits of the render and media counter",
+                        digits(core_convention.COUNTER_DIGITS), str(values["counter_digits"]))
         else:
             self._edit("template", "Pattern", values["template"],
                        core_convention.DEFAULTS[rule]["template"],
@@ -857,7 +867,7 @@ class EditRuleDialog(Modal):
                 data[self.rule][key] = text
         for key, pills in self.pills.items():
             value = pills.value()
-            data[self.rule][key] = int(value) if key == "padding" else value
+            data[self.rule][key] = int(value) if value.isdigit() else value
         return data
 
     def _sync(self) -> None:
@@ -877,7 +887,10 @@ class EditRuleDialog(Modal):
             examples = sample.examples()
             shown = {"names": examples["asset"], "asset": examples["asset"],
                      "shot": examples["shot"], "scene": examples["scene"],
-                     "export": examples["export"]}[self.rule]
+                     "export": examples["export"], "render": examples["render"],
+                     "version": f"{examples['version']}      publish  "
+                                f"{sample.version_text(2, 3)}      render  "
+                                f"{examples['counter']}"}[self.rule]
             if self.rule == "asset" and "VARIANT" in sample.asset_template:
                 shown += "      " + examples["variant"]
             self.preview.setText(shown)

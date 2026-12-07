@@ -525,8 +525,9 @@ def test_the_menu_file_is_written_with_the_start_up_files(tmp_path):
     doc = xml.dom.minidom.parseString(text)                       # valid XML
     labels = [n.firstChild.data for n in doc.getElementsByTagName("label")]
     assert labels == ["ESCALE", "Where am I?", "Save As in ESCALE...",
-                      "Save Version - Minor Up", "Save Version - Major Up"]
-    for action in ("where", "save_as", "minor", "major"):
+                      "Save Version - Minor Up", "Save Version - Major Up",
+                      "Copy Render Output Path"]
+    for action in ("where", "save_as", "minor", "major", "render_path"):
         assert f'_escale_menu.run("{action}")' in text
     assert "help_menu" in text and package.MARKER in text
     package.write_startup(tmp_path / "hpath")                     # repeatable
@@ -620,3 +621,16 @@ def test_the_menu_saves_from_houdini_without_houdini(show, tmp_path, monkeypatch
             "v01.001", "v01.002", "v02.001"]
         menu.run("nonsense")                              # never raises into the menu
         menu.run("where")
+
+        # Copy Render Output Path: where the next render of the scene's asset goes,
+        # named by the project's naming convention
+        hou.ui.selectFromList.return_value = (0,)
+        path = menu.render_path()
+        asked = hou.ui.selectFromList.call_args
+        assert asked.args[0][0] == "beauty" and "slapComp" in asked.args[0]
+        assert path == (hero.path / "renders" / "beauty" / "v0001"
+                        / f"{hero.full_name}_beauty_v0001.$F4.exr").as_posix()
+        hou.ui.copyTextToClipboard.assert_called_with(path)
+        hou.ui.selectFromList.return_value = ()           # Cancel
+        assert menu.render_path() == ""
+        menu.run("render_path")

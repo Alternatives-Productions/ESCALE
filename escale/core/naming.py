@@ -298,7 +298,16 @@ class Version(tuple):
 
     @property
     def text(self) -> str:
-        """``v01.001`` — the one spelling, in filenames and on screen."""
+        """``v01.001`` — the one spelling, in filenames and on screen. (A
+        project that writes its versions on other digits hands out
+        :class:`PaddedVersion`, whose text follows them.)"""
+        return f"v{self[0]:0{MAJOR_PAD}d}.{self[1]:0{MINOR_PAD}d}"
+
+    @property
+    def key(self) -> str:
+        """``v01.001`` whatever digits a project writes: the name a version
+        is **recorded** under (who saved it, when, why). It never changes,
+        so the notes of a version survive a change of digits."""
         return f"v{self[0]:0{MAJOR_PAD}d}.{self[1]:0{MINOR_PAD}d}"
 
     def __str__(self) -> str:
@@ -341,6 +350,29 @@ class Version(tuple):
         if not parts or not all(p.isdigit() for p in parts) or len(parts) > 3:
             raise NamingError(f"Cannot read version '{text}': expected v01.001 or v0002")
         return cls(*[int(p) for p in parts[:2]])
+
+
+class PaddedVersion(Version):
+    """A version of a project that writes its numbers on other digits than
+    THE PROTOCOL's (``v001.0001``): the same two numbers — it compares,
+    sorts and is recorded exactly as a :class:`Version` — but its ``text``
+    is the project's spelling, in file names and on screen. Handed out by
+    the project's naming convention (``core/convention.py``)."""
+
+    def __new__(cls, major=1, minor=0, pads=(MAJOR_PAD, MINOR_PAD)):
+        if isinstance(major, (tuple, list)):
+            major, minor = (list(major) + [0, 0])[:2]
+        self = tuple.__new__(cls, (int(major), int(minor)))
+        self.pads = (int(pads[0]), int(pads[1]))
+        return self
+
+    @property
+    def text(self) -> str:
+        return f"v{self[0]:0{self.pads[0]}d}.{self[1]:0{self.pads[1]}d}"
+
+    def bump(self, part: str = "minor") -> "PaddedVersion":
+        nxt = Version(self[0], self[1]).bump(part)
+        return PaddedVersion(nxt[0], nxt[1], self.pads)
 
 
 FIRST_VERSION = Version(1, 1)

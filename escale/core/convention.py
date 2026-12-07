@@ -13,6 +13,12 @@ what it changes is stored under ``convention`` in ``project_config.yaml``
             ``$ENTITY_$DEPT_$TASK`` (``_v01.001.ext`` always closes it)
 ``export``  the name ESCALE gives a file it exports itself —
             ``$ENTITY_$PRODUCT`` (``_v003.ext`` always closes it)
+``version`` the digits a version is written on: major and minor
+            (``v01.001``, work files and publishes alike), and the
+            counter of renders and media (``v0003``)
+``render``  the name of a render's files —
+            ``[$PROJECT_ABBR_]$ENTITY_$IDENTIFIER_$VERSION[_$TYPE]``
+            (the frame and the extension always close it)
 ==========  ==========================================================
 
 The asset categories are the project's own list (``asset_categories`` and
@@ -76,8 +82,17 @@ DEFAULTS: dict = {
              "separator": "_", "step": 10},
     "scene": {"template": "$ENTITY_$DEPT_$TASK"},
     "export": {"template": "$ENTITY_$PRODUCT"},
+    "version": {"major_digits": naming.MAJOR_PAD, "minor_digits": naming.MINOR_PAD,
+                "counter_digits": 4},
+    "render": {"template": "[$PROJECT_ABBR_]$ENTITY_$IDENTIFIER_$VERSION[_$TYPE]"},
 }
-RULES = ("names", "asset", "shot", "scene", "export")     # in reading order
+RULES = ("names", "asset", "shot", "scene", "version", "export", "render")   # reading order
+# what a version's digits may be. The minor has more digits than the major:
+# it is what tells a scene version (``_v01.004``) from a publish's file
+# number followed by a frame (``_v003.1001``).
+MAJOR_DIGITS = (1, 2, 3)
+MINOR_DIGITS = (2, 3, 4)
+COUNTER_DIGITS = (3, 4, 5, 6)
 CASES = ("camel", "free")
 SEPARATORS = ("_", "-")
 
@@ -85,9 +100,11 @@ SEPARATORS = ("_", "-")
 ASSET_TOKENS = ("PROJECT_ABBR", "CATEGORY", "NAME", "VARIANT")
 SCENE_TOKENS = ("ENTITY", "DEPT", "TASK")
 EXPORT_TOKENS = ("ENTITY", "PRODUCT", "PROJECT_ABBR")
+RENDER_TOKENS = ("PROJECT_ABBR", "ENTITY", "IDENTIFIER", "VERSION", "TYPE")
 TOKEN_WORDS = {"PROJECT_ABBR": "XXX", "CATEGORY": "category", "NAME": "assetName",
                "VARIANT": "LODGeo", "ENTITY": "entityName", "DEPT": "department",
-               "TASK": "task", "PRODUCT": "productType"}
+               "TASK": "task", "PRODUCT": "productType", "IDENTIFIER": "identifier",
+               "VERSION": "v####", "TYPE": "type"}
 TOKEN_MEANING = {
     "PROJECT_ABBR": "the project's abbreviation",
     "CATEGORY": "the asset's category code",
@@ -97,6 +114,9 @@ TOKEN_MEANING = {
     "DEPT": "the department, in lowercase",
     "TASK": "the task, in lowercase",
     "PRODUCT": "the product type",
+    "IDENTIFIER": "the render layer or media identifier",
+    "VERSION": "the render's version, a counter",
+    "TYPE": "the pass (rgba, depth…), when there is one",
 }
 
 _LITERAL_RE = re.compile(r"^[A-Za-z0-9_\-]*$")
@@ -424,6 +444,44 @@ class Convention:
         hashes = "#" * int(s["padding"])
         return f"{s['sequence_prefix']}{hashes}{s['separator']}{s['shot_prefix']}{hashes}"
 
+    # -- versions ---------------------------------------------------------------------
+
+    @property
+    def digits(self) -> tuple:
+        """``(major, minor)`` — the digits a version is written on."""
+        rule = self.data["version"]
+        try:
+            return int(rule["major_digits"]), int(rule["minor_digits"])
+        except (TypeError, ValueError):
+            return naming.MAJOR_PAD, naming.MINOR_PAD
+
+    @property
+    def counter_digits(self) -> int:
+        try:
+            return int(self.data["version"]["counter_digits"])
+        except (TypeError, ValueError):
+            return 4
+
+    def version(self, version) -> naming.Version:
+        """*version* as this project writes it: the same two numbers, whose
+        ``text`` is on the project's digits (THE PROTOCOL's: unchanged)."""
+        version = naming.Version.parse(version)
+        if self.digits == (naming.MAJOR_PAD, naming.MINOR_PAD):
+            return naming.Version(version[0], version[1])
+        return naming.PaddedVersion(version[0], version[1], self.digits)
+
+    def version_text(self, major: int, minor: int) -> str:
+        """``v01.001`` in THE PROTOCOL."""
+        return self.version(naming.Version(major, minor)).text
+
+    def counter_text(self, number: int) -> str:
+        """A render or media version: ``v0003`` in THE PROTOCOL."""
+        return f"v{int(number):0{self.counter_digits}d}"
+
+    def version_words(self) -> str:
+        major, minor = self.digits
+        return "v" + "M" * major + "." + "m" * minor
+
     # -- scene files ----------------------------------------------------------------
 
     @property
@@ -434,10 +492,10 @@ class Convention:
                        extension: str) -> str:
         """Build a scene file name — in THE PROTOCOL,
         ``ADP_char_spaceMarine_modeling_main_v02.001.hip``."""
-        if not self.changed("scene"):
+        if not self.changed("scene") and not self.changed("version"):
             return naming.build_scene_filename(entity_name, department, task, version,
                                                extension)
-        version = naming.Version.parse(version)
+        version = self.version(version)
         if version.major <= 0 and version.minor <= 0:
             raise NamingError("Version must be positive")
         stem = render(tokenize(self.scene_template, SCENE_TOKENS), {
@@ -467,6 +525,7 @@ class Convention:
             except NamingError as exc:
                 problem = problem or exc
                 continue
+            parsed["version"] = self.version(parsed["version"])
             if entity_name is None or parsed["entity_name"] == entity_name:
                 return parsed
             first = first or parsed
@@ -475,7 +534,7 @@ class Convention:
         raise problem or NamingError(f"Cannot parse scene filename '{filename}'")
 
     def scene_words(self) -> str:
-        return human(self.scene_template, SCENE_TOKENS) + "_vMM.mmm.ext"
+        return f"{human(self.scene_template, SCENE_TOKENS)}_{self.version_words()}.ext"
 
     # -- exports --------------------------------------------------------------------
 
@@ -491,7 +550,34 @@ class Convention:
             "ENTITY": entity_name, "PRODUCT": product, "PROJECT_ABBR": self.abbreviation})
 
     def export_words(self) -> str:
-        return human(self.export_template, EXPORT_TOKENS) + "_v###.ext"
+        return f"{human(self.export_template, EXPORT_TOKENS)}_v{'#' * self.digits[1]}.ext"
+
+    # -- renders ----------------------------------------------------------------------
+
+    @property
+    def render_template(self) -> str:
+        return self.data["render"]["template"]
+
+    def render_name(self, entity_name: str, identifier: str, version: int,
+                    render_type: str = "", frame: str = "", extension: str = "exr") -> str:
+        """The name of a render's file — in THE PROTOCOL,
+        ``ADP_sq0010_sh0010_beauty_v0003_rgba.1001.exr``. The project's
+        abbreviation is not said twice: it is left out in front of an
+        asset, whose name already starts with it. *frame* (a number, or the
+        software's own token: ``$F4``, ``####``) and the extension always
+        close the name."""
+        doubled = str(entity_name).upper().startswith(self.abbreviation.upper())
+        stem = render(tokenize(self.render_template, RENDER_TOKENS), {
+            "PROJECT_ABBR": "" if doubled else self.abbreviation,
+            "ENTITY": entity_name, "IDENTIFIER": identifier,
+            "VERSION": self.counter_text(version), "TYPE": render_type})
+        frame = f".{frame}" if str(frame or "") else ""
+        return f"{stem}{frame}.{str(extension).lstrip('.')}"
+
+    def render_words(self) -> str:
+        words = human(self.render_template, RENDER_TOKENS).replace(
+            "v####", "v" + "#" * self.counter_digits)
+        return f"{words}.$F4.exr"
 
     # -- textures (they follow the asset name) --------------------------------------
 
@@ -544,9 +630,18 @@ class Convention:
         except NamingError:
             out["scene"] = ""
         try:
-            out["export"] = f"{self.export_stem(entity, 'usdModeling')}_v003.usd"
+            out["export"] = (f"{self.export_stem(entity, 'usdModeling')}_"
+                             f"v{3:0{self.digits[1]}d}.usd")
         except NamingError:
             out["export"] = ""
+        out["version"] = self.version_text(2, 1)
+        out["first"] = self.version_text(1, 1)
+        out["counter"] = self.counter_text(3)
+        try:
+            out["render"] = self.render_name(out["shot"] or "shot", "beauty", 3, "rgba",
+                                             frame="1001")
+        except NamingError:
+            out["render"] = ""
         out["texture"] = f"{entity}_4K_DIFF_ACEScg.1001.tif"
         return out
 
@@ -738,6 +833,39 @@ def check(data: dict, categories=None, abbreviation: str = "ADP") -> dict:
                     break
     except NamingError as exc:
         note("scene", str(exc))
+
+    # versions
+    rule = merged["version"]
+    try:
+        major, minor = int(rule["major_digits"]), int(rule["minor_digits"])
+        counter = int(rule["counter_digits"])
+        if major not in MAJOR_DIGITS:
+            note("version", "The major is written on 1 to 3 digits")
+        if minor not in MINOR_DIGITS:
+            note("version", "The minor is written on 2 to 4 digits")
+        if minor <= major:
+            note("version", "The minor needs more digits than the major: it is how a "
+                            "version is told from a file number followed by a frame")
+        if counter not in COUNTER_DIGITS:
+            note("version", "Renders and media are counted on 3 to 6 digits")
+    except (TypeError, ValueError):
+        note("version", "The numbers of digits must be numbers")
+
+    # renders
+    try:
+        words = tokens_of(tokenize(conv.render_template, RENDER_TOKENS))
+        for word in ("ENTITY", "IDENTIFIER", "VERSION"):
+            if word not in words:
+                note("render", f"${word} is needed: two renders must never share a name")
+        for word in set(words):
+            if words.count(word) > 1:
+                note("render", f"${word} is written twice")
+        loose = tokens_of([part for part in tokenize(conv.render_template, RENDER_TOKENS)
+                           if part[0] != "opt"])
+        if "TYPE" in loose:
+            note("render", "$TYPE goes in [brackets]: a render without passes has none")
+    except NamingError as exc:
+        note("render", str(exc))
 
     # exports
     try:

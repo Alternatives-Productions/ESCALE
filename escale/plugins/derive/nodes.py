@@ -784,7 +784,8 @@ def write(ctx):
         from escale.core import convention
 
         stem = convention.of(entity).export_stem(entity.full_name, product)
-        name = publish_filename(f"{stem}{ext}", version.minor)
+        name = publish_filename(f"{stem}{ext}", version.minor,
+                                convention.of(entity).digits)
         target = version_dir(entity, product, version) / name
         plan = WritePlan(ctx.name, layer, target, "publish", p["format"], entity=entity,
                          product=product, version=version, bump=p["bump"],

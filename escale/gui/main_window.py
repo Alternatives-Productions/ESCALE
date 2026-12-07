@@ -862,8 +862,8 @@ class MainWindow(QMainWindow):
             have = {i.name for i in vm.identifiers}
             selected = identifier if identifier in names else (
                 next((n for n in names if n in have), None) or ordered[0][1][0])
-            nexts = {n: f"v{core_media.next_media_version(vm.entity, n):0{core_media.MEDIA_VERSION_PAD}d}"
-                     for n in names}
+            nexts = {n: core_media.counter_text(
+                vm.entity, core_media.next_media_version(vm.entity, n)) for n in names}
             dlg = PublishMediaDialog(
                 self, vm.full_name, [p.name + ("/" if p.is_dir() else "") for p in items],
                 ordered, selected, nexts)

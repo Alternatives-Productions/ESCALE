@@ -6,6 +6,9 @@
   a version of an asset's or a shot's task picked in a window.
 - **Save Version - Minor Up / Major Up** saves the open scene as the next
   version of the task it is already in.
+- **Copy Render Output Path** asks which identifier (beauty, char01…) and
+  copies where the next render of the scene's asset or shot goes, named by
+  the project's naming convention — to paste in a render node's output.
 
 Houdini writes the scene itself, at the place ESCALE names; ESCALE then
 notes who, when and why — the same note a version saved from ESCALE gets.
@@ -176,9 +179,47 @@ def version_up(step: str = "minor") -> dict | None:
         return None
 
 
+def render_path() -> str:
+    """Ask the identifier, then copy the path of the next render of the
+    scene's asset or shot — folder and file name, by the project's naming
+    convention, with ``$F4`` for the frame. Returns the path (``""`` when
+    cancelled)."""
+    here = library.where(scene_path())
+    if not here["set"]:
+        _message("This scene is not in an asset or a shot yet.\n\n"
+                 "Use ESCALE > Save As in ESCALE... once: the render path then follows.",
+                 error=True)
+        return ""
+    entity = here["entity"]
+    try:
+        names = library.render_identifiers(entity)
+        identifier = names[0] if names else "beauty"
+        if hou.isUIAvailable() and names:
+            picked = hou.ui.selectFromList(
+                names, default_choices=(0,), exclusive=True, title=TITLE,
+                message=f"Render of {entity.full_name}: which identifier?",
+                column_header="Identifier")
+            if not picked:
+                return ""
+            identifier = names[picked[0]]
+        out = library.render_output(entity, identifier)
+    except library.LibraryError as exc:
+        _message(str(exc), error=True)
+        return ""
+    path = Path(out["path"]).as_posix()
+    try:
+        if hou.isUIAvailable():
+            hou.ui.copyTextToClipboard(path)
+    except Exception:
+        pass
+    _say(f"ESCALE - render output copied ({identifier}, next version "
+         f"{Path(out['folder']).name})\n  {path}")
+    return path
+
+
 def run(action: str) -> None:
     """The one door the menu file calls: ``where`` · ``save_as`` · ``minor``
-    · ``major``. Nothing here may raise into Houdini's menu."""
+    · ``major`` · ``render_path``. Nothing here may raise into Houdini's menu."""
     try:
         if action == "where":
             where()
@@ -186,6 +227,8 @@ def run(action: str) -> None:
             save_as()
         elif action in ("minor", "major"):
             version_up(action)
+        elif action == "render_path":
+            render_path()
         else:
             _message(f"Unknown ESCALE menu action: {action}", error=True)
     except Exception as exc:                     # said, never thrown at the artist

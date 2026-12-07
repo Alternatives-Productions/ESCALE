@@ -30,9 +30,11 @@ def test_the_reference_is_the_protocol_and_follows_the_project(project):
     assert rules["asset"]["pattern"] == "XXX_category_assetName[_LODGeo]"
     assert rules["asset"]["example"] == "ADP_char_spaceMarine"
     assert rules["scene"]["example"] == "ADP_char_spaceMarine_modeling_main_v02.001.hip"
-    assert {rules[k]["state"] for k in ("names", "asset", "shot", "scene", "export")} == {
-        "editable"}
-    assert rules["version"]["state"] == "fixed" and rules["material"]["state"] == "reference"
+    assert {rules[k]["state"] for k in ("names", "asset", "shot", "scene", "version",
+                                        "export", "render")} == {"editable"}
+    assert rules["texture"]["state"] == "fixed" and rules["material"]["state"] == "reference"
+    assert rules["render"]["pattern"] == "[XXX_]entityName_identifier_v####[_type].$F4.exr"
+    assert rules["render"]["example"] == "ADP_sq0010_sh0020_beauty_v0003_rgba.1001.exr"
     # what the code knows is what the page lists
     texts = str(doc)
     for code in ("DIFF", "SPCR", "ISO_<name>", "usdModeling", "bgeoFX", "slapComp", ".hipnc"):
@@ -136,7 +138,8 @@ def _section(win):
 
 def test_the_section_shows_each_rule_and_what_can_change(win):
     section = _section(win)
-    assert set(section.buttons) == {"names", "asset", "shot", "scene", "export"}
+    assert set(section.buttons) == {"names", "asset", "shot", "scene", "version", "export",
+                                    "render"}
     assert not section.buttons["asset"].isEnabled()          # an asset exists: chosen once
     assert section.buttons["shot"].isEnabled() and section.buttons["scene"].isEnabled()
     assert not section.reset.isVisible()
@@ -356,7 +359,8 @@ def test_settings_shows_the_whole_convention_in_place(win):
                  "THE PROTOCOL", "from its name alone", "At a glance"):
         assert text in said, text
     # one Change button per rule a project may change, where the rule is explained
-    assert set(section.buttons) == {"names", "asset", "shot", "scene", "export"}
+    assert set(section.buttons) == {"names", "asset", "shot", "scene", "version", "export",
+                                    "render"}
     # the page has nothing waiting to be saved: its Save button is not shown
     assert not win.settings_page.save_btn.isVisible()
     win.settings_page.show_section("project", "general")
@@ -446,3 +450,34 @@ def test_the_top_bar_opens_the_convention(win):
     assert win.page == "settings"
     assert (win.settings_page.cat, win.settings_page.sub) == ("project", "naming")
     assert win.settings_page.convention.anchors
+
+
+def test_the_version_and_the_render_are_changed_from_their_dialogs(win):
+    from escale.gui import convention_section as cs
+
+    section = _section(win)
+    project = win.pvm.project
+    assert section.buttons["version"].isEnabled() and section.buttons["render"].isEnabled()
+    dialog = cs.EditRuleDialog(win, project, "version")
+    assert dialog.preview.text().split() == ["v02.001", "publish", "v02.003", "render", "v0003"]
+    dialog.pills["major_digits"].set_value("3", emit=True)
+    assert not dialog.save.isEnabled() and "more digits than the major" in dialog.problem.text()
+    dialog.pills["minor_digits"].set_value("4", emit=True)
+    dialog.pills["counter_digits"].set_value("3", emit=True)
+    assert dialog.save.isEnabled()
+    assert dialog.preview.text().split() == ["v002.0001", "publish", "v002.0003", "render",
+                                             "v003"]
+    dialog._submit()
+    assert section._save(dialog.result_data)
+    assert project.convention.digits == (3, 4) and project.convention.counter_digits == 3
+    said = _said(win.settings_page.convention)
+    assert "vMMM.mmmm" in said and "v001.0001" in said and "v01.001" not in said.replace(
+        "THE PROTOCOL's `v01.004`", "").replace("v01.004", "")
+
+    render = cs.EditRuleDialog(win, project, "render")
+    assert render.preview.text() == "ADP_sq0010_sh0020_beauty_v003_rgba.1001.exr"
+    render.edits["template"].setText("$ENTITY_$VERSION")
+    assert not render.save.isEnabled() and "IDENTIFIER is needed" in render.problem.text()
+    render.edits["template"].setText("$IDENTIFIER-$ENTITY-$VERSION[-$TYPE]")
+    assert render.save.isEnabled() and render.preview.text() == \
+        "beauty-sq0010_sh0020-v003-rgba.1001.exr"
