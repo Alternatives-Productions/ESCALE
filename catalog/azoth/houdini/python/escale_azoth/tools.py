@@ -1,0 +1,217 @@
+"""The list of tools — what each one is for, in the words the model reads.
+
+A tool's description is the only thing the model knows about it, so each
+says what it returns and when to reach for it. The functions themselves are
+in ``scene.py`` (reading), ``actions.py`` (changing), ``docs.py``, ``web.py``
+and, for the memory tool, just below.
+
+``main=True`` — the tool touches Houdini and must run on Houdini's own
+thread. ``changes=True`` — it goes through the gate. ``mcp=False`` — it is
+AZOTH's own business and is not offered to an outside application.
+"""
+
+from __future__ import annotations
+
+from . import actions, docs, scene, web
+from .agent import Registry, Tool
+from .gate import Proposal
+from .memory import MemoryProblem
+
+_PATH = {"type": "string", "description": "Full node path, e.g. /obj/geo1/scatter1"}
+
+
+def memory_tool(args: dict, ctx) -> str:
+    """Add, replace or remove an entry of AZOTH's notebooks."""
+    if ctx.memory is None:
+        return "There is no memory here."
+    try:
+        plan = ctx.memory.plan(str(args.get("action") or ""), str(args.get("target") or ""),
+                               str(args.get("content") or ""), str(args.get("old_text") or ""))
+    except MemoryProblem as exc:
+        raise ValueError(str(exc)) from exc
+    if plan["same"]:
+        return "Already in memory."
+    what = "what it knows about you" if plan["target"] == "user" else "its memory"
+    proposal = Proposal(f"AZOTH wants to change {what}", plan["preview"].splitlines(),
+                        kind="memory", source=ctx.source)
+    if ctx.gate is not None:
+        approved, reason = ctx.gate.request(proposal)
+        if not approved:
+            return f"NOT SAVED. {reason}".strip()
+    ctx.memory.write(plan["target"], plan["entries"])
+    return f"Saved ({plan['size']}/{plan['limit']} characters)."
+
+
+def _wrap(fn):
+    """A reading function that takes only the arguments."""
+    return lambda args, ctx: fn(args)
+
+
+def build_registry() -> Registry:
+    read = [
+        Tool("houdini_scene_info",
+             "The open scene: file, unsaved changes, Houdini version, fps, frame range, and "
+             "where the ESCALE pipeline says the scene belongs (asset or shot, department, "
+             "task) when it is in a project.",
+             _wrap(scene.scene_info), main=True),
+        Tool("houdini_selection",
+             "The nodes the artist has selected, the network their editor shows and its "
+             "display node. Use it when the question is about 'this' and the lines in front "
+             "of the message are not enough.",
+             _wrap(scene.selection), main=True),
+        Tool("houdini_network",
+             "The nodes inside a network and how they are wired (each node: type, flags, "
+             "errors, where its inputs come from), with the sticky notes and network boxes. "
+             "The first thing to read to understand a setup.",
+             _wrap(scene.network),
+             {"path": {"type": "string", "description": "The network, e.g. /obj/geo1. "
+                                                        "Default /obj."},
+              "depth": {"type": "integer",
+                        "description": "How many levels of sub-networks to open (1-4). "
+                                       "Default 1."}},
+             main=True),
+        Tool("houdini_node_info",
+             "One node in full: type, flags, errors and warnings, inputs and outputs, and its "
+             "parameters - by default only those that differ from their default, with their "
+             "expressions. A wrangle's code is in its 'snippet' parameter.",
+             _wrap(scene.node_info),
+             {"path": _PATH,
+              "all_parms": {"type": "boolean",
+                            "description": "List every parameter, defaults included (to "
+                                           "find the exact name of one)."},
+              "parm_names": {"type": "array", "items": {"type": "string"},
+                             "description": "Only these parameters."}},
+             required=("path",), main=True),
+        Tool("houdini_upstream",
+             "What is above a node: its inputs, their inputs, and so on, nearest first - "
+             "each with its type, its changed parameters and its errors. Use it to explain "
+             "how a result is built, or to find where something goes wrong.",
+             _wrap(scene.upstream),
+             {"path": _PATH,
+              "depth": {"type": "integer", "description": "How far up to walk. Default 6."},
+              "max_nodes": {"type": "integer", "description": "Default 60."}},
+             required=("path",), main=True),
+        Tool("houdini_cook_errors",
+             "Every node with an error or a warning under a network, with the messages.",
+             _wrap(scene.cook_errors),
+             {"path": {"type": "string", "description": "Where to look. Default / "
+                                                        "(the whole scene)."},
+              "warnings": {"type": "boolean", "description": "Include warnings. Default true."}},
+             main=True),
+        Tool("houdini_geometry",
+             "What a node outputs. For a SOP: point, primitive and vertex counts, attributes "
+             "with their types, groups, bounds. For a LOP (Solaris): the prims of its USD "
+             "stage, the prims this node edited, the layers. Cooks the node if needed - on a "
+             "heavy node this can take a while.",
+             _wrap(scene.geometry),
+             {"path": _PATH,
+              "under": {"type": "string",
+                        "description": "LOP only: list the prims under this USD path."}},
+             required=("path",), main=True),
+        Tool("houdini_node_types",
+             "The operators that exist in this Houdini, per context (Sop, Lop, Dop, Object, "
+             "Cop, Top, Driver, Vop...), searched by name or label. Use it to get the exact "
+             "type name before creating a node. Without a context, lists the contexts.",
+             _wrap(scene.node_types),
+             {"context": {"type": "string", "description": "Sop, Lop, Dop, Object..."},
+              "search": {"type": "string", "description": "Words of the name or label."},
+              "limit": {"type": "integer", "description": "Default 40."}},
+             main=True),
+        Tool("houdini_help",
+             "Houdini's own manual, read from this machine: the page of a node type, a VEX "
+             "function, an expression function or a Python (hou) class - the exact manual of "
+             "the running version. Give a node path (/obj/geo1/scatter1), or a context and "
+             "an operator name, or 'hou.Node', or a function name, or a few words to search.",
+             docs.houdini_help,
+             {"topic": {"type": "string",
+                        "description": "A node path, an operator name, hou.Class, a VEX "
+                                       "function, or words to search."},
+              "context": {"type": "string",
+                          "description": "With an operator name: Sop, Lop, Dop..."},
+              "offset": {"type": "integer", "description": "To read the rest of a long page."}},
+             required=("topic",), main=True),
+        Tool("docs_search",
+             "Search the documents AZOTH ships with and the artist's own folders of notes "
+             "(studio conventions, pipeline rules, techniques).",
+             docs.docs_search,
+             {"query": {"type": "string"}}, required=("query",)),
+        Tool("docs_read",
+             "Read one of those documents, by the name docs_search gave.",
+             docs.docs_read,
+             {"doc": {"type": "string", "description": "e.g. azoth:usd/layers.md"},
+              "offset": {"type": "integer"}},
+             required=("doc",)),
+        Tool("web_fetch",
+             "Read one page of a documentation site the artist allows (SideFX's "
+             "documentation and a few others), as plain text. https only. Not a search: "
+             "give the address of the page.",
+             web.web_fetch,
+             {"url": {"type": "string"},
+              "offset": {"type": "integer", "description": "To read the rest of a long page."}},
+             required=("url",), mcp=False),
+        Tool("memory",
+             "Your notebooks, kept between sessions: 'memory' (what you learned: a "
+             "convention, a trap, how a setup is built here) and 'user' (who you work with: "
+             "preferences, habits). add, replace or remove one entry. Keep what will still "
+             "be true next time; never a shot, asset or client name, nor a file path.",
+             memory_tool,
+             {"action": {"type": "string", "enum": ["add", "replace", "remove"]},
+              "target": {"type": "string", "enum": ["memory", "user"]},
+              "content": {"type": "string", "description": "The entry (add, replace)."},
+              "old_text": {"type": "string",
+                           "description": "A few words of the entry to replace or remove."}},
+             required=("action", "target"), changes=True, mcp=False),
+    ]
+    change = [
+        Tool("houdini_set_parms",
+             "Set parameters of a node. 'values' maps a parameter name to its value (a list "
+             "for a vector such as t or scale); 'expressions' maps a name to an expression. "
+             "The exact names come from houdini_node_info.",
+             actions.set_parms,
+             {"path": _PATH,
+              "values": {"type": "object", "description": "{parameter name: value}"},
+              "expressions": {"type": "object", "description": "{parameter name: expression}"},
+              "language": {"type": "string", "enum": ["hscript", "python"],
+                           "description": "Of the expressions. Default hscript."}},
+             required=("path",), changes=True),
+        Tool("houdini_create_node",
+             "Create one node in a network, optionally wired after another node, with "
+             "parameters set. The type name is exact (houdini_node_types).",
+             actions.create_node,
+             {"parent": {"type": "string", "description": "The network, e.g. /obj/geo1"},
+              "type": {"type": "string", "description": "Operator type name, e.g. scatter"},
+              "name": {"type": "string", "description": "Name for the new node (optional)."},
+              "input": {"type": "string",
+                        "description": "Path of the node to wire into its first input."},
+              "values": {"type": "object", "description": "{parameter name: value}"},
+              "display": {"type": "boolean",
+                          "description": "Put the display flag on the new node."}},
+             required=("parent", "type"), changes=True),
+        Tool("houdini_connect",
+             "Wire one node into an input of another, or unwire an input (empty source).",
+             actions.connect,
+             {"path": {"type": "string", "description": "The node whose input is wired."},
+              "source": {"type": "string",
+                         "description": "The node to wire in; empty to unwire."},
+              "input": {"type": "integer", "description": "Input number, from 0. Default 0."},
+              "output": {"type": "integer", "description": "Output of the source. Default 0."}},
+             required=("path",), changes=True),
+        Tool("houdini_set_flags",
+             "Set a node's display, render, bypass or template flag, or its comment.",
+             actions.set_flags,
+             {"path": _PATH, "display": {"type": "boolean"}, "render": {"type": "boolean"},
+              "bypass": {"type": "boolean"}, "template": {"type": "boolean"},
+              "comment": {"type": "string"}},
+             required=("path",), changes=True),
+        Tool("houdini_run_python",
+             "Run Python in Houdini (the hou module is there). For what the other tools do "
+             "not cover, and for a change of several steps: it is shown to the artist as one "
+             "change and undone in one step. Print what you want to read back, or set a "
+             "variable named result.",
+             actions.run_python,
+             {"code": {"type": "string"},
+              "title": {"type": "string",
+                        "description": "A few words saying what it does, shown to the artist."}},
+             required=("code", "title"), changes=True),
+    ]
+    return Registry(read + change)

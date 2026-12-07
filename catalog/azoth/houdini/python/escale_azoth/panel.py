@@ -1,0 +1,949 @@
+"""The AZOTH panel — the chat, beside the nodes.
+
+From top to bottom: a bar (which model, *Ask first* / *Act*, new chat,
+settings), the conversation, a line saying what is selected, and the box
+to write in. While AZOTH works, each thing it reads shows as a small line;
+each change it wants shows as a card with *Apply* and *Skip*.
+
+Qt only, and Houdini's own Qt (PySide6 or PySide2, whichever it ships):
+which is why the panel is written on its own and borrows nothing from
+ESCALE's interface. It also opens outside Houdini — the tests do that.
+
+Two threads, never mixed up: the model is called from a worker thread, so
+Houdini never freezes while it thinks; everything that touches Houdini or
+the interface is handed back to Houdini's own thread through the
+:class:`Bridge`.
+"""
+
+from __future__ import annotations
+
+import threading
+
+try:                                    # Houdini's own Qt, whatever its version
+    from hutil.Qt import QtCore, QtGui, QtWidgets
+except ImportError:                     # outside Houdini
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+    except ImportError:
+        from PySide2 import QtCore, QtGui, QtWidgets
+
+from . import NAME, app, providers
+from . import settings as settings_mod
+
+Qt = QtCore.Qt
+
+BG, PANEL, PANEL2, LINE = "#1C1D21", "#222327", "#292A2F", "#34363C"
+INK, MUTE, FAINT, RED, RED_HOVER, OK = (
+    "#ECEDEF", "#A2A5AC", "#8E9199", "#E0252C", "#E9424E", "#7DB58B")
+MAIN_WAIT = 900.0            # seconds a worker waits for Houdini's thread
+
+# what a tool is doing, in a few words: (text, the argument it is about)
+_DOING = {
+    "houdini_scene_info": ("Reading the scene", ""),
+    "houdini_selection": ("Reading the selection", ""),
+    "houdini_network": ("Reading the network", "path"),
+    "houdini_node_info": ("Reading", "path"),
+    "houdini_upstream": ("Following what is above", "path"),
+    "houdini_cook_errors": ("Looking for errors in", "path"),
+    "houdini_geometry": ("Reading the output of", "path"),
+    "houdini_node_types": ("Searching operators:", "search"),
+    "houdini_help": ("Manual:", "topic"),
+    "docs_search": ("Documents:", "query"),
+    "docs_read": ("Reading document", "doc"),
+    "web_fetch": ("Web page:", "url"),
+    "memory": ("Memory:", "action"),
+    "houdini_set_parms": ("Setting parameters on", "path"),
+    "houdini_create_node": ("Creating a node in", "parent"),
+    "houdini_connect": ("Wiring", "path"),
+    "houdini_set_flags": ("Setting flags on", "path"),
+    "houdini_run_python": ("Python:", "title"),
+}
+
+
+def doing(name: str, args: dict) -> str:
+    text, key = _DOING.get(name, (name, ""))
+    about = str((args or {}).get(key, "")) if key else ""
+    return f"{text} {about}".strip()
+
+
+def ui_scale() -> float:
+    """How much larger than one-to-one to draw. Houdini scales its own
+    interface (a 4K screen, the *Global UI Scale* preference) and does not
+    let Qt do it: sizes written in plain pixels would come out tiny."""
+    factors = [1.0]
+    try:
+        import hou
+
+        factors.append(float(hou.ui.globalScaleFactor()))
+    except Exception:
+        pass
+    return max(1.0, min(max(factors), 4.0))
+
+
+def stylesheet(scale: float = 1.0) -> str:
+    def px(n: int) -> int:
+        return max(1, int(round(n * scale)))
+
+    return f"""
+    #azoth, #azothSettings {{ background: {BG}; color: {INK}; }}
+    #azoth QLabel, #azothSettings QLabel {{ color: {INK}; background: transparent; }}
+    #bar {{ background: {PANEL}; border-bottom: 1px solid {LINE}; }}
+    #azoth QLabel#title {{ font-weight: 700; letter-spacing: 1px; }}
+    #azoth QLabel#chip, #azoth QLabel#hint, #azoth QLabel#tool,
+    #azoth QLabel#cardFrom, #azoth QLabel#skipped {{ color: {FAINT}; }}
+    #azoth QLabel#note, #azoth QLabel#cardLines {{ color: {MUTE}; }}
+    #azoth QLabel#error, #azoth QLabel#toolFailed {{ color: {RED_HOVER}; }}
+    #azoth QLabel#done {{ color: {OK}; }}
+    #user {{ background: {PANEL2}; border-radius: {px(8)}px; padding: {px(8)}px {px(10)}px; }}
+    #assistant {{ padding: {px(2)}px {px(2)}px; }}
+    #card {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: {px(8)}px; }}
+    #azoth QLabel#cardTitle {{ font-weight: 700; }}
+    #azoth QLabel#cardLines, #code {{ font-family: monospace; }}
+    #azothSettings QLabel#hint {{ color: {FAINT}; }}
+    #azoth QScrollBar:vertical, #azothSettings QScrollBar:vertical {{
+        background: {BG}; width: {px(10)}px; margin: 0; border: none; }}
+    #azoth QScrollBar::handle:vertical, #azothSettings QScrollBar::handle:vertical {{
+        background: {LINE}; border-radius: {px(5)}px; min-height: {px(28)}px; }}
+    #azoth QScrollBar::add-line:vertical, #azoth QScrollBar::sub-line:vertical,
+    #azothSettings QScrollBar::add-line:vertical,
+    #azothSettings QScrollBar::sub-line:vertical {{ height: 0; }}
+    #azoth QScrollBar::add-page:vertical, #azoth QScrollBar::sub-page:vertical {{
+        background: {BG}; }}
+    #azoth QScrollArea, #azothSettings QScrollArea {{ border: none; background: {BG}; }}
+    #transcript {{ background: {BG}; }}
+    #azoth QPlainTextEdit, #azothSettings QPlainTextEdit, #azothSettings QLineEdit,
+    #azothSettings QComboBox, #azothSettings QSpinBox {{
+        background: {PANEL}; color: {INK}; border: 1px solid {LINE};
+        border-radius: {px(6)}px; padding: {px(5)}px {px(7)}px;
+        selection-background-color: {LINE}; }}
+    #azoth QPushButton, #azoth QToolButton, #azothSettings QPushButton {{
+        background: {PANEL2}; color: {INK}; border: 1px solid {LINE};
+        border-radius: {px(6)}px; padding: {px(5)}px {px(11)}px; }}
+    #azoth QPushButton:hover, #azoth QToolButton:hover, #azothSettings QPushButton:hover {{
+        border-color: {FAINT}; }}
+    #azoth QPushButton:disabled, #azothSettings QPushButton:disabled {{ color: {FAINT}; }}
+    #azoth QPushButton#primary, #azothSettings QPushButton#primary {{
+        background: {RED}; border-color: {RED}; color: white; font-weight: 600; }}
+    #azoth QPushButton#primary:hover, #azothSettings QPushButton#primary:hover {{
+        background: {RED_HOVER}; }}
+    #azoth QPushButton#seg {{ border-radius: 0; padding: {px(5)}px {px(9)}px; color: {MUTE}; }}
+    #azoth QPushButton#seg:checked {{ background: {LINE}; color: {INK}; }}
+    #azoth QToolButton::menu-indicator {{ image: none; }}
+    #azothSettings QTabWidget::pane {{ border: 1px solid {LINE}; border-radius: {px(6)}px; }}
+    #azothSettings QTabBar::tab {{ background: {BG}; color: {MUTE};
+        padding: {px(6)}px {px(12)}px; border: none; }}
+    #azothSettings QTabBar::tab:selected {{ color: {INK}; border-bottom: 2px solid {RED}; }}
+    #azothSettings QCheckBox {{ color: {INK}; }}
+    """
+
+
+def _exec(obj):
+    """``exec`` is ``exec_`` on the older Qt."""
+    return (getattr(obj, "exec", None) or obj.exec_)()
+
+
+# -- between the worker and Houdini's thread --------------------------------------
+
+class Bridge(QtCore.QObject):
+    """Carries things from the worker thread to the interface's thread:
+    a function to run there, an event to show, a change to ask about.
+
+    Both signals are connected to methods of this object only — an object
+    that lives on the interface's thread — so whatever thread speaks, the
+    listeners (the panels) are always called on the interface's thread."""
+
+    _call = QtCore.Signal(object)
+    _event = QtCore.Signal(str, object)
+
+    def __init__(self):
+        super().__init__()
+        self.log: list = []                  # what was shown, to redraw a re-opened panel
+        self.listeners: list = []            # callables (kind, data), the open panels
+        self._call.connect(self._run)
+        self._event.connect(self._deliver)
+
+    def _run(self, box) -> None:
+        try:
+            box["value"] = box["fn"]()
+        except Exception as exc:
+            box["error"] = exc
+        box["done"].set()
+
+    def _deliver(self, kind: str, data) -> None:
+        self.log.append((kind, data))
+        for listener in list(self.listeners):
+            try:
+                listener(kind, data)
+            except RuntimeError:             # a panel closed and deleted by Qt
+                if listener in self.listeners:
+                    self.listeners.remove(listener)
+
+    def run_main(self, fn):
+        """Run *fn* on the interface's thread and wait for what it returns."""
+        if QtCore.QThread.currentThread() == self.thread():
+            return fn()
+        box = {"fn": fn, "done": threading.Event()}
+        self._call.emit(box)
+        if not box["done"].wait(MAIN_WAIT):
+            raise TimeoutError("Houdini did not answer in time (is it busy cooking?)")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    def emit_event(self, kind: str, **data) -> None:
+        self._event.emit(kind, data)
+
+    def present(self, proposal) -> None:
+        """A change to approve: shown as a card by every open panel."""
+        self._event.emit("proposal", proposal)
+
+
+_bridge = None
+
+
+def wire(session, bridge_: Bridge) -> None:
+    """Plug a session into a bridge: Houdini calls, events and changes to
+    approve all go through it from now on."""
+    session.ctx.run_main = bridge_.run_main
+    session.agent.on_event = bridge_.emit_event
+    session.gate.present = bridge_.present
+
+
+def bridge() -> Bridge:
+    """The one bridge of this Houdini, plugged into its one session."""
+    global _bridge
+    if _bridge is None:
+        _bridge = Bridge()
+        wire(app.session(), _bridge)
+    return _bridge
+
+
+# -- small widgets --------------------------------------------------------------------
+
+def _label(text: str, name: str = "", wrap: bool = True, markdown: bool = False):
+    label = QtWidgets.QLabel()
+    if markdown and hasattr(Qt, "MarkdownText"):
+        label.setTextFormat(Qt.MarkdownText)
+        label.setOpenExternalLinks(True)
+    else:
+        label.setTextFormat(Qt.PlainText)
+    label.setText(text)
+    label.setWordWrap(wrap)
+    label.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
+    if wrap:                                 # takes the width it is given, then wraps
+        label.setMinimumWidth(0)
+        label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Minimum)
+    if name:
+        label.setObjectName(name)
+    return label
+
+
+class _Input(QtWidgets.QPlainTextEdit):
+    """Enter sends, Shift+Enter makes a new line."""
+
+    send = QtCore.Signal()
+
+    def keyPressEvent(self, event):          # noqa: N802 - Qt's name
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) \
+                and not event.modifiers() & Qt.ShiftModifier:
+            self.send.emit()
+            return
+        super().keyPressEvent(event)
+
+
+class Card(QtWidgets.QFrame):
+    """One change, waiting for *Apply* or *Skip*."""
+
+    def __init__(self, proposal, gate, scale: float = 1.0):
+        super().__init__()
+        self.setObjectName("card")
+        self.proposal, self.gate = proposal, gate
+        px = lambda n: max(1, int(round(n * scale)))            # noqa: E731
+        box = QtWidgets.QVBoxLayout(self)
+        box.setContentsMargins(px(12), px(10), px(12), px(10))
+        box.setSpacing(px(6))
+        box.addWidget(_label(proposal.title, "cardTitle"))
+        if proposal.source == "mcp":
+            box.addWidget(_label("asked by an outside application (MCP door)", "cardFrom"))
+        if proposal.lines:
+            box.addWidget(_label("\n".join(proposal.lines), "cardLines"))
+        if proposal.code:
+            code = QtWidgets.QPlainTextEdit(proposal.code)
+            code.setObjectName("code")
+            code.setReadOnly(True)
+            code.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+            lines = min(14, proposal.code.count("\n") + 2)
+            code.setFixedHeight(px(18) * lines + px(14))
+            box.addWidget(code)
+        self.row = QtWidgets.QHBoxLayout()
+        self.row.setSpacing(px(8))
+        self.apply = QtWidgets.QPushButton("Apply")
+        self.apply.setObjectName("primary")
+        self.skip = QtWidgets.QPushButton("Skip")
+        self.state = _label("", "done", wrap=False)
+        self.row.addWidget(self.apply)
+        self.row.addWidget(self.skip)
+        self.row.addWidget(self.state)
+        self.row.addStretch(1)
+        box.addLayout(self.row)
+        self.apply.clicked.connect(lambda: self.answer(True))
+        self.skip.clicked.connect(lambda: self.answer(False))
+        if proposal.approved is not None:        # redrawn after the answer was given
+            self._show(bool(proposal.approved))
+
+    def answer(self, approved: bool) -> None:
+        self.gate.resolve(self.proposal.id, approved)
+        self.proposal.approved = approved
+        self._show(approved)
+
+    def _show(self, approved: bool) -> None:
+        self.apply.hide()
+        self.skip.hide()
+        self.state.setObjectName("done" if approved else "skipped")
+        self.state.setText("Applied" if approved else "Skipped")
+        self.state.style().unpolish(self.state)
+        self.state.style().polish(self.state)
+
+
+# -- the panel ---------------------------------------------------------------------------
+
+class AzothPanel(QtWidgets.QWidget):
+    def __init__(self, parent=None, session=None, bridge_=None):
+        super().__init__(parent)
+        self.setObjectName("azoth")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.bridge = bridge_ or bridge()
+        self.session = session or app.session()
+        self.scale = ui_scale()
+        self.setStyleSheet(stylesheet(self.scale))
+        self.busy = False
+        self._working = None
+        self._build()
+        for kind, data in list(self.bridge.log):     # a panel opened again: redraw
+            self._show(kind, data)
+        self.bridge.listeners.append(self._show)
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self.refresh_chip)
+        self.timer.start(1500)
+        self.refresh_bar()
+        self.refresh_chip()
+
+    def _px(self, n: int) -> int:
+        return max(1, int(round(n * self.scale)))
+
+    # -- building ---------------------------------------------------------------------
+
+    def _build(self) -> None:
+        px = self._px
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        bar = QtWidgets.QFrame()
+        bar.setObjectName("bar")
+        row = QtWidgets.QHBoxLayout(bar)
+        row.setContentsMargins(px(12), px(8), px(12), px(8))
+        row.setSpacing(px(8))
+        row.addWidget(_label(NAME, "title", wrap=False))
+        self.model_btn = QtWidgets.QToolButton()
+        self.model_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.model_btn.setToolTip("The model AZOTH talks to")
+        self.model_menu = QtWidgets.QMenu(self.model_btn)
+        self.model_btn.setMenu(self.model_menu)
+        row.addWidget(self.model_btn)
+        row.addStretch(1)
+        self.ask_btn = QtWidgets.QPushButton("Ask first")
+        self.act_btn = QtWidgets.QPushButton("Act")
+        for button, tip in ((self.ask_btn, "Each change waits for Apply"),
+                            (self.act_btn, "Changes are applied at once (one undo step each)")):
+            button.setObjectName("seg")
+            button.setCheckable(True)
+            button.setToolTip(tip)
+        seg = QtWidgets.QHBoxLayout()
+        seg.setSpacing(0)
+        seg.addWidget(self.ask_btn)
+        seg.addWidget(self.act_btn)
+        row.addLayout(seg)
+        self.ask_btn.clicked.connect(lambda: self.set_mode("ask"))
+        self.act_btn.clicked.connect(lambda: self.set_mode("act"))
+        self.new_btn = QtWidgets.QPushButton("New")
+        self.new_btn.setToolTip("Start a new chat (the memory is kept)")
+        self.new_btn.clicked.connect(self.new_chat)
+        row.addWidget(self.new_btn)
+        self.settings_btn = QtWidgets.QPushButton("Settings")
+        self.settings_btn.clicked.connect(self.open_settings)
+        row.addWidget(self.settings_btn)
+        root.addWidget(bar)
+
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QtWidgets.QWidget()
+        holder.setObjectName("transcript")
+        self.lines = QtWidgets.QVBoxLayout(holder)
+        self.lines.setContentsMargins(px(14), px(12), px(14), px(12))
+        self.lines.setSpacing(px(10))
+        self.lines.addStretch(1)
+        self.scroll.setWidget(holder)
+        root.addWidget(self.scroll, 1)
+        self.empty = _label(
+            "Select nodes and ask - what does this do, why is it red, "
+            "what is feeding this node.", "hint")
+        self._add(self.empty)
+
+        foot = QtWidgets.QVBoxLayout()
+        foot.setContentsMargins(px(12), px(6), px(12), px(12))
+        foot.setSpacing(px(6))
+        self.chip = _label("", "chip", wrap=False)
+        self.chip.setMinimumWidth(0)
+        self.chip.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Minimum)
+        foot.addWidget(self.chip)
+        line = QtWidgets.QHBoxLayout()
+        line.setSpacing(px(8))
+        self.input = _Input()
+        self.input.setPlaceholderText("Ask AZOTH...   (Enter sends, Shift+Enter: new line)")
+        self.input.setFixedHeight(px(64))
+        self.input.send.connect(self.send)
+        line.addWidget(self.input, 1)
+        self.send_btn = QtWidgets.QPushButton("Send")
+        self.send_btn.setObjectName("primary")
+        self.send_btn.setFixedHeight(px(64))
+        self.send_btn.clicked.connect(self.send_or_stop)
+        line.addWidget(self.send_btn)
+        foot.addLayout(line)
+        root.addLayout(foot)
+
+    def _add(self, widget) -> None:
+        last = self.lines.count() - 1            # the stretch that keeps lines at the top
+        if self._working is not None and widget is not self._working:
+            last -= 1                            # "AZOTH is working..." stays under it
+        self.lines.insertWidget(max(0, last), widget)
+        QtCore.QTimer.singleShot(0, self._to_bottom)
+
+    def _to_bottom(self) -> None:
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    # -- showing what happens -------------------------------------------------------------
+
+    def _show(self, kind: str, data) -> None:
+        if self.empty is not None and kind != "done":
+            self.empty.hide()
+        if kind == "user":
+            self._add(_label(data["text"], "user"))
+        elif kind == "text":
+            self._add(_label(data["text"], "assistant", markdown=True))
+        elif kind == "note":
+            self._add(_label(data["text"], "note"))
+        elif kind == "error":
+            self._add(_label(data["text"], "error"))
+        elif kind == "tool_start":
+            self._add(_label("-  " + doing(data.get("name", ""), data.get("args") or {}),
+                             "tool"))
+        elif kind == "tool_end":
+            if data.get("failed"):
+                self._add(_label("   did not work: " + str(data.get("answer", ""))[:300],
+                                 "toolFailed"))
+        elif kind == "proposal":
+            self._add(Card(data, self.session.gate, self.scale))
+        elif kind == "cleared":
+            self._clear()
+        elif kind == "done":
+            self.set_busy(False)
+
+    def _clear(self) -> None:
+        while self.lines.count() > 1:
+            item = self.lines.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        self.empty = None
+
+    def set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self.send_btn.setText("Stop" if busy else "Send")
+        self.send_btn.setObjectName("" if busy else "primary")
+        self.send_btn.style().unpolish(self.send_btn)
+        self.send_btn.style().polish(self.send_btn)
+        for widget in (self.new_btn, self.settings_btn, self.model_btn):
+            widget.setEnabled(not busy)
+        if busy and self._working is None:
+            self._working = _label("AZOTH is working...", "note")
+            self._add(self._working)
+        elif not busy and self._working is not None:
+            self._working.hide()
+            self._working.deleteLater()
+            self._working = None
+
+    # -- the bar ----------------------------------------------------------------------------
+
+    def refresh_bar(self) -> None:
+        resolved = self.session.resolved()
+        text = resolved["label"] + (f"  ·  {resolved['model']}" if resolved["model"] else "")
+        self.model_btn.setText(text)
+        self.model_menu.clear()
+        current = self.session.settings.get("provider")
+        for pid in settings_mod.ORDER:
+            other = settings_mod.resolve(self.session.settings, pid)
+            label = settings_mod.PRESETS[pid]["label"]
+            if other["model"]:
+                label += f"  ·  {other['model']}"
+            if other["problem"]:
+                label += "   (to set up)"
+            action = self.model_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(pid == current)
+            action.triggered.connect(lambda _=False, p=pid: self.pick_provider(p))
+        mode = self.session.settings.get("mode", "ask")
+        self.ask_btn.setChecked(mode != "act")
+        self.act_btn.setChecked(mode == "act")
+
+    def pick_provider(self, provider: str) -> None:
+        self.session.set_provider(provider)
+        self.refresh_bar()
+        resolved = self.session.resolved()
+        if resolved["problem"]:
+            self.bridge.emit_event("note", text=resolved["problem"] + " - open Settings.")
+        else:
+            self.bridge.emit_event(
+                "note", text=f"Now talking to {resolved['label']} ({resolved['model']}).")
+
+    def set_mode(self, mode: str) -> None:
+        self.session.set_mode(mode)
+        self.refresh_bar()
+
+    def refresh_chip(self) -> None:
+        if not self.isVisible() and self.chip.text():
+            return
+        text = "Not in Houdini"
+        try:
+            import hou
+
+            nodes = hou.selectedNodes()
+            if not nodes:
+                text = "Nothing selected"
+            elif len(nodes) == 1:
+                text = "Selected: " + nodes[0].path()
+            else:
+                text = f"{len(nodes)} nodes selected in {nodes[0].parent().path()}"
+        except Exception:
+            pass
+        if text != self.chip.text():
+            self.chip.setText(text)
+
+    # -- talking ----------------------------------------------------------------------------
+
+    def send_or_stop(self) -> None:
+        if self.busy:
+            self.session.agent.stop()
+            self.send_btn.setEnabled(False)
+            QtCore.QTimer.singleShot(1500, lambda: self.send_btn.setEnabled(True))
+        else:
+            self.send()
+
+    def send(self, text: str | None = None) -> None:
+        if self.busy:
+            return
+        text = (text if text is not None else self.input.toPlainText()).strip()
+        if not text:
+            return
+        self.input.clear()
+        self.bridge.emit_event("user", text=text)
+        self.set_busy(True)
+        threading.Thread(target=self._work, args=(text,), daemon=True,
+                         name="azoth-worker").start()
+
+    def _work(self, text: str) -> None:
+        """On the worker thread: the whole exchange with the model."""
+        try:
+            self.session.agent.ask(text)
+        except providers.ProviderError as exc:
+            self.bridge.emit_event("error", text=str(exc))
+        except Exception as exc:                 # said in the panel, never thrown at Houdini
+            self.bridge.emit_event("error", text=f"{type(exc).__name__}: {exc}")
+        finally:
+            self.bridge.emit_event("done")
+
+    def new_chat(self) -> None:
+        self.session.new_chat()
+        del self.bridge.log[:]
+        self.bridge.emit_event("cleared")
+        del self.bridge.log[:]
+
+    def open_settings(self) -> None:
+        dialog = SettingsDialog(self.session, self)
+        _exec(dialog)
+        dialog.deleteLater()
+        self.refresh_bar()
+
+
+# -- settings --------------------------------------------------------------------------------
+
+class _Rows:
+    """A page of settings: a name on the left, its field on the right, one
+    row after the other. (Written by hand on a plain grid: Qt's own form
+    layout, holding wrapped texts, corrupted memory when the window was
+    thrown away.)"""
+
+    def __init__(self, page, px):
+        self.grid = QtWidgets.QGridLayout(page)
+        self.grid.setContentsMargins(px(14), px(14), px(14), px(14))
+        self.grid.setHorizontalSpacing(px(12))
+        self.grid.setVerticalSpacing(px(9))
+        self.grid.setColumnStretch(1, 1)
+        self.row = 0
+        self.filler = QtWidgets.QWidget()
+        self.grid.addWidget(self.filler, 999, 0, 1, 2)
+        self.grid.setRowStretch(999, 1)
+
+    def _put(self, item, column: int, span: int = 1) -> None:
+        if isinstance(item, QtWidgets.QLayout):
+            self.grid.addLayout(item, self.row, column, 1, span)
+        else:
+            self.grid.addWidget(item, self.row, column, 1, span)
+
+    def addRow(self, name, field=None) -> None:          # noqa: N802 - as Qt's form
+        if field is None:                    # one thing across the whole width
+            self._put(name, 0, 2)
+        else:
+            if isinstance(name, str):
+                name = QtWidgets.QLabel(name) if name else None
+            if name is not None:
+                self.grid.addWidget(name, self.row, 0, Qt.AlignTop | Qt.AlignLeft)
+            self._put(field, 1)
+        self.row += 1
+
+
+class SettingsDialog(QtWidgets.QDialog):
+    models_ready = QtCore.Signal(object, str)
+
+    def __init__(self, session, parent=None):
+        super().__init__(parent)
+        self.setObjectName("azothSettings")
+        self.setWindowTitle(f"{NAME} - settings")
+        self.session = session
+        self.scale = ui_scale()
+        self.setStyleSheet(stylesheet(self.scale))
+        self.work = {pid: dict(session.settings.get("providers", {}).get(pid, {}))
+                     for pid in settings_mod.ORDER}
+        self.current = session.settings.get("provider", "claude")
+        px = lambda n: max(1, int(round(n * self.scale)))       # noqa: E731
+        self.resize(px(560), px(520))
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(px(14), px(14), px(14), px(14))
+        root.setSpacing(px(10))
+        tabs = QtWidgets.QTabWidget()
+        tabs.addTab(self._model_tab(px), "Model")
+        tabs.addTab(self._docs_tab(px), "Documentation")
+        tabs.addTab(self._memory_tab(px), "Memory")
+        tabs.addTab(self._door_tab(px), "Outside applications")
+        root.addWidget(tabs, 1)
+        row = QtWidgets.QHBoxLayout()
+        row.addStretch(1)
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        save = QtWidgets.QPushButton("Save")
+        save.setObjectName("primary")
+        save.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(save)
+        root.addLayout(row)
+        self.models_ready.connect(self._models_listed)
+        self._load_provider()
+
+    def _form(self, px):
+        page = QtWidgets.QWidget()
+        form = _Rows(page, px)
+        return page, form
+
+    def _model_tab(self, px):
+        page, form = self._form(px)
+        self.provider = QtWidgets.QComboBox()
+        for pid in settings_mod.ORDER:
+            self.provider.addItem(settings_mod.PRESETS[pid]["label"], pid)
+        self.provider.setCurrentIndex(settings_mod.ORDER.index(self.current))
+        self.provider.currentIndexChanged.connect(self._provider_changed)
+        form.addRow("Service", self.provider)
+        self.address = QtWidgets.QLineEdit()
+        form.addRow("Address", self.address)
+        self.product = QtWidgets.QLineEdit()
+        self.product_label = QtWidgets.QLabel("Product id")
+        form.addRow(self.product_label, self.product)
+        self.key = QtWidgets.QLineEdit()
+        self.key.setEchoMode(QtWidgets.QLineEdit.Password)
+        form.addRow("API key", self.key)
+        line = QtWidgets.QHBoxLayout()
+        self.model = QtWidgets.QComboBox()
+        self.model.setEditable(True)
+        self.list_btn = QtWidgets.QPushButton("List models")
+        self.list_btn.clicked.connect(self._list_models)
+        line.addWidget(self.model, 1)
+        line.addWidget(self.list_btn)
+        form.addRow("Model", line)
+        self.model_hint = _label("", "hint")
+        form.addRow("", self.model_hint)
+        self.privacy = _label("", "hint")
+        form.addRow("", self.privacy)
+        return page
+
+    def _docs_tab(self, px):
+        page, form = self._form(px)
+        web = self.session.settings.get("web", {})
+        self.fetch = QtWidgets.QCheckBox("AZOTH may read pages of these documentation sites")
+        self.fetch.setChecked(bool(web.get("fetch", True)))
+        form.addRow(self.fetch)
+        self.sites = QtWidgets.QPlainTextEdit("\n".join(web.get("sites") or []))
+        self.sites.setFixedHeight(px(96))
+        form.addRow("Sites", self.sites)
+        self.search = QtWidgets.QCheckBox("Let the model search the web by itself (Claude)")
+        self.search.setChecked(bool(web.get("model_search", True)))
+        form.addRow(self.search)
+        self.folders = QtWidgets.QPlainTextEdit(
+            "\n".join(self.session.settings.get("docs_dirs") or []))
+        self.folders.setFixedHeight(px(80))
+        self.folders.setPlaceholderText("One folder of notes per line (Markdown or text)")
+        form.addRow("Your notes", self.folders)
+        add = QtWidgets.QPushButton("Add a folder...")
+        add.clicked.connect(self._add_folder)
+        form.addRow("", add)
+        form.addRow("", _label("Houdini's own help is always read from this machine.", "hint"))
+        return page
+
+    def _memory_tab(self, px):
+        page, form = self._form(px)
+        memory = self.session.settings.get("memory", {})
+        self.approve = QtWidgets.QCheckBox("Ask me before AZOTH changes its memory")
+        self.approve.setChecked(bool(memory.get("approve", True)))
+        form.addRow(self.approve)
+        form.addRow("", _label(
+            "AZOTH keeps two small notebooks between sessions: what it learned, and what "
+            "it knows about you. They are plain text files you can read and edit.", "hint"))
+        folder = QtWidgets.QPushButton("Open the memory folder")
+        folder.clicked.connect(self._open_memory)
+        form.addRow("", folder)
+        return page
+
+    def _door_tab(self, px):
+        page, form = self._form(px)
+        form.addRow(_label(
+            "Another application on this machine (Claude Code, for one) can use AZOTH's "
+            "tools on this Houdini through the MCP door. A change it asks for still "
+            "waits for Apply here, unless AZOTH is on Act.", "hint"))
+        self.port = QtWidgets.QSpinBox()
+        self.port.setRange(1024, 65535)
+        self.port.setValue(int(self.session.settings.get("mcp", {}).get("port") or 8910))
+        form.addRow("Port", self.port)
+        self.door_btn = QtWidgets.QPushButton("")
+        self.door_btn.clicked.connect(self._toggle_door)
+        self.door_state = _label("", "hint")
+        form.addRow(self.door_btn, self.door_state)
+        self.command = QtWidgets.QLineEdit()
+        self.command.setReadOnly(True)
+        copy = QtWidgets.QPushButton("Copy")
+        copy.clicked.connect(
+            lambda: QtWidgets.QApplication.clipboard().setText(self.command.text()))
+        line = QtWidgets.QHBoxLayout()
+        line.addWidget(self.command, 1)
+        line.addWidget(copy)
+        form.addRow("To connect", line)
+        self._door_changed()
+        return page
+
+    # -- the model tab ------------------------------------------------------------------
+
+    def _keep_provider(self) -> None:
+        mine = self.work[self.current]
+        mine["base_url"] = self.address.text().strip()
+        mine["product_id"] = self.product.text().strip()
+        mine["api_key"] = self.key.text().strip()
+        mine["model"] = self.model.currentText().strip()
+
+    def _provider_changed(self) -> None:
+        self._keep_provider()
+        self.current = self.provider.currentData()
+        self._load_provider()
+
+    def _load_provider(self) -> None:
+        import os
+
+        preset = settings_mod.PRESETS[self.current]
+        mine = self.work[self.current]
+        self.address.setText(mine.get("base_url", ""))
+        self.address.setPlaceholderText(preset["base_url"] or "https://.../v1")
+        infomaniak = "{product_id}" in preset["base_url"]
+        self.product.setVisible(infomaniak)
+        self.product_label.setVisible(infomaniak)
+        self.product.setText(mine.get("product_id", ""))
+        self.key.setText(mine.get("api_key", ""))
+        from_env = preset["key_env"] and os.environ.get(preset["key_env"])
+        self.key.setPlaceholderText(
+            f"taken from ${preset['key_env']}" if from_env
+            else ("not needed" if not preset["needs_key"] else "paste the key here"))
+        self.model.clear()
+        self.model.addItems(preset["models"])
+        self.model.setEditText(mine.get("model") or preset["model"])
+        self.model_hint.setText("")
+        local = settings_mod._is_local(mine.get("base_url") or preset["base_url"])
+        self.privacy.setText(
+            "This address is this machine: nothing AZOTH reads leaves it." if local else
+            f"What AZOTH reads in the scene is sent to {preset['label']}. For work under "
+            "NDA, use a model on this machine (Local).")
+
+    def _draft(self) -> dict:
+        self._keep_provider()
+        draft = dict(self.session.settings)
+        draft["providers"] = self.work
+        return draft
+
+    def _list_models(self) -> None:
+        resolved = settings_mod.resolve(self._draft(), self.current)
+        self.list_btn.setEnabled(False)
+        self.model_hint.setText("Asking the service...")
+
+        def work():
+            try:
+                names, problem = providers.list_models(resolved), ""
+            except Exception as exc:
+                names, problem = [], str(exc)
+            self.models_ready.emit(names, problem)
+
+        threading.Thread(target=work, daemon=True, name="azoth-models").start()
+
+    def _models_listed(self, names, problem: str) -> None:
+        self.list_btn.setEnabled(True)
+        if problem:
+            self.model_hint.setText(problem)
+            return
+        keep = self.model.currentText()
+        self.model.clear()
+        self.model.addItems(list(names))
+        self.model.setEditText(keep or (names[0] if names else ""))
+        self.model_hint.setText(f"{len(names)} models offered.")
+
+    # -- the other tabs -----------------------------------------------------------------
+
+    def _add_folder(self) -> None:
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "A folder of notes")
+        if folder:
+            text = self.folders.toPlainText().strip()
+            self.folders.setPlainText((text + "\n" if text else "") + folder)
+
+    def _open_memory(self) -> None:
+        folder = self.session.memory.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder)))
+
+    def _toggle_door(self) -> None:
+        if self.session.door is not None:
+            self.session.stop_door()
+        else:
+            self.session.settings.setdefault("mcp", {})["port"] = self.port.value()
+            try:
+                self.session.start_door()
+            except OSError as exc:
+                self.door_state.setText(f"Could not open port {self.port.value()}: {exc}")
+                return
+        self._door_changed()
+
+    def _door_changed(self) -> None:
+        door = self.session.door
+        self.door_btn.setText("Close the door" if door else "Open the door")
+        self.port.setEnabled(door is None)
+        if door is None:
+            self.door_state.setText("Closed.")
+            self.command.setText("")
+        else:
+            self.door_state.setText(f"Open on this machine only - {door.url}")
+            self.command.setText(door.command())
+
+    def accept(self) -> None:
+        self._keep_provider()
+        s = self.session.settings
+        before = (s.get("provider"), dict(s.get("providers", {}).get(s.get("provider"), {})))
+        s["providers"] = self.work
+        s["provider"] = self.current
+        s["web"] = {"fetch": self.fetch.isChecked(),
+                    "sites": [line.strip() for line in self.sites.toPlainText().splitlines()
+                              if line.strip()],
+                    "model_search": self.search.isChecked()}
+        s["docs_dirs"] = [line.strip() for line in self.folders.toPlainText().splitlines()
+                          if line.strip()]
+        s.setdefault("memory", {})["approve"] = self.approve.isChecked()
+        s.setdefault("mcp", {})["port"] = self.port.value()
+        try:
+            self.session.save()
+        except OSError as exc:
+            QtWidgets.QMessageBox.warning(self, NAME, f"The settings were not saved: {exc}")
+        after = (s.get("provider"), dict(s.get("providers", {}).get(s.get("provider"), {})))
+        if after != before:
+            self.session.model_changed()
+        super().accept()
+
+
+# -- the doors into Houdini ------------------------------------------------------------------
+
+_windows: dict = {}
+
+
+def create_panel(parent=None) -> AzothPanel:
+    """What Houdini's Python Panel calls to get the interface."""
+    panel = AzothPanel(parent)
+    _windows["last"] = panel
+    return panel
+
+
+def show_window() -> AzothPanel:
+    """AZOTH as a plain floating window of Houdini (the fallback when the
+    Python Panel cannot be made)."""
+    old = _windows.get("panel")
+    if old is not None:
+        try:
+            old.show()
+            old.raise_()
+            return old
+        except RuntimeError:                     # deleted with its window
+            pass
+    parent = None
+    try:
+        import hou
+
+        parent = hou.qt.mainWindow()
+    except Exception:
+        pass
+    panel = AzothPanel(parent)
+    panel.setWindowFlags(Qt.Window)
+    panel.setWindowTitle(NAME)
+    scale = panel.scale
+    panel.resize(int(460 * scale), int(680 * scale))
+    _windows["panel"] = panel
+    panel.show()
+    panel.raise_()
+    return panel
+
+
+def open_in_houdini(prompt: str = ""):
+    """The menu's door: AZOTH as a floating pane (dockable), else as a plain
+    window. *prompt* is sent at once when given."""
+    panel, made = None, False
+    try:
+        import hou
+
+        interface = hou.pypanel.interfaceByName("azoth")
+        if interface is not None:
+            _windows.pop("last", None)
+            tab = hou.ui.curDesktop().createFloatingPaneTab(hou.paneTabType.PythonPanel)
+            tab.setActiveInterface(interface)
+            made = True
+            try:
+                tab.showToolbar(False)
+            except Exception:
+                pass
+            panel = _windows.get("last")         # the one Houdini just asked for
+    except Exception:
+        made = False
+    if not made:
+        panel = show_window()
+    if prompt and isinstance(panel, AzothPanel):
+        QtCore.QTimer.singleShot(200, lambda: panel.send(prompt))
+    return panel
