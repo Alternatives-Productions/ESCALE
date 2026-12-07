@@ -1,5 +1,5 @@
-"""Settings page — User (Profile / Applications / Preferences / Plugins) and
-Project (General / Folder structure with naming templates)."""
+"""Settings page — User (Profile / Applications / Preferences / Hotkeys) and
+Project (General / Naming convention / Folder structure)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QScrollArea,
@@ -20,14 +19,13 @@ from escale.core import plugins as core_plugins
 from escale.core import layout as core_layout
 from escale.core import templates as core_templates
 from escale.core import variables as core_vars
-from escale.gui import icons, theme
+from escale.gui import theme
 from escale.gui.dialogs import PillRow, line_edit
 from escale.gui.sidebar import NavItem
 from escale.gui.layout_editor import LayoutEditor
 from escale.gui.widgets import (
     Switch,
     edge,
-    ElidedLabel,
     Avatar,
     btn,
     clear_layout,
@@ -40,7 +38,7 @@ _SUBS = {
     "profile": "Profile", "apps": "Applications", "prefs": "Preferences",
     "hotkeys": "Hotkeys",
     "plugins": "Plugins",
-    "general": "General", "folders": "Folder structure",
+    "general": "General", "naming": "Naming convention", "folders": "Folder structure",
 }
 
 
@@ -182,6 +180,8 @@ class SettingsPage(QWidget):
         outer.addStretch(1)
         if self.cat == "project" and self.sub == "general":
             self._render_general()
+        elif self.cat == "project" and self.sub == "naming":
+            self._render_naming()
         elif self.cat == "project" and self.sub == "folders":
             self._render_folders()
         elif self.sub == "profile":
@@ -201,7 +201,8 @@ class SettingsPage(QWidget):
                 # the left panel
                 ("user", "USER", [("profile", "user"), ("apps", "cube"),
                                   ("prefs", "gear"), ("hotkeys", "keyboard")]),
-                ("project", "PROJECT", [("general", "info"), ("folders", "folder")])):
+                ("project", "PROJECT", [("general", "info"), ("naming", "tag"),
+                                        ("folders", "folder")])):
             box = QVBoxLayout()
             box.setSpacing(2)
             box.addWidget(label(title, "sec-title"))
@@ -331,76 +332,21 @@ class SettingsPage(QWidget):
 
     # -- project / folder structure --------------------------------------
 
+    def _render_naming(self) -> None:
+        """The project's naming convention: the rules it may change, each
+        with its *Change…* (``gui/convention_section.py``). A change is
+        saved at once — it does not wait for *Save changes*."""
+        from escale.gui.convention_section import ConventionSection
+
+        self.convention = ConventionSection(self.win, on_change=self._convention_changed)
+        self._content.addWidget(self.convention)
+
+    def _convention_changed(self) -> None:
+        """Names changed: the lists that show them are read again."""
+        self.begin()                    # the edit buffers follow the project
+        self.saved.emit()
+
     def _render_folders(self) -> None:
-        sec = _section("Naming conventions")
-        blurb = label(
-            "Every automatic name is built from a template. Use variables like "
-            "$ENTITY, $DEPT, $VERSION — see the Variables page. Optional parts "
-            "go in [brackets].", "dim")
-        blurb.setWordWrap(True)
-        sec.addWidget(blurb)
-
-        table = QFrame()
-        table.setObjectName("card")
-        table.setStyleSheet(
-            f"#card {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
-            f"border-radius: {theme.RADIUS_LG}px; }}")
-        tl = QVBoxLayout(table)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(0)
-        head = QWidget()
-        head.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        head.setFixedHeight(38)
-        head.setStyleSheet(
-            f"background: {theme.PANEL2}; border-bottom: 1px solid {theme.LINE};"
-            f"border-top-left-radius: {theme.RADIUS_LG}px; border-top-right-radius: {theme.RADIUS_LG}px;")
-        hl = QHBoxLayout(head)
-        hl.setContentsMargins(16, 0, 16, 0)
-        hl.setSpacing(12)
-        applies = label("APPLIES TO", "sec-title")
-        applies.setFixedWidth(150)
-        hl.addWidget(applies)
-        hl.addWidget(label("TEMPLATE", "sec-title"), 15)
-        hl.addWidget(label("EXAMPLE", "sec-title"), 12)
-        tl.addWidget(head)
-
-        self._tpl_examples: dict[str, QLabel] = {}
-        for key, spec in self._naming.items():
-            row = QWidget()
-            row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            edge(row, "bottom")
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(16, 8, 16, 8)
-            rl.setSpacing(12)
-            name_wrap = QHBoxLayout()
-            name_wrap.setSpacing(10)
-            ico = QLabel()
-            icon_name = ("folder" if "Folder" in key
-                         else "tag" if "Name" in key else "file")
-            ico.setPixmap(icons.icon_pixmap(icon_name, theme.FAINT, 15))
-            ico.setFixedSize(16, 16)
-            name_wrap.addWidget(ico)
-            name_wrap.addWidget(label(spec["label"]))
-            name_wrap.addStretch(1)              # the name starts beside its icon
-            name_host = QWidget()
-            name_host.setLayout(name_wrap)
-            name_host.setFixedWidth(150)
-            rl.addWidget(name_host)
-            edit = line_edit(text=spec["template"], mono=True)
-            edit.setProperty("cls", "mono sm")
-            edit.textChanged.connect(
-                lambda t, k=key: self._tpl_changed(k, t))
-            rl.addWidget(edit, 15)
-            example = ElidedLabel("", "faint small")   # takes its column, never pushes it
-            example.setStyleSheet(
-                f'font-family: "{theme.MONO}"; font-size: {theme.FS_XS}px; color: {theme.FAINT};')
-            self._tpl_examples[key] = example
-            rl.addWidget(example, 12)
-            tl.addWidget(row)
-            self._sync_example(key)
-        sec.addWidget(table)
-        self._content.addLayout(sec)
-
         sec = _section("Folders")
         blurb = label(
             "The project's folders. Blue-tagged ones are the folders ESCALE relies "
@@ -439,20 +385,6 @@ class SettingsPage(QWidget):
         problems = self._layout_editor.problems()
         self._layout_problems.setText(" · ".join(problems))
         self._layout_problems.setVisible(bool(problems))
-
-    def _tpl_changed(self, key: str, text: str) -> None:
-        self._naming[key]["template"] = text
-        self._sync_example(key)
-
-    def _sync_example(self, key: str) -> None:
-        try:
-            example = core_templates.example_for(
-                self.win.pvm.project, key,
-                template=self._naming[key]["template"],
-                user_settings=self.win.user_settings)
-        except Exception:
-            example = "—"
-        self._tpl_examples[key].setText(example)
 
     # -- user sections -----------------------------------------------------
 

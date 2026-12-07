@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from escale.core import folder_ops
@@ -10,7 +9,6 @@ from escale.core.config import CONFIG_FILENAME, Config, folder_name, normalize_l
 from escale.core.exceptions import ProjectNotFoundError
 from escale.core.naming import MAX_FOLDER_DEPTH
 
-_SEQUENCE_RE = re.compile(r"^sq\d{4}$")
 
 
 def _subdirs(folder: Path) -> list:
@@ -106,6 +104,15 @@ class Project:
         return folder_name(self.config, role)
 
     @property
+    def convention(self):
+        """The project's naming convention — THE PROTOCOL's names, with what
+        this project changed (``core/convention.py``). Everything that
+        builds or reads a name asks it."""
+        from escale.core import convention
+
+        return convention.for_project(self)
+
+    @property
     def is_prism(self) -> bool:
         """True for an adopted Prism project (``naming_style: prism`` in its
         config): names are read and written Prism's way — ``core/prism.py``."""
@@ -152,7 +159,7 @@ class Project:
         sequences = [
             child.name
             for child in shots_root.iterdir()
-            if child.is_dir() and _SEQUENCE_RE.match(child.name)
+            if child.is_dir() and self.convention.is_sequence_name(child.name)
         ]
         return sorted(sequences)
 
@@ -215,14 +222,12 @@ class Project:
         if self.is_prism:
             from escale.core import prism
             return prism.list_asset_folders(self)
-        from escale.core.naming import validate_asset_name
-
         found: list[str] = []
         code_of = {v: k for k, v in self.config.get("asset_category_folders", {}).items()}
 
         def walk(folder: Path, path: str, depth: int) -> None:
             for child in _subdirs(folder):
-                if validate_asset_name(child.name)[0] or depth >= MAX_FOLDER_DEPTH:
+                if self.convention.is_asset_name(child.name) or depth >= MAX_FOLDER_DEPTH:
                     continue
                 found.append(f"{path}/{child.name}")
                 walk(child, f"{path}/{child.name}", depth + 1)
@@ -251,7 +256,10 @@ class Project:
             if len(parts) < 2:
                 raise NamingError(
                     "A sub-folder lives inside a category: character/crowd")
-            naming.split_folder("/".join(parts[1:]))
+            for part in naming.split_folder("/".join(parts[1:])):
+                if self.convention.is_asset_name(part):
+                    raise NamingError(
+                        f"'{part}' reads as an asset name: pick another folder name")
         target = self.asset_folder_path("/".join(parts))
         if target.exists():
             raise EntityExistsError(f"Folder already exists: {'/'.join(parts)}")

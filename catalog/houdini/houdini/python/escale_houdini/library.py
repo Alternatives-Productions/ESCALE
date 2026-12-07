@@ -416,12 +416,35 @@ def write_extension(product: str, fmt: str = "auto", lop: bool = False) -> str:
     return fmt
 
 
+def task_ok(entity, task: str) -> bool:
+    """Is *task* written the way the project writes names? (camelCase in
+    THE PROTOCOL; a project may have freed its names.)"""
+    from escale.core import naming
+
+    try:
+        from escale.core import convention
+    except ImportError:                      # an ESCALE older than 0.4.0
+        return naming.validate_camel_case(task)
+    return convention.of(entity).valid_name(task)[0]
+
+
 def write_name(entity, product: str, ext: str, frames: bool = False) -> str:
     """The working file name of a write: ``<entity>_<product>.<ext>``, with
     Houdini's ``$F4`` before the extension when there is one file per
     frame. The publish gives it its version."""
     frame = ".$F4" if frames and ext in PER_FRAME else ""
-    return f"{entity.full_name}_{product}{frame}.{ext}"
+    return f"{export_stem(entity, product)}{frame}.{ext}"
+
+
+def export_stem(entity, product: str) -> str:
+    """What an exported file is called before its version — the project's
+    naming convention says (``<entity>_<product>`` in THE PROTOCOL, and in
+    an ESCALE older than 0.4.0, which has no convention to ask)."""
+    try:
+        from escale.core import convention
+    except ImportError:
+        return f"{entity.full_name}_{product}"
+    return convention.of(entity).export_stem(entity.full_name, product)
 
 
 def next_write(entity, product: str, step: str = "minor") -> str:
@@ -564,7 +587,7 @@ def plan_scene(entity, department: str, task: str, extension: str = ".hip",
     ok, why = naming.validate_department_name(department)
     if not ok:
         raise LibraryError(why)
-    if not getattr(entity.project, "is_prism", False) and not naming.validate_camel_case(task):
+    if not getattr(entity.project, "is_prism", False) and not task_ok(entity, task):
         raise LibraryError(f"The task '{task}' must be camelCase: a lowercase letter "
                            f"first, no space (main, blocking, lookA)")
     extension = extension if extension in SCENE_EXTENSIONS else ".hip"
