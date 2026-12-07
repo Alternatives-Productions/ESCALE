@@ -254,19 +254,7 @@ def render(doc: dict, version: str = "", today: str = "") -> str:
     project = doc.get("project") or ""
     name = project or "THE PROTOCOL"
     protocol = doc.get("protocol", True)
-    if doc.get("prism"):
-        eyebrow, lead = "Prism project", (
-            "This project follows Prism's own naming. THE PROTOCOL's convention is shown "
-            "here for reference.")
-    elif protocol:
-        eyebrow, lead = "THE PROTOCOL", (
-            "How everything is named, from the first asset to the final render — so that "
-            "any file can be understood, and found by a script, from its name alone.")
-    else:
-        eyebrow, lead = "THE PROTOCOL, adapted", (
-            f"How everything is named in {name}. This project changed some of THE "
-            "PROTOCOL's rules; what you read here is what ESCALE writes and recognizes "
-            "in this project.")
+    eyebrow, lead = doc["eyebrow"], doc["lead"]
 
     chips = []
     if project:

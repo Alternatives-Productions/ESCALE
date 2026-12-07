@@ -10,6 +10,7 @@ from qtpy.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -74,6 +75,29 @@ def _field(text: str, widget: QWidget, hint: str = "") -> QWidget:
     return box
 
 
+class ChapterLink(QPushButton):
+    """One chapter of the naming convention, listed under its line of the
+    left column: click to go there; the one being read is lit."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.on = None
+        self.set_on(False)
+
+    def set_on(self, on: bool) -> None:
+        if on == self.on:
+            return
+        self.on = on
+        self.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none;"
+            f"border-left: 2px solid {theme.ACCENT if on else 'transparent'};"
+            f"margin-left: 16px; padding: 3px 10px; text-align: left;"
+            f"color: {theme.INK if on else theme.FAINT}; font-size: {theme.FS_SM}px;"
+            f"font-weight: {700 if on else 400}; }}"
+            f"QPushButton:hover {{ color: {theme.INK}; }}")
+
+
 class SettingsPage(QWidget):
     """Full-width settings (no inspector)."""
 
@@ -91,6 +115,9 @@ class SettingsPage(QWidget):
         self._user: dict = {}
         self._layout: dict = {}
         self._layout_editor = None
+        self.convention = None               # the naming convention page, when shown
+        self.chapter_links: dict = {}        # chapter id -> its line in the left column
+        self._chapters_box = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -118,6 +145,7 @@ class SettingsPage(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._spy)
         body.addWidget(self.scroll, 1)
         lay.addLayout(body, 1)
 
@@ -198,6 +226,8 @@ class SettingsPage(QWidget):
 
     def _render_nav(self) -> None:
         clear_layout(self._nav)
+        self.chapter_links = {}
+        self._chapters_box = None
         for cat, title, subs in (
                 # plugins are not here: their one door is the plug button of
                 # the left panel
@@ -214,6 +244,13 @@ class SettingsPage(QWidget):
                 item.clicked.connect(
                     lambda _=False, c=cat, s=sub: self._go(c, s))
                 box.addWidget(item)
+                if sub == "naming" and self.cat == cat and self.sub == sub:
+                    # the chapters of the convention come under its line
+                    # (filled once the page is drawn: _render_chapters)
+                    self._chapters_box = QVBoxLayout()
+                    self._chapters_box.setContentsMargins(0, 2, 0, 6)
+                    self._chapters_box.setSpacing(0)
+                    box.addLayout(self._chapters_box)
             self._nav.addLayout(box)
         self._nav.addStretch(1)
 
@@ -342,6 +379,31 @@ class SettingsPage(QWidget):
 
         self.convention = ConventionSection(self.win, on_change=self._convention_changed)
         self._content.addWidget(self.convention)
+        self._render_chapters()
+
+    def _render_chapters(self) -> None:
+        """The convention's chapters, in the left column: always in view
+        while the page scrolls, the one being read lit."""
+        if self._chapters_box is None or self.convention is None:
+            return
+        for anchor, title in self.convention.chapters():
+            link = ChapterLink(title)
+            link.clicked.connect(lambda _=False, a=anchor: self.convention.jump(a))
+            self.chapter_links[anchor] = link
+            self._chapters_box.addWidget(link)
+        self._spy()
+
+    def _spy(self, value: int | None = None) -> None:
+        """Light the chapter being read (called as the page scrolls)."""
+        if not self.chapter_links or self.convention is None \
+                or (self.cat, self.sub) != ("project", "naming"):
+            return
+        try:
+            current = self.convention.current(value)
+        except RuntimeError:                 # the page was just redrawn
+            return
+        for anchor, link in self.chapter_links.items():
+            link.set_on(anchor == current)
 
     def _convention_changed(self) -> None:
         """Names changed: the lists that show them are read again."""
