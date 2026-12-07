@@ -1,0 +1,240 @@
+"""The naming convention on screen and as a web page: the reference text
+(core/convention_doc.py), the HTML page (core/convention_html.py), the
+command line, and Settings → Project → Naming convention with its dialogs
+(gui/convention_section.py). The window part is skipped without Qt."""
+
+import os
+import re
+
+import pytest
+
+from escale.core import convention, convention_doc, convention_html
+from escale.core.entity import Asset, Shot
+from escale.core.project import Project
+
+
+@pytest.fixture
+def project(tmp_path):
+    return Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+
+
+# -- the reference ---------------------------------------------------------------------
+
+def test_the_reference_is_the_protocol_and_follows_the_project(project):
+    doc = convention_doc.build(project)
+    assert doc["protocol"] and doc["changed"] == [] and doc["project"] == "ADEPT"
+    assert [c["title"] for c in doc["chapters"]] == [
+        "General rules", "Assets", "Shots", "Scene files", "Versions", "Publishes",
+        "Textures", "Materials", "HDAs", "Renders and media"]
+    rules = doc["rules"]
+    assert rules["asset"]["pattern"] == "XXX_category_assetName[_LODGeo]"
+    assert rules["asset"]["example"] == "ADP_char_spaceMarine"
+    assert rules["scene"]["example"] == "ADP_char_spaceMarine_modeling_main_v02.001.hip"
+    assert {rules[k]["state"] for k in ("names", "asset", "shot", "scene", "export")} == {
+        "editable"}
+    assert rules["version"]["state"] == "fixed" and rules["material"]["state"] == "reference"
+    # what the code knows is what the page lists
+    texts = str(doc)
+    for code in ("DIFF", "SPCR", "ISO_<name>", "usdModeling", "bgeoFX", "slapComp", ".hipnc"):
+        assert code in texts, code
+
+    convention.save(project, {"scene": {"template": "$ENTITY-$TASK"}})
+    convention.add_category(project, "veh", "vehicle")
+    Asset.create(project, "veh", "tank")
+    project.config["texture_types"] = {"DIFF2": "second base color"}
+    project.config["media_identifiers"] = ["turntable"]
+    doc = convention_doc.build(project)
+    assert not doc["protocol"] and doc["changed_titles"] == ["Scene file", "Asset categories"]
+    assert doc["rules"]["scene"]["pattern"] == "entityName-task_vMM.mmm.ext"
+    assert doc["rules"]["asset"]["state"] == "locked"
+    assert "1 asset already carries" in doc["rules"]["asset"]["why"]
+    texts = str(doc)
+    for own in ("veh", "vehicle", "DIFF2", "second base color", "turntable"):
+        assert own in texts, own
+    assert "Scene file" in convention_doc.summary(project)
+
+
+def test_a_prism_project_says_so(project):
+    project.config["naming_style"] = "prism"
+    doc = convention_doc.build(project)
+    assert doc["prism"] and doc["editing"]["title"] == "This project follows Prism"
+    assert doc["rules"]["asset"]["state"] == "fixed"
+
+
+# -- the web page -------------------------------------------------------------------------
+
+def test_the_web_page_is_one_file_that_loads_nothing(project, tmp_path):
+    convention.save(project, {"export": {"template": "$PRODUCT-$ENTITY"}})
+    page = convention_html.write(project, tmp_path / "out" / "convention.html")
+    text = page.read_text(encoding="utf-8")
+    assert text.startswith("<!DOCTYPE html>")
+    assert "<title>Naming convention — ADEPT</title>" in text
+    assert "THE PROTOCOL, adapted" in text and "changed: Exported file" in text
+    assert "usdModeling-ADP_char_spaceMarine_v003.usd" in text
+    assert 'id="changing"' in text and "Changing the convention" in text
+    assert "Names are chosen once" in text and "ESCALE › Settings › Project" in text
+    # nothing fetched from anywhere: no link, no script file, no web font
+    assert not re.search(r'(src|href)="(https?:)?//', text)
+    assert "<link" not in text and "@import" not in text and "url(" not in text
+    for section in ("glance", "general", "assets", "shots", "scenes", "versions",
+                    "publishes", "textures", "materials", "hdas", "renders"):
+        assert f'id="{section}"' in text and f'href="#{section}"' in text
+    assert text.count("<section") == text.count("</section>") == 12
+    # what a project types is shown as text, never as markup
+    project.name = '<script>alert("x")</script>'
+    assert "<script>alert" not in convention_html.render(convention_doc.build(project))
+    plain = convention_html.render(convention_doc.build(None))
+    assert "THE PROTOCOL" in plain and "ADP_char_spaceMarine" in plain
+
+
+def test_the_command_line_shows_and_writes_it(project, tmp_path, capsys):
+    from escale import cli
+
+    assert cli.main(["convention", "--project", str(project.root)]) == 0
+    out = capsys.readouterr().out
+    assert "Naming convention — ADEPT" in out and "sq####_sh####" in out
+    target = tmp_path / "page.html"
+    assert cli.main(["convention", "--project", str(project.root), "--html", str(target)]) == 0
+    assert target.is_file() and str(target) in capsys.readouterr().out
+
+
+# -- Settings → Project → Naming convention ---------------------------------------------
+
+@pytest.fixture
+def win(project, tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from qtpy.QtWidgets import QApplication
+
+    from escale.core import user_settings as core_user
+    from escale.gui import motion, theme
+    from escale.gui.main_window import MainWindow
+
+    monkeypatch.setenv("ESCALE_USER_CONFIG", str(tmp_path / "user.yaml"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.delenv("ESCALE_PLUGIN_PATH", raising=False)
+    app = QApplication.instance() or QApplication([])
+    theme.apply(app)
+    motion.set_enabled(False)
+    Asset.create(project, "char", "hero")
+    window = MainWindow(project, core_user.load())
+    window.resize(1400, 860)
+    window.show()
+    app.processEvents()
+    yield window
+    window.close()
+
+
+def _section(win):
+    from qtpy.QtWidgets import QApplication
+
+    win.set_page("settings")
+    win.settings_page.show_section("project", "naming")
+    QApplication.instance().processEvents()
+    return win.settings_page.convention
+
+
+def test_the_section_shows_each_rule_and_what_can_change(win):
+    section = _section(win)
+    assert set(section.buttons) == {"names", "asset", "shot", "scene", "export"}
+    assert not section.buttons["asset"].isEnabled()          # an asset exists: chosen once
+    assert section.buttons["shot"].isEnabled() and section.buttons["scene"].isEnabled()
+    assert not section.reset.isVisible()
+    assert not section.remove_buttons["char"].isEnabled()    # in use
+    assert section.remove_buttons["lib"].isEnabled()
+    # the old table that changed nothing is gone from Folder structure
+    win.settings_page.show_section("project", "folders")
+    assert not hasattr(win.settings_page, "_tpl_examples")
+
+
+def test_changing_a_rule_from_its_dialog(win, monkeypatch):
+    from escale.gui import convention_section as cs
+
+    section = _section(win)
+    project = win.pvm.project
+    dialog = cs.EditRuleDialog(win, project, "scene")
+    assert dialog.preview.text() == "ADP_char_spaceMarine_modeling_main_v02.001.hip"
+    dialog.edits["template"].setText("$DEPT_$TASK")
+    assert not dialog.save.isEnabled() and "ENTITY is needed" in dialog.problem.text()
+    dialog.edits["template"].setText("")
+    assert not dialog.save.isEnabled()
+    dialog.edits["template"].setText("$ENTITY-$TASK")
+    assert dialog.save.isEnabled() and dialog.preview.text() == \
+        "ADP_char_spaceMarine-main_v02.001.hip"
+    dialog._to_default()
+    assert dialog.edits["template"].text() == "$ENTITY_$DEPT_$TASK"
+    dialog.edits["template"].setText("$ENTITY-$TASK")
+    dialog._submit()
+    assert section._save(dialog.result_data)
+    assert project.convention.scene_template == "$ENTITY-$TASK"
+    assert Project.load(project.root).convention.scene_template == "$ENTITY-$TASK"
+    assert section.reset.isVisible() or not section.isVisible()
+
+    shot = cs.EditRuleDialog(win, project, "shot")
+    shot.edits["sequence_prefix"].setText("seq")
+    shot.edits["shot_prefix"].setText("")
+    shot.pills["padding"].set_value("3", emit=True)
+    assert shot.preview.text() == "seq010_020" and shot.save.isEnabled()
+    shot.edits["step"].setText("ten")
+    assert not shot.save.isEnabled()
+
+    names = cs.EditRuleDialog(win, project, "names")
+    names.pills["case"].set_value("free", emit=True)
+    assert names.save.isEnabled() and names.preview.text() == "ADP_char_SpaceMarine"
+
+
+def test_the_warning_comes_first_and_only_once(win, monkeypatch):
+    from escale.gui import convention_section as cs
+
+    section = _section(win)
+    asked, opened = [], []
+    monkeypatch.setattr(cs.ConventionWarning, "exec", lambda self: asked.append(1) or False)
+    monkeypatch.setattr(cs.EditRuleDialog, "exec", lambda self: opened.append(self.rule) or False)
+    section.change("scene")
+    assert asked == [1] and opened == []                    # refused: nothing opens
+    monkeypatch.setattr(cs.ConventionWarning, "exec", lambda self: asked.append(1) or True)
+    section.change("scene")
+    section.change("export")
+    assert asked == [1, 1] and opened == ["scene", "export"]   # explained once
+    warning = cs.ConventionWarning(win, win.pvm.project)
+    assert not warning.enter_accepts and warning.go.text() == "I understand, change it"
+
+
+def test_categories_from_the_section(win, monkeypatch):
+    from escale.gui import convention_section as cs
+
+    section = _section(win)
+    project = win.pvm.project
+    dialog = cs.AddCategoryDialog(win, project)
+    assert not dialog.save.isEnabled()
+    dialog.code.setText("Veh")
+    assert not dialog.save.isEnabled()
+    dialog.code.setText("veh")
+    dialog.folder.setText("vehicle")
+    assert dialog.save.isEnabled() and dialog.preview.text() == "ADP_veh_tank"
+    dialog._submit()
+    monkeypatch.setattr(cs.ConventionWarning, "exec", lambda self: True)
+    picked = dialog.result_data
+
+    def approve(self):                       # the dialog, answered at once
+        self.result_data = picked
+        return True
+
+    monkeypatch.setattr(cs.AddCategoryDialog, "exec", approve)
+    section.add_category()
+    assert "veh" in project.convention.categories
+    assert "veh" in [c["code"] for c in win.pvm.categories]       # New asset offers it
+    assert "veh" in section.remove_buttons
+    section.remove_category("veh")
+    assert "veh" not in project.convention.categories
+
+
+def test_open_as_a_web_page(win, monkeypatch, tmp_path):
+    from escale.gui import convention_section as cs
+
+    section = _section(win)
+    opened = []
+    monkeypatch.setattr(cs.QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
+    section.open_page()
+    page = tmp_path / "cache" / "escale" / "convention" / "naming_convention_ADEPT.html"
+    assert page.is_file() and opened and opened[0].toLocalFile() == str(page)

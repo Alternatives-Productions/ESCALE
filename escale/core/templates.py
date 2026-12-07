@@ -85,7 +85,29 @@ def default_templates(project=None) -> dict[str, dict]:
                 tpl = new + tpl[len(old):]
             tpl = tpl.replace("/" + old + "/", "/" + new + "/")
         out[key] = {"label": spec["label"], "template": tpl}
+    for key, tpl in _from_convention(project).items():
+        out[key]["template"] = tpl
     return out
+
+
+# the four names the project's naming convention decides (core/convention.py)
+CONVENTION_KEYS = ("scene", "assetName", "shotName", "export")
+
+
+def _from_convention(project) -> dict[str, str]:
+    """The templates the naming convention rules, in this file's spelling."""
+    from escale.core import convention
+
+    conv = convention.of(project)
+    shot = conv.shot
+    export_dir = folder_name(project.config, "export")
+    return {
+        "scene": f"{conv.scene_template}_$VERSION.$EXT",
+        "assetName": conv.asset_template,
+        "shotName": (f"{shot['sequence_prefix']}$SEQ{shot['separator']}"
+                     f"{shot['shot_prefix']}$SHOT"),
+        "export": f"{export_dir}/$PRODUCT/$VERSION/{conv.export_template}.$EXT",
+    }
 
 
 def get_templates(project) -> dict[str, dict]:
@@ -98,7 +120,7 @@ def get_templates(project) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for key, spec in default_templates(project).items():
         tpl = spec["template"]
-        if isinstance(overrides, dict):
+        if isinstance(overrides, dict) and key not in CONVENTION_KEYS:
             raw = overrides.get(key)
             if isinstance(raw, str) and raw.strip():
                 tpl = raw

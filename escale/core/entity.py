@@ -18,6 +18,13 @@ _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 DEFAULT_TASK = "main"   # the task every department starts with
 
 
+def _convention(project):
+    """The project's naming convention (THE PROTOCOL's when it has none)."""
+    from escale.core import convention
+
+    return convention.of(project)
+
+
 def _prism_style(project) -> bool:
     """True when the project follows Prism's naming (``core/prism.py``): the
     asset, shot and task names are then free, not PROTOCOL's."""
@@ -118,10 +125,10 @@ class _EntityBase:
         if _prism_style(self.project):               # Prism: free task names
             from escale.core import prism
             task = prism.validate_task(task)
-        elif not naming.validate_camel_case(task):
-            raise NamingError(
-                f"Task name '{task}' must be camelCase (start lowercase, "
-                f"no spaces/special chars)")
+        else:
+            ok, why = _convention(self.project).valid_name(task, "Task name")
+            if not ok:
+                raise NamingError(why)
         directory = self.scenefiles_path(department, task)
         if directory.exists():
             raise EntityExistsError(
@@ -180,10 +187,8 @@ class Asset(_EntityBase):
 
     @property
     def full_name(self) -> str:
-        base = naming.build_asset_name(self.project.abbreviation, self.category, self.name)
-        if self.variant:
-            base = f"{base}_{self.variant['lod']}{self.variant['geo']}"
-        return base
+        return _convention(self.project).asset_name(
+            self.category, self.name, self.variant, self.project.abbreviation)
 
     @property
     def display_category(self) -> str:
@@ -214,8 +219,12 @@ class Asset(_EntityBase):
             from escale.core import prism
             folder = "/".join(p for p in (category, subfolder) if p)
             return prism.PrismAsset.create(project, folder, name)
-        asset = cls(project, category, name, variant,
-                    "/".join(naming.split_folder(subfolder)))
+        folders = naming.split_folder(subfolder)
+        for part in folders:
+            if _convention(project).is_asset_name(part):
+                raise NamingError(
+                    f"'{part}' reads as an asset name: pick another folder name")
+        asset = cls(project, category, name, variant, "/".join(folders))
         if asset.path.exists():
             raise EntityExistsError(f"Asset already exists: {asset.full_name}")
         twin = next((a for a in project.list_assets()
@@ -234,7 +243,7 @@ class Asset(_EntityBase):
             from escale.core import prism
             return prism.PrismAsset.from_path(project, path)
         p = Path(path)
-        parsed = naming.parse_asset_name(p.name)
+        parsed = _convention(project).parse_asset(p.name)
         subfolder = ""
         try:    # assets/<category folder>/<sub-folders…>/<asset>
             rel = Path(os.path.relpath(p.parent, project.assets_root)).parts
@@ -263,14 +272,14 @@ class Shot(_EntityBase):
 
     def __init__(self, project, sequence, shot):
         self.project = project
-        self.sequence = _normalize_sequence(sequence)
-        self.name = _normalize_shot(shot)
+        self.sequence = _convention(project).normalize_sequence(sequence)
+        self.name = _convention(project).normalize_shot(shot)
 
     # -- identity ----------------------------------------------------------
 
     @property
     def full_name(self) -> str:
-        return f"{self.sequence}_{self.name}"
+        return _convention(self.project).join_shot(self.sequence, self.name)
 
     @property
     def path(self) -> Path:
@@ -297,42 +306,8 @@ class Shot(_EntityBase):
             from escale.core import prism
             return prism.PrismShot.from_path(project, path)
         p = Path(path)
-        parsed = naming.parse_shot_name(p.name)
+        parsed = _convention(project).parse_shot(p.name)
         return cls(project, parsed["sequence"], parsed["shot"])
-
-
-# ---------------------------------------------------------------------------
-# Normalization helpers (accept ints or strings -> sqXXXX / shXXXX)
-# ---------------------------------------------------------------------------
-
-def _normalize_sequence(value) -> str:
-    """Normalize a sequence identifier to ``sqXXXX``."""
-    if isinstance(value, int):
-        return f"sq{value:04d}"
-    text = str(value).strip()
-    if text.startswith("sq"):
-        digits = text[2:]
-        if not digits.isdigit():
-            raise NamingError(f"Invalid sequence '{value}'")
-        return f"sq{int(digits):04d}"
-    if text.isdigit():
-        return f"sq{int(text):04d}"
-    raise NamingError(f"Invalid sequence '{value}'")
-
-
-def _normalize_shot(value) -> str:
-    """Normalize a shot identifier to ``shXXXX``."""
-    if isinstance(value, int):
-        return f"sh{value:04d}"
-    text = str(value).strip()
-    if text.startswith("sh"):
-        digits = text[2:]
-        if not digits.isdigit():
-            raise NamingError(f"Invalid shot '{value}'")
-        return f"sh{int(digits):04d}"
-    if text.isdigit():
-        return f"sh{int(text):04d}"
-    raise NamingError(f"Invalid shot '{value}'")
 
 
 # ---------------------------------------------------------------------------

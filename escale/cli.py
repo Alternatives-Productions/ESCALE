@@ -8,6 +8,7 @@ Examples
     escale create-shot   --project PATH --sequence 10 --shot 10
     escale list-assets   --project PATH [--category char]
     escale list-shots    --project PATH [--sequence sq0010]
+    escale convention    [--project PATH] [--html FILE]
 """
 
 from __future__ import annotations
@@ -56,6 +57,13 @@ def _build_parser() -> argparse.ArgumentParser:
     lsh = sub.add_parser("list-shots", help="List shots")
     lsh.add_argument("--project", required=True)
     lsh.add_argument("--sequence", default=None)
+
+    cv = sub.add_parser(
+        "convention", help="Show the naming convention, or write it as a web page")
+    cv.add_argument("--project", default=None,
+                    help="A project folder (THE PROTOCOL's own names without one)")
+    cv.add_argument("--html", default=None, metavar="FILE",
+                    help="Write the whole convention as one HTML page")
 
     return parser
 
@@ -106,6 +114,16 @@ def main(argv: list[str] | None = None) -> int:
                 print("(no shots)")
             for s in shots:
                 print(s.full_name)
+            return 0
+
+        if args.command == "convention":
+            from escale.core import convention_doc, convention_html
+
+            project = Project.load(Path(args.project)) if args.project else None
+            if args.html:
+                print(convention_html.write(project, Path(args.html)))
+            else:
+                print(convention_doc.summary(project))
             return 0
 
     except EscaleError as exc:

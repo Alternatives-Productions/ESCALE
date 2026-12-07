@@ -384,6 +384,19 @@ def build_scene_filename(
     return f"{entity_name}_{dept}_{tsk}_{version.text}.{ext}"
 
 
+def split_scene_version(filename: str) -> tuple:
+    """Cut a scene file name at its version: ``(what comes before, the
+    Version, the extension)`` — ``("hero_modeling_main", Version(2, 1),
+    ".hip")``. The version always closes the name, whatever a project puts
+    before it (``core/convention.py``)."""
+    m = _SCENE_VERSION_RE.search(filename)
+    if not m:
+        raise NamingError(f"Cannot parse scene filename '{filename}': expected ..._v01.001.ext")
+    if len(m.group(2)) > 12:   # "_v1.this.is.not.an.extension"
+        raise NamingError(f"Cannot parse scene filename '{filename}': odd extension")
+    return filename[: m.start()], Version.parse(m.group(1)), m.group(2)
+
+
 def parse_scene_filename(filename: str) -> dict:
     """Parse a scene filename into its components.
 
@@ -395,14 +408,7 @@ def parse_scene_filename(filename: str) -> dict:
     >>> parse_scene_filename("ADP_char_spaceMarine_modeling_main_v02.001.hip")["version"]
     Version(2, 1)
     """
-    m = _SCENE_VERSION_RE.search(filename)
-    if not m:
-        raise NamingError(f"Cannot parse scene filename '{filename}': expected ..._v01.001.ext")
-    if len(m.group(2)) > 12:   # "_v1.this.is.not.an.extension"
-        raise NamingError(f"Cannot parse scene filename '{filename}': odd extension")
-    version = Version.parse(m.group(1))
-    extension = m.group(2)
-    prefix = filename[: m.start()]  # everything before _v####
+    prefix, version, extension = split_scene_version(filename)
     parts = prefix.rsplit("_", 2)
     if len(parts) < 3:
         raise NamingError(f"Cannot parse scene filename '{filename}': too few components")
@@ -425,14 +431,19 @@ def parse_scene_filename(filename: str) -> dict:
 # XXX_cat_name[_variant]_res_TYPE_colorSpace[.UDIM].ext — read left to right
 # on fixed shapes, so a variant (``_1A``) or a mask (``ISO_eyes``) can never
 # be mistaken for the resolution or the type.
-_TEXTURE_RE = re.compile(
-    r"^(?P<abbr>[A-Z]{3,})_(?P<cat>[a-z]+)_(?P<name>[a-z][a-zA-Z0-9]*)"
-    r"(?:_(?P<variant>[0-4][A-Z]))?"
+# what follows the asset's name in a texture name: the same in every project
+# (a project that changes its asset pattern changes the head, never this tail)
+TEXTURE_TAIL = (
     r"_(?P<res>\d+K)"
     r"_(?P<type>ISO_[A-Za-z0-9]+|[A-Z][A-Z0-9]*)"
     r"_(?P<cs>[A-Za-z0-9][A-Za-z0-9_-]*?)"
     r"(?:\.(?P<udim>\d{4}))?"
-    r"\.(?P<ext>tiff?|exr|tx|rat)$"
+    r"\.(?P<ext>tiff?|exr|tx|rat)"
+)
+_TEXTURE_RE = re.compile(
+    r"^(?P<abbr>[A-Z]{3,})_(?P<cat>[a-z]+)_(?P<name>[a-z][a-zA-Z0-9]*)"
+    r"(?:_(?P<variant>[0-4][A-Z]))?"
+    + TEXTURE_TAIL + r"$"
 )
 TEXTURE_EXTENSIONS = (".tif", ".tiff", ".exr", ".tx", ".rat")
 MAX_TEXTURE_RESOLUTION = 4            # in K: the convention's ceiling

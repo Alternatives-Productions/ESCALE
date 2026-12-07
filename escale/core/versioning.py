@@ -103,7 +103,7 @@ def list_versions(entity, department: str, task: str) -> list[VersionInfo]:
         if not f.is_file() or f.name == _META_FILENAME:
             continue
         try:
-            parsed = naming.parse_scene_filename(f.name)
+            parsed = _convention(entity).parse_scene(f.name, entity.full_name)
         except Exception:
             continue
         if parsed["entity_name"] != entity.full_name:
@@ -150,7 +150,7 @@ def list_files(entity, department: str, task: str,
         conforms = False
         version = None
         try:
-            parsed = naming.parse_scene_filename(f.name)
+            parsed = _convention(entity).parse_scene(f.name, entity.full_name)
             version = parsed["version"]
             conforms = parsed["entity_name"] == entity.full_name
         except Exception:
@@ -170,6 +170,13 @@ def list_files(entity, department: str, task: str,
         ))
     results.sort(key=lambda i: (i.version is None, i.version or 0, i.date, i.filename))
     return results
+
+
+def _convention(entity):
+    """The naming convention of the entity's project (``core/convention.py``)."""
+    from escale.core import convention
+
+    return convention.of(entity)
 
 
 def _prism(entity) -> bool:
@@ -248,7 +255,7 @@ def plan_version(entity, department: str, task: str, extension: str,
         from escale.core import prism
         filename = prism.scene_filename(entity, department, task, version, extension)
     else:
-        filename = naming.build_scene_filename(
+        filename = _convention(entity).scene_filename(
             entity.full_name, department, task, version, extension)
     return version, entity.scenefiles_path(department, task) / filename
 

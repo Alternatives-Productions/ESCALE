@@ -19,12 +19,29 @@ def test_defaults_present(project):
 
 
 def test_override_and_reset(project):
-    templates.set_template(project, "scene", "$ENTITY__$VERSION.$EXT")
-    assert templates.get_templates(project)["scene"]["template"] == "$ENTITY__$VERSION.$EXT"
-    assert project.config["naming_templates"]["scene"] == "$ENTITY__$VERSION.$EXT"
+    custom = "renders/$DEPT/$VERSION/$ENTITY.$FRAME.exr"
+    templates.set_template(project, "render", custom)
+    assert templates.get_templates(project)["render"]["template"] == custom
+    assert project.config["naming_templates"]["render"] == custom
     # setting back to the default removes the override entirely
-    templates.set_template(project, "scene", templates.DEFAULT_TEMPLATES["scene"]["template"])
+    templates.set_template(project, "render", templates.default_templates(project)["render"]["template"])
     assert "naming_templates" not in project.config
+
+
+def test_the_four_names_follow_the_naming_convention(project):
+    """Scene file, asset name, shot name and export name are decided by the
+    project's naming convention (core/convention.py), not by this table."""
+    from escale.core import convention
+
+    project.config["naming_templates"] = {"scene": "$ENTITY__$VERSION.$EXT"}   # ignored
+    assert templates.get_templates(project)["scene"]["template"] == \
+        "$ENTITY_$DEPT_$TASK_$VERSION.$EXT"
+    convention.save(project, {"scene": {"template": "$ENTITY-$TASK"},
+                              "export": {"template": "$PRODUCT-$ENTITY"}})
+    tpls = templates.get_templates(project)
+    assert tpls["scene"]["template"] == "$ENTITY-$TASK_$VERSION.$EXT"
+    assert tpls["export"]["template"].endswith("/$PRODUCT-$ENTITY.$EXT")
+    assert templates.example_for(project, "scene") == "ADP_char_battleTank-main_v02.001.hip"
 
 
 def test_override_unknown_key_raises(project):

@@ -781,7 +781,10 @@ def write(ctx):
         if ext not in USD_EXTENSIONS:
             ctx.fail(f"{product} publishes {ext} files, not USD")
         version = next_version(entity, product, p["bump"])
-        name = publish_filename(f"{entity.full_name}_{product}{ext}", version.minor)
+        from escale.core import convention
+
+        stem = convention.of(entity).export_stem(entity.full_name, product)
+        name = publish_filename(f"{stem}{ext}", version.minor)
         target = version_dir(entity, product, version) / name
         plan = WritePlan(ctx.name, layer, target, "publish", p["format"], entity=entity,
                          product=product, version=version, bump=p["bump"],

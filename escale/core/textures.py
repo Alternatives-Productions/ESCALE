@@ -128,7 +128,9 @@ def add_texture_type(project, token: str, label: str = "") -> bool:
 
 def _parse(asset, filename: str) -> dict:
     """`naming.parse_texture_name`, knowing the maps the asset's project added."""
-    return naming.parse_texture_name(filename, project_texture_types(asset.project))
+    from escale.core import convention
+
+    return convention.of(asset).parse_texture(filename, project_texture_types(asset.project))
 
 
 def _res_k(res: str) -> int:
