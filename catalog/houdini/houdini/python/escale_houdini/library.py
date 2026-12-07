@@ -436,6 +436,30 @@ def write_name(entity, product: str, ext: str, frames: bool = False) -> str:
     return f"{export_stem(entity, product)}{frame}.{ext}"
 
 
+def render_identifiers(entity) -> list:
+    """The identifiers a render of *entity* can go under: those of THE
+    PROTOCOL and the project's own."""
+    from escale.core import media
+
+    return list(media.identifier_catalog(entity.project))
+
+
+def render_output(entity, identifier: str, render_type: str = "",
+                  extension: str = "exr") -> dict:
+    """Where the next render of *identifier* goes and what its frames are
+    called, by the project's naming convention — with Houdini's ``$F4`` as
+    the frame. ``{"version", "folder", "name", "path"}``; nothing is made."""
+    from escale.core import media
+    from escale.core.exceptions import EscaleError
+
+    if not hasattr(media, "render_output"):
+        raise LibraryError("This needs ESCALE 0.5.3 or later")
+    try:
+        return media.render_output(entity, identifier, render_type, extension, frame="$F4")
+    except EscaleError as exc:
+        raise LibraryError(str(exc)) from exc
+
+
 def export_stem(entity, product: str) -> str:
     """What an exported file is called before its version — the project's
     naming convention says (``<entity>_<product>`` in THE PROTOCOL, and in

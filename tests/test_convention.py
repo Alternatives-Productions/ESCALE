@@ -324,3 +324,128 @@ def test_a_layouts_own_category_folder_is_kept(studio):
     assert convention.new_project_config(config, default) is True
     assert config["asset_categories"] == ["char", "veh"]
     assert config["asset_category_folders"] == {"char": "characters", "veh": "vehicle"}
+
+
+# -- the version's digits and the render name (a project may change them too) -----------------
+
+def test_a_project_writes_its_versions_on_other_digits(project, tmp_path):
+    from escale.core import media
+    from escale.core.publish import list_publishes, publish
+
+    hero = Asset.create(project, "char", "hero")
+    hero.create_department("modeling")
+    source = tmp_path / "work.hip"
+    source.write_text("scene")
+    first = save_version(hero, "modeling", "main", ".hip", source_path=source,
+                         comment="in THE PROTOCOL's digits")
+    assert first.name == "ADP_char_hero_modeling_main_v01.001.hip"
+
+    assert convention.locks(project).keys() == {"asset"}        # the version is never locked
+    convention.save(project, {"version": {"major_digits": 3, "minor_digits": 4,
+                                          "counter_digits": 3}})
+    conv = project.convention
+    assert conv.digits == (3, 4) and conv.version_words() == "vMMM.mmmm"
+    assert conv.version_text(1, 1) == "v001.0001" and conv.counter_text(3) == "v003"
+    assert conv.scene_words() == "entityName_department_task_vMMM.mmmm.ext"
+
+    second = save_version(hero, "modeling", "main", ".hip", source_path=source, comment="new")
+    assert second.name == "ADP_char_hero_modeling_main_v001.0002.hip"     # counted on
+    listed = list_versions(hero, "modeling", "main")
+    # the earlier file is still a version, shown the project's way, its note kept
+    assert [(v.version.text, v.comment) for v in listed] == [
+        ("v001.0001", "in THE PROTOCOL's digits"), ("v001.0002", "new")]
+    assert listed[0].version == naming.Version(1, 1) and listed[0].version.key == "v01.001"
+    assert get_next_version(hero, "modeling", "main", "major").text == "v002.0001"
+
+    # publishes: the folder is the major, the end of the file the minor, on the same digits
+    usd = tmp_path / "hero.usd"
+    usd.write_text("u")
+    info = publish(hero, "usdModeling", [usd])
+    assert info.path.name == "v001" and [f.name for f in info.files] == ["hero_v0001.usd"]
+    assert info.version.text == "v001.0001"
+    again = publish(hero, "usdModeling", [second])            # a scene: its version is replaced
+    assert [f.name for f in again.files] == ["ADP_char_hero_modeling_main_v0002.hip"]
+    frames = [tmp_path / f"beauty.{n}.exr" for n in (1001, 1002)]
+    for frame in frames:
+        frame.write_text("e")
+    take = publish(hero, "usdModeling", frames, bump="major")
+    assert take.path.name == "v002"                           # the frame stays last
+    assert sorted(f.name for f in take.files) == ["beauty_v0001.1001.exr",
+                                                  "beauty_v0001.1002.exr"]
+    assert [i.version.text for i in list_publishes(hero, "usdModeling")] == [
+        "v001.0001", "v001.0002", "v002.0001"]
+
+    # renders and media: the counter's digits
+    movie = tmp_path / "qc.mov"
+    movie.write_text("m")
+    done = media.publish_media(hero, "QC", [movie])
+    assert done.path.name == "v001" and done.text == "v001"
+    # back to THE PROTOCOL: every file above is still read
+    convention.save(project, {})
+    assert [v.version.text for v in list_versions(hero, "modeling", "main")] == [
+        "v01.001", "v01.002"]
+    assert media.publish_media(hero, "QC", [movie]).path.name == "v0002"
+    assert [m.text for m in media.list_media_versions(hero, "QC")][-2:] in (
+        ["v0002", "v001"], ["v001", "v0002"])
+
+
+def test_version_digits_that_would_confuse_a_frame_are_refused(project):
+    for data, why in (
+            ({"version": {"major_digits": 3, "minor_digits": 3}}, "more digits than the major"),
+            ({"version": {"major_digits": 2, "minor_digits": 2}}, "more digits than the major"),
+            ({"version": {"minor_digits": 5}}, "2 to 4 digits"),
+            ({"version": {"major_digits": 4, "minor_digits": 4}}, "1 to 3 digits"),
+            ({"version": {"counter_digits": 2}}, "3 to 6 digits"),
+            ({"version": {"major_digits": "many"}}, "must be numbers")):
+        problems = convention.check(data)
+        assert "version" in problems and re.search(why, " ".join(problems["version"])), data
+        with pytest.raises(ConventionError):
+            convention.save(project, data)
+    assert convention.check({"version": {"major_digits": 1, "minor_digits": 2}}) == {}
+    plain = naming.PaddedVersion(2, 7, (1, 2))
+    assert plain.text == "v2.07" and plain.bump().text == "v2.08" and plain.key == "v02.007"
+    assert plain.bump("major") == naming.Version(3, 1) and plain == (2, 7)
+
+
+def test_the_render_name_is_a_rule(project, tmp_path):
+    from escale.core import media
+
+    conv = project.convention
+    assert conv.render_words() == "[XXX_]entityName_identifier_v####[_type].$F4.exr"
+    assert conv.render_name("sq0010_sh0010", "beauty", 3, "rgba", frame="1001") == \
+        "ADP_sq0010_sh0010_beauty_v0003_rgba.1001.exr"                # THE PROTOCOL's
+    assert conv.render_name("ADP_char_hero", "beauty", 3) == "ADP_char_hero_beauty_v0003.exr"
+    shot = Shot.create(project, 10, 20)
+    out = media.render_output(shot, "beauty", "rgba")
+    assert out["version"] == 1 and out["name"] == "ADP_sq0010_sh0020_beauty_v0001_rgba.$F4.exr"
+    assert out["folder"] == shot.path / "renders" / "beauty" / "v0001"
+    assert out["path"] == out["folder"] / out["name"] and not out["folder"].exists()
+    with pytest.raises(media.MediaError, match="not an identifier"):
+        media.render_output(shot, "be auty")
+
+    convention.save(project, {"render": {"template": "$IDENTIFIER-$ENTITY-$VERSION[-$TYPE]"},
+                              "version": {"counter_digits": 3}})
+    out = media.render_output(shot, "fx01", extension=".exr", frame="####")
+    assert out["name"] == "fx01-sq0010_sh0020-v001.####.exr"
+    assert project.convention.examples()["render"] == "beauty-sq0010_sh0020-v003-rgba.1001.exr"
+    for data, why in (
+            ({"render": {"template": "$ENTITY_$VERSION"}}, "IDENTIFIER is needed"),
+            ({"render": {"template": "$ENTITY_$IDENTIFIER"}}, "VERSION is needed"),
+            ({"render": {"template": "$ENTITY_$IDENTIFIER_$VERSION_$TYPE"}}, "in \\[brackets\\]"),
+            ({"render": {"template": "$ENTITY.$IDENTIFIER.$VERSION"}}, "letters, digits"),
+            ({"render": {"template": "$ENTITY_$IDENTIFIER_$VERSION_$FRAME"}}, "not a word")):
+        problems = convention.check(data)
+        assert "render" in problems and re.search(why, problems["render"][0]), problems
+
+
+def test_the_studio_default_carries_the_new_rules(project, studio):
+    convention.save(project, {"version": {"major_digits": 3, "minor_digits": 4},
+                              "render": {"template": "$ENTITY_$IDENTIFIER_$VERSION"}})
+    convention.save_studio_default(convention.snapshot(project), studio)
+    from escale.core.config import Config
+
+    config = Config.get_default_config()
+    assert convention.new_project_config(config, settings=studio)
+    assert config[convention.CONFIG_KEY]["version"] == {"major_digits": 3, "minor_digits": 4}
+    assert config[convention.CONFIG_KEY]["render"] == {
+        "template": "$ENTITY_$IDENTIFIER_$VERSION"}

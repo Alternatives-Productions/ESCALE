@@ -67,6 +67,8 @@ MENU_ITEMS = (
     ("escale_save_as", "Save As in ESCALE...", "save_as"),
     ("escale_minor", "Save Version - Minor Up", "minor"),
     ("escale_major", "Save Version - Major Up", "major"),
+    None,
+    ("escale_render_path", "Copy Render Output Path", "render_path"),
 )
 _MENU_SCRIPT = '''\
 import os, sys

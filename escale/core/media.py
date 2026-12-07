@@ -221,6 +221,11 @@ class MediaVersion:
 
     @property
     def text(self) -> str:
+        """``v0003`` — as its folder is written (a project chooses the
+        digits of this counter; older folders keep theirs)."""
+        name = getattr(self.path, "name", "")
+        if _MEDIA_VERSION_DIR_RE.match(name or ""):
+            return name
         return f"v{self.version:0{MEDIA_VERSION_PAD}d}"
 
     @property
@@ -365,6 +370,37 @@ def _loose_media_prism(entity) -> list[MediaItem]:
     return items
 
 
+def counter_text(entity, version: int) -> str:
+    """A render or media version as the project writes it: ``v0003`` in THE
+    PROTOCOL (the digits are a rule of the naming convention)."""
+    from escale.core import convention
+
+    return convention.of(entity).counter_text(version)
+
+
+def render_output(entity, identifier: str, render_type: str = "", extension: str = "exr",
+                  frame: str = "$F4") -> dict:
+    """Where the **next** render of *identifier* goes and what its files
+    are called, by the project's naming convention — for a software that
+    writes the frames itself: ``{"version", "folder", "name", "path"}``.
+    Nothing is created. *render_type* is the pass (``rgba``, ``depth``),
+    *frame* the frame token of the software (``$F4`` in Houdini, ``####``
+    elsewhere, ``""`` for a single file)."""
+    from escale.core import convention
+
+    name = (identifier or "").strip()
+    if not is_valid_identifier(name):
+        raise MediaError(f"'{identifier}' is not an identifier: letters and digits, "
+                         "a letter first")
+    conv = convention.of(entity)
+    version = next_media_version(entity, name)
+    folder = _identifier_dir(entity, name) / conv.counter_text(version)
+    filename = conv.render_name(entity.full_name, name, version, render_type,
+                                frame=frame, extension=extension)
+    return {"version": version, "folder": folder, "name": filename,
+            "path": folder / filename}
+
+
 def next_media_version(entity, identifier: str) -> int:
     """The version the next publish under *identifier* gets (1 for the
     first)."""
@@ -399,7 +435,7 @@ def publish_media(entity, identifier: str, sources, comment: str = "",
         raise MediaError("Two of the dropped items have the same name")
 
     version = next_media_version(entity, name)
-    vdir = _identifier_dir(entity, name) / f"v{version:0{MEDIA_VERSION_PAD}d}"
+    vdir = _identifier_dir(entity, name) / counter_text(entity, version)
     vdir.mkdir(parents=True, exist_ok=False)
     for src in srcs:
         if src.is_dir():

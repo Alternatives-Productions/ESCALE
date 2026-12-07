@@ -51,7 +51,7 @@ class FileInfo:
 
 def _version_key(version) -> str:
     """The sidecar key for a version, e.g. ``v01.001``."""
-    return Version.parse(version).text
+    return Version.parse(version).key
 
 
 def _sidecar_for(versions_meta: dict, version) -> dict:
@@ -61,7 +61,7 @@ def _sidecar_for(versions_meta: dict, version) -> dict:
     if not isinstance(versions_meta, dict):
         return {}
     version = Version.parse(version)
-    entry = versions_meta.get(version.text)
+    entry = versions_meta.get(version.key)
     if entry is None and version.minor == 0:
         entry = versions_meta.get(f"v{version.major:04d}")
     if entry is None:
@@ -155,6 +155,8 @@ def list_files(entity, department: str, task: str,
             conforms = parsed["entity_name"] == entity.full_name
         except Exception:
             version = naming.guess_version(f.name)
+            if version is not None:
+                version = _convention(entity).version(version)
         stat = f.stat()
         sidecar = _sidecar_for(versions_meta, version) \
             if conforms and version is not None else {}
@@ -241,7 +243,8 @@ def get_next_version(entity, department: str, task: str,
     if _prism(entity):
         from escale.core import prism
         return prism.FIRST_VERSION if latest is None else latest.bump(bump)
-    return FIRST_VERSION if latest is None else latest.bump(bump)
+    return _convention(entity).version(
+        FIRST_VERSION if latest is None else latest.bump(bump))
 
 
 def plan_version(entity, department: str, task: str, extension: str,

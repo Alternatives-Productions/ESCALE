@@ -115,6 +115,14 @@ def build(project=None) -> dict:
     scene_state, scene_why = state("scene")
     export_state, export_why = state("export")
     names_state, names_why = state("names")
+    version_state, version_why = state("version")
+    render_state, render_why = state("render")
+    major_d, minor_d = conv.digits
+    counter_d = conv.counter_digits
+    v = conv.version_text                         # v(1, 1) -> "v01.001"
+    hashes = "v" + "#" * counter_d                # the counter, as a pattern
+    minor_token = lambda n: f"_v{n:0{minor_d}d}"  # noqa: E731 - the end of a published file
+    major_folder = lambda n: f"v{n:0{major_d}d}"  # noqa: E731
     asset_words = core_convention.human(conv.asset_template)
     step = conv.step
     seq_a, seq_b = conv.normalize_sequence(step), conv.normalize_sequence(2 * step)
@@ -144,20 +152,21 @@ def build(project=None) -> dict:
             "example": ex["scene"], "state": scene_state, "why": scene_why,
             "words": _words(core_convention.tokens_of(core_convention.tokenize(
                 conv.scene_template, core_convention.SCENE_TOKENS)))
-            + [("vMM.mmm", "the version, written by ESCALE"),
+            + [(conv.version_words(), "the version, written by ESCALE"),
                ("ext", "the software's own extension")]},
         "export": {
             "key": "export", "title": "Exported file", "pattern": conv.export_words(),
             "example": ex["export"], "state": export_state, "why": export_why,
             "words": _words(core_convention.tokens_of(core_convention.tokenize(
                 conv.export_template, core_convention.EXPORT_TOKENS)))
-            + [("v###", "the publish's minor number")]},
+            + [("v" + "#" * minor_d, "the publish's minor number")]},
         "version": {
-            "key": "version", "title": "Version", "pattern": "vMM.mmm",
-            "example": "v02.001", "state": "fixed",
-            "why": "It is how ESCALE counts and sorts every save", "words": [
-                ("MM", "major: a new take, on two digits"),
-                ("mmm", "minor: the everyday save, on three digits")]},
+            "key": "version", "title": "Version", "pattern": conv.version_words(),
+            "example": ex["version"], "state": version_state, "why": version_why, "words": [
+                ("M" * major_d, f"major: a new take, on {major_d} digit"
+                                f"{'s' if major_d != 1 else ''}"),
+                ("m" * minor_d, f"minor: the everyday save, on {minor_d} digits"),
+                (hashes, f"renders and media: one counter, on {counter_d} digits")]},
         "texture": {
             "key": "texture", "title": "Texture",
             "pattern": f"{asset_words}_res_TYPE_colorSpace[.UDIM].ext",
@@ -182,14 +191,12 @@ def build(project=None) -> dict:
                 ("context", "the Houdini context: sop, lop, obj, dop, cop"),
                 ("major.minor", "Houdini's own versioning: 2.0 breaks, 1.1 adds")]},
         "render": {
-            "key": "render", "title": "Render",
-            "pattern": "XXX_shotName_identifier_v####_type.$F4.exr",
-            "example": f"{abbr}_{ex['shot']}_beauty_v0003_rgba.1001.exr", "state": "reference",
-            "why": "Written by your renderer; ESCALE reads the folders, not the file names",
-            "words": [("identifier", "the render layer, from the lists below"),
-                      ("v####", "a counter on four digits"),
-                      ("type", "the pass: rgba, depth, crypto"),
-                      ("$F4", "the frame on four digits")]},
+            "key": "render", "title": "Render", "pattern": conv.render_words(),
+            "example": ex["render"], "state": render_state, "why": render_why,
+            "words": _words(core_convention.tokens_of(core_convention.tokenize(
+                conv.render_template, core_convention.RENDER_TOKENS)))
+            + [("$F4", "the frame, written by the software that renders"),
+               ("exr", "the image format")]},
     }
     if prism:
         for rule in rules.values():
@@ -220,7 +227,7 @@ def build(project=None) -> dict:
             f"**The project abbreviation** is an uppercase code of 3 letters or more "
             f"(`{abbr}`). Letters only: no digit, no accent.",
             "**Numbers are padded with zeros** where they sort as text: sequences and "
-            f"shots (`{ex['shot']}`), frames (`.1001.`), versions (`v01.001`).",
+            f"shots (`{ex['shot']}`), frames (`.1001.`), versions (`{ex['first']}`).",
             "**A version number is never typed by hand.** ESCALE and the software tools "
             "write it; you only say whether a save is a minor step or a new major take.",
             "**Names are chosen once.** Renaming an asset after work started means "
@@ -286,22 +293,31 @@ def build(project=None) -> dict:
                    "mono": [], "caption": "The softwares THE PROTOCOL is built on"}),
     ]
 
+    old_way = [f"`v0003` as `{v(3, 0)}`", f"the short-lived `v2.0.1` as `{v(2, 0)}`"]
+    if (major_d, minor_d) != (naming.MAJOR_PAD, naming.MINOR_PAD):
+        old_way.insert(0, f"THE PROTOCOL's `v01.004` as `{v(1, 4)}`")
     versions = [
         ("rule", rules["version"]),
         ("table", {"head": ["Part", "Moves when", "Example"], "mono": [2], "rows": [
             ["minor", "the everyday save: you keep working on the same thing",
-             "v01.001 → v01.002"],
+             f"{v(1, 1)} → {v(1, 2)}"],
             ["major", "a new take: a restart, a different approach, a retake that changes "
-                      "the base", "v01.002 → v02.001"]]}),
+                      "the base", f"{v(1, 2)} → {v(2, 1)}"]]}),
         ("list", [
-            "The first save of a task is `v01.001`; a new major starts again at `.001`.",
-            "Files numbered the old way are still read: `v0003` as `v03.000`, the short-lived "
-            "`v2.0.1` as `v02.000`. The next save continues from there.",
+            f"The first save of a task is `{v(1, 1)}`; a new major starts again at "
+            f"`.{1:0{minor_d}d}`.",
+            "**The version always closes the name**, whatever comes before it: it is how "
+            "every tool finds it.",
+            "Files numbered another way are still read: " + ", ".join(old_way)
+            + ". The next save continues from there.",
             "**Publishes use the same major.minor**, spread over the folder and the file: "
-            "the folder is the major (`v02/`), the end of each file its minor (`_v003`). "
-            "ESCALE shows it as `v02.003`. Publishes are counted apart from work files.",
-            "**Renders and media keep one padded counter**, `v0003`: they sort as text in "
-            "file managers and on a farm.",
+            f"the folder is the major (`{major_folder(2)}/`), the end of each file its minor "
+            f"(`{minor_token(3)}`). ESCALE shows it as `{v(2, 3)}`. Publishes are counted "
+            "apart from work files.",
+            f"**Renders and media keep one padded counter**, `{conv.counter_text(3)}`: they "
+            "sort as text in file managers and on a farm.",
+            "A project chooses the digits; the minor always has more digits than the "
+            "major, which is how a version is told from a file number followed by a frame.",
         ]),
     ]
 
@@ -325,7 +341,8 @@ def build(project=None) -> dict:
     publishes = [
         ("p", "A **publish** is the official output of a department: a copy of the files "
               "put where the next department picks them up, with its own version count."),
-        ("path", f"<asset or shot>/{export}/<product type>/v02/<name>_v003.ext"),
+        ("path", f"<asset or shot>/{export}/<product type>/{major_folder(2)}/"
+                 f"<name>{minor_token(3)}.ext"),
         ("rule", rules["export"]),
         ("list", [
             "This is the name ESCALE gives a file **it writes itself** (the Houdini write "
@@ -333,7 +350,8 @@ def build(project=None) -> dict:
             "A file **you** publish keeps its own name; ESCALE only puts the version at "
             "the end of it.",
             "A frame number or a UDIM tile **stays last**, after the version, the way every "
-            "software reads a sequence: `beauty.1001.exr` becomes `beauty_v003.1001.exr`.",
+            "software reads a sequence: `beauty.1001.exr` becomes "
+            f"`beauty{minor_token(3)}.1001.exr`.",
         ]),
         ("p", "**LATEST and PUBLISH.** The highest version of a product is `LATEST`. "
               "`PUBLISH` is a tag set by hand on the version that is actually in use "
@@ -414,8 +432,17 @@ def build(project=None) -> dict:
                   for family, idents in families.items()]
     if own_idents:
         ident_rows.append(["This project", " ".join(f"`{i}`" for i in own_idents)])
+    asset_render = conv.render_name(ex["asset"], "beauty", 3, frame="1001")
     render_blocks = [
         ("rule", rules["render"]),
+        ("list", [
+            "This is the name ESCALE gives when it is asked where a render goes (in "
+            "Houdini: ESCALE › Copy Render Output Path). Frames you publish by hand on the "
+            "Media page keep their own names.",
+            "The project's abbreviation is not said twice: it is left out in front of an "
+            f"asset, whose name already carries it (`{asset_render}`).",
+            "The frame number and the extension always close the name.",
+        ]),
         ("table", {"head": ["Family", "Identifiers"], "rows": ident_rows, "mono": [],
                    "caption": "Identifiers"}),
         ("list", [
@@ -424,10 +451,10 @@ def build(project=None) -> dict:
             "the denoised pass.",
             "A project adds its own identifiers on the Media page (New identifier › "
             "Custom): letters and digits, a letter first, no underscore.",
-            "Each new publish under an identifier opens the next `v####` — one counter "
+            f"Each new publish under an identifier opens the next `{hashes}` — one counter "
             "per identifier.",
         ]),
-        ("path", f"<asset or shot>/{renders}/<identifier>/v####/"),
+        ("path", f"<asset or shot>/{renders}/<identifier>/{hashes}/"),
         ("note", "Movies `.mov .mp4 .avi .mkv .webm` and images `.exr .png .jpg .jpeg .tif "
                  ".tiff` are listed; numbered frames are grouped as one render."),
     ]

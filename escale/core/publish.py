@@ -285,17 +285,27 @@ def split_extension(filename: str) -> tuple[str, str]:
     return filename[: m.start()], m.group(1)
 
 
-def split_frame(stem: str) -> tuple[str, str]:
+def _scene_version_re(digits) -> "re.Pattern":
+    """What a scene version looks like at the end of a name, for a project
+    writing its versions on *digits* (major, minor)."""
+    major, minor = digits
+    return re.compile(rf"_v\d{{1,{int(major)}}}\.\d{{{int(minor)}}}$")
+
+
+def split_frame(stem: str, digits=None) -> tuple[str, str]:
     """Cut the frame (or UDIM tile) off the end of a name without its
     extension: ``beauty.1001`` → ``("beauty", ".1001")``; ``("hero", "")``
-    when there is none. A scene version (``hero_v01.004``) has no frame."""
-    if _SCENE_VERSION_RE.search(stem):
+    when there is none. A scene version (``hero_v01.004``) has no frame —
+    in THE PROTOCOL's digits, and in the project's own (*digits*, when it
+    writes its versions on others)."""
+    if _SCENE_VERSION_RE.search(stem) or (
+            digits and _scene_version_re(digits).search(stem)):
         return stem, ""
     m = _FRAME_RE.search(stem)
     return (stem[:m.start()], m.group(0)) if m else (stem, "")
 
 
-def publish_filename(source_name: str, minor: int) -> str:
+def publish_filename(source_name: str, minor: int, digits=None) -> str:
     """The name a source file gets once published: its own name with any
     trailing version token replaced by the publish minor — ``_v003``.
     ``Char_Joel_Modeling_v0001.abc`` -> ``Char_Joel_Modeling_v003.abc``,
@@ -305,9 +315,10 @@ def publish_filename(source_name: str, minor: int) -> str:
     every software reads a sequence: ``beauty.1001.exr`` ->
     ``beauty_v003.1001.exr`` (so the whole range is ``beauty_v003.####.exr``)."""
     stem, ext = split_extension(source_name)
-    stem, frame = split_frame(stem)
+    stem, frame = split_frame(stem, digits)
     stem = _ANY_VERSION_RE.sub("", stem) or stem
-    return f"{stem}_v{int(minor):0{MINOR_PAD}d}{frame}{ext}"
+    pad = int(digits[1]) if digits else MINOR_PAD     # *digits*: the project's (major, minor)
+    return f"{stem}_v{int(minor):0{pad}d}{frame}{ext}"
 
 
 def file_minor(filename: str) -> int | None:
@@ -333,17 +344,25 @@ def _major_dirs(product_dir: Path) -> dict[int, Path]:
     return out
 
 
-def _major_dir(product_dir: Path, major: int) -> Path:
+def _major_dir(product_dir: Path, major: int, pad: int = MAJOR_PAD) -> Path:
     """The folder of *major*: the existing one (an older ``v0003`` included)
-    or the ``v02`` it would be created as."""
-    return _major_dirs(product_dir).get(major) or product_dir / f"v{major:0{MAJOR_PAD}d}"
+    or the ``v02`` it would be created as (on the project's digits)."""
+    return _major_dirs(product_dir).get(major) or product_dir / f"v{major:0{int(pad)}d}"
+
+
+def _convention(entity):
+    """The naming convention of the entity's project (``core/convention.py``)."""
+    from escale.core import convention
+
+    return convention.of(entity)
 
 
 def version_dir(entity, product_type: str, version) -> Path:
     """The folder publish *version* of a product lives in (or will be
     created as): ``export/<product>/v02/`` — an older ``v0003/`` when that
     is the existing folder of the major."""
-    return _major_dir(_product_dir(entity, product_type), _as_version(version).major)
+    return _major_dir(_product_dir(entity, product_type), _as_version(version).major,
+                      _convention(entity).digits[0])
 
 
 def latest_version(entity, product_type: str) -> Version | None:
@@ -360,7 +379,8 @@ def next_version(entity, product_type: str, bump: str = "minor") -> Version:
     if _prism(entity):
         from escale.core import prism
         return prism.FIRST_VERSION if latest is None else latest.bump(bump)
-    return FIRST_VERSION if latest is None else latest.bump(bump)
+    return _convention(entity).version(
+        FIRST_VERSION if latest is None else latest.bump(bump))
 
 
 def publish(entity, product_type: str, source_files, comment: str = "",
@@ -403,12 +423,13 @@ def publish(entity, product_type: str, source_files, comment: str = "",
     version = next_version(entity, product_type, bump)
     if _prism(entity):
         return _publish_prism(entity, product_type, sources, version, comment, user, main)
-    names = [publish_filename(s.name, version.minor) for s in sources]
+    digits = _convention(entity).digits
+    names = [publish_filename(s.name, version.minor, digits) for s in sources]
     if len(set(names)) != len(names):
         dupes = sorted({n for n in names if names.count(n) > 1})
         raise PublishError(
             f"Two source files would publish under the same name: {dupes}")
-    version_dir = _major_dir(product_dir, version.major)
+    version_dir = _major_dir(product_dir, version.major, digits[0])
     version_dir.mkdir(parents=True, exist_ok=True)
 
     copied: list[Path] = []
@@ -527,6 +548,7 @@ def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]
         product_dirs = [d for d in sorted(export_root.iterdir(), key=lambda p: p.name) if d.is_dir()]
 
     results: list[PublishInfo] = []
+    conv = _convention(entity)               # its versions carry the project's digits
     if _prism(entity):
         results = _list_publishes_prism(product_dirs)
         product_dirs = []
@@ -545,7 +567,7 @@ def list_publishes(entity, product_type: str | None = None) -> list[PublishInfo]
                 results.append(
                     PublishInfo(
                         product_type=ptype,
-                        version=Version(major, minor),
+                        version=conv.version(Version(major, minor)),
                         path=version_dir,
                         files=files,
                         date=_resolve_date(entry, version_dir, files),
