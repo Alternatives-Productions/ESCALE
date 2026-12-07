@@ -36,17 +36,33 @@ Three rules keep a change safe:
   ``convention_history``).
 
 With nothing changed, every function here hands over to ``naming.py``: the
-default behaviour is THE PROTOCOL's, to the letter. No Qt here.
+default behaviour is THE PROTOCOL's, to the letter.
+
+**The studio's default.** A studio decides its names once: the convention
+of a project can be made *the studio default* (:func:`save_studio_default`),
+and every new project then starts with it (:func:`new_project_config`) —
+which is the right moment, since the asset and shot patterns lock with the
+first asset. The default is kept in one small YAML file that a studio puts
+on a share and points every computer at (``$ESCALE_STUDIO_CONVENTION``, or
+the user preference ``studio_convention_file``); with no file set, it is
+kept in the user's own settings, for this computer only. No Qt here.
 """
 
 from __future__ import annotations
 
 import copy
 import json
+import logging
+import os
 import re
+from pathlib import Path
+
+import yaml
 
 from escale.core import naming
 from escale.core.exceptions import NamingError
+
+log = logging.getLogger(__name__)
 
 CONFIG_KEY = "convention"
 HISTORY_KEY = "convention_history"
@@ -865,3 +881,152 @@ def remove_category(project, code: str) -> None:
         (project.assets_root / folder).rmdir()         # only when empty
     except OSError:
         pass
+
+
+# -- the studio's default: what new projects start with ---------------------------------
+
+STUDIO_ENV = "ESCALE_STUDIO_CONVENTION"      # the studio file, set for everybody
+STUDIO_PREF = "studio_convention_file"       # the same, in a user's preferences
+STUDIO_KEY = "studio_convention"             # user settings: the default of this computer
+STUDIO_HEADER = ("# ESCALE - the studio's naming convention: the names new projects start "
+                 "with.\n# Written by ESCALE (Settings > Project > Naming convention > "
+                 "Make it the studio default).\n")
+
+
+def snapshot(project) -> dict:
+    """The names of *project*, in the form given to other projects: what it
+    changed from THE PROTOCOL, its categories and their folders."""
+    conv = for_project(project)
+    folders = project.config.get(CATEGORY_FOLDERS_KEY, {}) or {}
+    return {CONFIG_KEY: diff(conv.data),
+            CATEGORIES_KEY: list(conv.categories),
+            CATEGORY_FOLDERS_KEY: {code: str(folders.get(code, code))
+                                   for code in conv.categories}}
+
+
+def _clean(raw) -> dict:
+    """A default as read from a file or the settings, checked: ``{}`` when
+    there is none or when it would not work (a hand-edited file)."""
+    if not isinstance(raw, dict):
+        return {}
+    data = raw.get(CONFIG_KEY) if isinstance(raw.get(CONFIG_KEY), dict) else {}
+    categories = [str(c) for c in raw.get(CATEGORIES_KEY) or [] if str(c).strip()]
+    folders = raw.get(CATEGORY_FOLDERS_KEY)
+    folders = {str(k): str(v) for k, v in folders.items()} if isinstance(folders, dict) else {}
+    if not data and not categories:
+        return {}
+    problems = check(data, categories or None)
+    if problems:
+        log.warning("the studio naming convention is ignored: %s",
+                    next(iter(problems.values()))[0])
+        return {}
+    stored = diff(_merge(DEFAULTS, data))
+    if not stored and (not categories or categories == list(naming.ASSET_CATEGORIES)):
+        return {}                                  # THE PROTOCOL itself: nothing to apply
+    out = {CONFIG_KEY: stored}
+    if categories:
+        out[CATEGORIES_KEY] = categories
+        out[CATEGORY_FOLDERS_KEY] = {code: folders.get(code, code) for code in categories}
+    return out
+
+
+def studio_file(settings: dict | None = None, env=None) -> Path | None:
+    """The studio's convention file, when one is set: the environment
+    first (set once for every computer), then the user's preference."""
+    env = os.environ if env is None else env
+    named = str(env.get(STUDIO_ENV, "") or "").strip()
+    if not named and settings is not None:
+        named = str((settings.get("preferences") or {}).get(STUDIO_PREF, "") or "").strip()
+    return Path(named).expanduser() if named else None
+
+
+def _settings(settings):
+    if settings is None:
+        from escale.core import user_settings
+
+        return user_settings.load()
+    return settings
+
+
+def studio_default(settings: dict | None = None, env=None) -> dict:
+    """The studio's default convention — ``{}`` when there is none (new
+    projects are then THE PROTOCOL's). Read from the studio file when one
+    is set, else from the user's own settings."""
+    settings = _settings(settings)
+    path = studio_file(settings, env)
+    if path is not None:
+        try:
+            return _clean(yaml.safe_load(path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return {}
+        except (OSError, yaml.YAMLError) as exc:
+            log.warning("the studio naming convention %s cannot be read: %s", path, exc)
+            return {}
+    return _clean(settings.get(STUDIO_KEY))
+
+
+def studio_place(settings: dict | None = None, env=None) -> str:
+    """Where the studio default is kept, in words."""
+    path = studio_file(_settings(settings), env)
+    return str(path) if path is not None else "this computer"
+
+
+def save_studio_default(default: dict | None, settings: dict | None = None,
+                        env=None) -> str:
+    """Make *default* (a :func:`snapshot`) what new projects start with —
+    ``None`` or THE PROTOCOL's own clears it. Written to the studio file
+    when one is set (everybody who points at it follows), else to the
+    user's settings. Returns where it was kept. Raises
+    :class:`ConventionError` when the file cannot be written."""
+    from escale.core import user_settings
+
+    settings = _settings(settings)
+    cleaned = _clean(default) if default else {}
+    path = studio_file(settings, env)
+    if path is not None:
+        try:
+            if cleaned:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(path.name + ".part")
+                tmp.write_text(STUDIO_HEADER + yaml.safe_dump(
+                    cleaned, sort_keys=False, allow_unicode=True), encoding="utf-8")
+                os.replace(tmp, path)
+            elif path.exists():
+                path.unlink()
+        except OSError as exc:
+            raise ConventionError(f"The studio file could not be written: {exc}") from exc
+        return str(path)
+    if cleaned:
+        settings[STUDIO_KEY] = cleaned
+    else:
+        settings.pop(STUDIO_KEY, None)
+    user_settings.save(settings)
+    return "this computer"
+
+
+def is_studio_default(project, settings: dict | None = None, env=None) -> bool:
+    """True when *project* is named exactly as new projects will be."""
+    return _clean(snapshot(project)) == studio_default(settings, env)
+
+
+def new_project_config(config: dict, default: dict | None = None,
+                       settings: dict | None = None) -> bool:
+    """Give a project that is being created the studio's names: write the
+    default into its *config* (before the folders are made, so the
+    category folders are the studio's). Returns whether there was one."""
+    default = studio_default(settings) if default is None else _clean(default)
+    if not default:
+        return False
+    if default.get(CONFIG_KEY):
+        config[CONFIG_KEY] = copy.deepcopy(default[CONFIG_KEY])
+    categories = default.get(CATEGORIES_KEY)
+    if categories:
+        wanted = default.get(CATEGORY_FOLDERS_KEY) or {}
+        current = config.get(CATEGORY_FOLDERS_KEY)
+        current = dict(current) if isinstance(current, dict) else {}
+        config[CATEGORIES_KEY] = list(categories)
+        # a folder the layout already names for a category stays; the others
+        # come from the studio's default
+        config[CATEGORY_FOLDERS_KEY] = {
+            code: current.get(code) or wanted.get(code, code) for code in categories}
+    return True

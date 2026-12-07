@@ -364,6 +364,10 @@ def build(project=None) -> dict:
             "Formats: " + " ".join(f"`{e}`" for e in naming.TEXTURE_EXTENSIONS)
             + ". 8-bit by default, **32-bit for "
             + ", ".join(f"`{t}`" for t in naming.HIGH_BIT_TEXTURE_TYPES) + "**.",
+            "**Convert for the render engine when you can.** A renderer reads its own "
+            "texture format faster than a raw `.exr` or `.tif`: `.tex` for RenderMan, "
+            "`.rat` for Karma. Keep the `.exr` or `.tif` as the source, and convert it "
+            "when that is doable.",
             "The UDIM tile sits between dots before the extension: `…_ACEScg.1001.tif`. A "
             "map without tiles has none.",
             "The **color space is in the name** (`ACEScg`, `raw`, `sRGB`), so tools can set "

@@ -11,8 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-# id: (label, extensions) — THE PROTOCOL's software list (see the Protocol
-# tab, "Software & file types"). Order = display order.
+# id: (label, extensions) — THE PROTOCOL's software list (shown on the naming
+# convention page, chapter "Scene files"). Order = display order.
 DCC_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "houdini": ("Houdini", (".hip", ".hipnc", ".hiplc", ".hda", ".hdanc", ".hdalc")),
     "maya": ("Maya", (".ma", ".mb")),

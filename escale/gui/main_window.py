@@ -62,9 +62,8 @@ from escale.gui.inspector import Inspector
 from escale.gui.media_page import MediaPage
 from escale.gui.plugin_menu import PluginPopover
 from escale.gui.plugins_page import PluginsPage
-from escale.gui.protocol_page import ProtocolPage
 from escale.gui.settings_page import SettingsPage
-from escale.gui.sidebar import SHOW_PROTOCOL, Sidebar
+from escale.gui.sidebar import Sidebar
 from escale.gui.viewmodel import ProjectVM, product_format
 from escale.gui import keys, motion, theme
 from escale.gui.widgets import (IconButton, PanelGrip, Toast, TopTabs, btn, fit_to_screen,
@@ -75,7 +74,7 @@ log = logging.getLogger(__name__)
 
 _TITLES = {
     "production": "Production", "export": "Export", "media": "Media",
-    "protocol": "Protocol", "plugins": "Plugins", "settings": "Settings",
+    "plugins": "Plugins", "settings": "Settings",
 }
 
 # what a message that says nothing of its kind most likely is: a failure must
@@ -85,7 +84,7 @@ _FAILED = re.compile(
     r"\b(fail(ed|s|ure)?|cannot|can't|could not|couldn't|unable|not found|not reachable|"
     r"error|refused|denied|invalid|crash(ed)?)\b", re.IGNORECASE)
 _REMARK = re.compile(r"^(pick |choose |drop |nothing |import lands)", re.IGNORECASE)
-_PAGE_ICONS = {"settings": "gear", "plugins": "plug", "protocol": "book"}
+_PAGE_ICONS = {"settings": "gear", "plugins": "plug"}
 
 _updates_told = False       # the update message is shown once per launch
 
@@ -249,11 +248,6 @@ class MainWindow(QMainWindow):
         self.media_page.publish_requested.connect(self.publish_media)
         self.media_page.files_dropped.connect(self.publish_media_files)
         self._add_page("media", self.media_page)
-
-        self.protocol_page = None
-        if SHOW_PROTOCOL:                 # hidden for now: see sidebar.SHOW_PROTOCOL
-            self.protocol_page = ProtocolPage(self)
-            self._add_page("protocol", self.protocol_page)
 
         self.plugins_page = PluginsPage(self)
         self._add_page("plugins", self.plugins_page)

@@ -94,6 +94,15 @@ class ConventionSection(QWidget):
         self.web.setToolTip("The whole convention of this project, to read, share or print")
         self.web.clicked.connect(self.open_page)
         head.addWidget(self.web)
+        same = core_convention.is_studio_default(self.project, self.win.user_settings)
+        self.studio = btn("Studio default" if same else "Make it the studio default",
+                          sm=True, ghost=True)
+        self.studio.setEnabled(not same and not doc["prism"])
+        self.studio.setToolTip(
+            "New projects already start with these names" if same
+            else "New projects will start with this project's names")
+        self.studio.clicked.connect(self.make_studio_default)
+        head.addWidget(self.studio)
         self.reset = btn("THE PROTOCOL's names", "refresh", sm=True, ghost=True)
         self.reset.setToolTip("Put every rule that can still change back to THE PROTOCOL")
         self.reset.setVisible(any(r in doc["changed"] for r in EDITABLE) and not doc["prism"])
@@ -236,6 +245,21 @@ class ConventionSection(QWidget):
                 for rule in core_convention.RULES}
         self._save(data)
 
+    def make_studio_default(self) -> None:
+        """This project's names become what new projects start with."""
+        settings = self.win.user_settings
+        dialog = StudioDefaultDialog(self.win, self.project, settings)
+        if not dialog.exec():
+            return
+        try:
+            where = core_convention.save_studio_default(
+                core_convention.snapshot(self.project), settings)
+        except ConventionError as exc:
+            self.win.toast_error(str(exc))
+            return
+        self.win.toast(f"New projects will start with these names · kept in {where}")
+        self.rebuild()
+
     def add_category(self) -> None:
         if not self._warned():
             return
@@ -293,6 +317,56 @@ class ConventionWarning(Modal):
         cancel.clicked.connect(self.reject)
         self.foot.addWidget(cancel)
         self.go = btn("I understand, change it", accent=True)
+        self.go.clicked.connect(self.accept)
+        self.foot.addWidget(self.go)
+
+
+class StudioDefaultDialog(Modal):
+    """Before a project's names become the studio's: what will be given to
+    new projects, and where it is kept."""
+
+    enter_accepts = False
+
+    def __init__(self, parent, project, settings: dict):
+        super().__init__(parent, "Make it the studio default",
+                         eyebrow=getattr(project, "name", ""), wide=True)
+        doc = convention_doc.build(project)
+        protocol = doc["protocol"]
+        lead = label(
+            "New projects will start with THE PROTOCOL's own names again."
+            if protocol else
+            "New projects will start with the names of this project. Projects that "
+            "already exist do not change.")
+        lead.setWordWrap(True)
+        self.body.addWidget(lead)
+        if not protocol:
+            for key in EDITABLE:
+                rule = doc["rules"][key]
+                row = QHBoxLayout()
+                row.setSpacing(12)
+                name = label(rule["title"], "dim")
+                name.setFixedWidth(170)
+                row.addWidget(name)
+                row.addWidget(_mono(rule["pattern"], theme.FS_MD, theme.INK), 1)
+                host = QWidget()
+                host.setLayout(row)
+                self.body.addWidget(host)
+            cats = label("Categories   " + "  ".join(project.convention.categories), "dim")
+            cats.setWordWrap(True)
+            self.body.addWidget(cats)
+        place = core_convention.studio_place(settings)
+        shared = place != "this computer"
+        self.where = label(
+            f"Kept in {place}: every computer that points at this file follows."
+            if shared else
+            "Kept on this computer only. To share it with the studio, set a file in "
+            "Settings → User → Preferences → Studio convention file first.", "faint small")
+        self.where.setWordWrap(True)
+        self.body.addWidget(self.where)
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.go = btn("Make it the default", accent=True)
         self.go.clicked.connect(self.accept)
         self.foot.addWidget(self.go)
 

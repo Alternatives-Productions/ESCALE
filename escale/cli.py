@@ -3,7 +3,7 @@
 Examples
 --------
     escale gui [--project PATH]
-    escale create-project --name ADEPT --abbr ADP --root D:/Projects/ADEPT
+    escale create-project --name ADEPT --abbr ADP --root D:/Projects/ADEPT [--protocol-names]
     escale create-asset  --project PATH --category char --name spaceMarine
     escale create-shot   --project PATH --sequence 10 --shot 10
     escale list-assets   --project PATH [--category char]
@@ -39,6 +39,9 @@ def _build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--name", required=True)
     cp.add_argument("--abbr", required=True, help="project abbreviation (3 letters or more, e.g. ADP)")
     cp.add_argument("--root", required=True, help="Project root folder to create")
+    cp.add_argument("--protocol-names", action="store_true",
+                    help="THE PROTOCOL's own names, even when the studio has a default "
+                         "naming convention")
 
     ca = sub.add_parser("create-asset", help="Create an asset")
     ca.add_argument("--project", required=True)
@@ -82,8 +85,15 @@ def main(argv: list[str] | None = None) -> int:
             return launch(args.project, verbose=args.verbose or None)
 
         if args.command == "create-project":
-            project = Project.create(Path(args.root), args.name, args.abbr)
+            from escale.core import convention
+            from escale.core.config import Config
+
+            config = Config.get_default_config()
+            studio = False if args.protocol_names else convention.new_project_config(config)
+            project = Project.create(Path(args.root), args.name, args.abbr, config=config)
             print(f"Created project '{project.name}' [{project.abbreviation}] at {project.root}")
+            if studio:
+                print(f"  names: the studio's convention ({convention.studio_place()})")
             return 0
 
         if args.command == "create-asset":

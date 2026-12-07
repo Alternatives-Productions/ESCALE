@@ -238,3 +238,88 @@ def test_open_as_a_web_page(win, monkeypatch, tmp_path):
     section.open_page()
     page = tmp_path / "cache" / "escale" / "convention" / "naming_convention_ADEPT.html"
     assert page.is_file() and opened and opened[0].toLocalFile() == str(page)
+
+
+# -- the studio default, the Protocol tab gone, the texture reminder -----------------------
+
+def test_the_command_line_creates_with_the_studio_names(project, tmp_path, monkeypatch, capsys):
+    from escale import cli
+
+    monkeypatch.setenv("ESCALE_USER_CONFIG", str(tmp_path / "user.yaml"))
+    monkeypatch.delenv(convention.STUDIO_ENV, raising=False)
+    convention.save(project, {"scene": {"template": "$ENTITY-$TASK"}})
+    convention.save_studio_default(convention.snapshot(project))
+    assert cli.main(["create-project", "--name", "Beta", "--abbr", "BET",
+                     "--root", str(tmp_path / "BETA")]) == 0
+    assert "names: the studio's convention (this computer)" in capsys.readouterr().out
+    assert Project.load(tmp_path / "BETA").convention.scene_template == "$ENTITY-$TASK"
+    assert cli.main(["create-project", "--name", "Gamma", "--abbr", "GAM",
+                     "--root", str(tmp_path / "GAMMA"), "--protocol-names"]) == 0
+    assert "studio" not in capsys.readouterr().out
+    assert Project.load(tmp_path / "GAMMA").convention.is_protocol
+
+
+def test_the_page_reminds_to_convert_textures(project):
+    texts = str(convention_doc.build(project))
+    assert "Convert for the render engine when you can" in texts
+    assert "`.tex` for RenderMan" in texts and "`.rat` for Karma" in texts
+
+
+def test_the_protocol_tab_is_gone():
+    import importlib.util
+
+    assert importlib.util.find_spec("escale.core.protocol") is None
+    assert importlib.util.find_spec("escale.gui.protocol_page") is None
+    from escale.core import user_settings
+
+    prefs = user_settings.defaults()["preferences"]
+    assert "protocol_dir" not in prefs and prefs["studio_convention_file"] == ""
+
+
+def test_make_it_the_studio_default_from_settings(win, monkeypatch):
+    from escale.gui import convention_section as cs
+
+    monkeypatch.delenv(convention.STUDIO_ENV, raising=False)
+    assert "protocol" not in win.pages                       # no such page any more
+    section = _section(win)
+    project = win.pvm.project
+    assert section.studio.text() == "Studio default" and not section.studio.isEnabled()
+    assert section._save({"scene": {"template": "$ENTITY-$TASK"}})
+    assert section.studio.text() == "Make it the studio default"
+    assert section.studio.isEnabled()
+    dialog = cs.StudioDefaultDialog(win, project, win.user_settings)
+    assert not dialog.enter_accepts and "this computer only" in dialog.where.text()
+    monkeypatch.setattr(cs.StudioDefaultDialog, "exec", lambda self: False)
+    section.make_studio_default()
+    assert convention.studio_default(win.user_settings) == {}             # cancelled
+    monkeypatch.setattr(cs.StudioDefaultDialog, "exec", lambda self: True)
+    section.make_studio_default()
+    assert convention.studio_default(win.user_settings)[convention.CONFIG_KEY] == {
+        "scene": {"template": "$ENTITY-$TASK"}}
+    assert section.studio.text() == "Studio default" and not section.studio.isEnabled()
+
+    # Settings > User > Preferences: where the studio's file is set
+    win.settings_page.show_section("user", "prefs")
+    win.settings_page.studio_file.setText("/share/pipeline/escale_convention.yaml")
+    assert win.settings_page._user["preferences"]["studio_convention_file"] == \
+        "/share/pipeline/escale_convention.yaml"
+
+
+def test_new_project_offers_the_studio_names_only_when_there_are_some(win):
+    from escale.gui.dialogs import NewProjectDialog
+
+    plain = NewProjectDialog(win, "/tmp")
+    assert plain.names is None
+    plain.name.setText("Beta")
+    plain.abbr.setText("BET")
+    plain._create()
+    assert plain.result_data["names"] == "protocol"
+    studio = NewProjectDialog(win, "/tmp", studio_names=True)
+    assert studio.names.value() == "studio"
+    studio.name.setText("Beta")
+    studio.abbr.setText("BET")
+    studio._create()
+    assert studio.result_data["names"] == "studio"
+    studio.names.set_value("protocol")
+    studio._create()
+    assert studio.result_data["names"] == "protocol"

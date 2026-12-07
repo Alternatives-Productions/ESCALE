@@ -26,11 +26,6 @@ PAGES_HEAD = [
     ("export", "box", "Export"),
     ("media", "film", "Media"),
 ]
-# The Protocol page is hidden for now (decided 2026-11-29): its code stays,
-# turn this to True to bring its button and page back.
-SHOW_PROTOCOL = False
-
-PAGES_TAIL = [("protocol", "book", "Protocol")] if SHOW_PROTOCOL else []
 
 
 class NavItem(QPushButton):
@@ -393,7 +388,7 @@ class Sidebar(QWidget):
         self._nav_items = {}
         # Production / Export / Media are tabs in the top bar; this group is
         # the plugins' own pages
-        pages = self._plugin_pages + PAGES_TAIL
+        pages = list(self._plugin_pages)
         for pid, icon_name, text in pages:
             item = NavItem(icon_name, text)
             item.clicked.connect(lambda _=False, p=pid: self.page_selected.emit(p))

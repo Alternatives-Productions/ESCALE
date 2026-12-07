@@ -414,12 +414,19 @@ class Landing(QWidget):
         recents = core_user.load().get("recent_projects", [])
         default_root = str(Path(str(recents[0]["root"])).parent) if recents \
             else str(Path.home())
-        my_layout = core_user.load().get("layout") or None
-        dlg = NewProjectDialog(self, default_root, layout=my_layout)
+        from escale.core import convention as core_convention
+
+        settings = core_user.load()
+        my_layout = settings.get("layout") or None
+        studio = core_convention.studio_default(settings)
+        dlg = NewProjectDialog(self, default_root, layout=my_layout,
+                               studio_names=bool(studio))
         if not dlg.exec() or dlg.result_data is None:
             return
         d = dlg.result_data
         cfg = core_layout.with_layout(Config.get_default_config(), d["layout"])
+        if studio and d.get("names") == "studio":
+            core_convention.new_project_config(cfg, studio)
         try:
             project = Project.create(Path(d["root"]) / d["name"],
                                      d["name"], d["abbr"], config=cfg)

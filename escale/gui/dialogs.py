@@ -787,10 +787,12 @@ class NewProjectDialog(Modal):
         editor = getattr(self, "editor", None)
         return not (editor is not None and focus is not None and editor.isAncestorOf(focus))
 
-    def __init__(self, parent, default_root: str = "", layout: dict | None = None):
+    def __init__(self, parent, default_root: str = "", layout: dict | None = None,
+                 studio_names: bool = False):
         super().__init__(parent, "New Project", "Project", wide=True)
         self.editor = None                       # built below (see enter_allowed)
         self.result_data = None
+        self.names = None                        # only when the studio has its own names
         self._own_layout = bool(layout)          # the user's saved default, not PROTOCOL's
         self._start_layout = layout or core_layout.default_layout()
         grid = QHBoxLayout()
@@ -855,6 +857,13 @@ class NewProjectDialog(Modal):
         fl.addWidget(self.editor)             # no scroll of its own: the dialog's body scrolls
         self._folders.hide()
         self.body.addWidget(self._folders)
+        if studio_names:
+            # the studio decided its names once (Settings → Project → Naming
+            # convention): a new project starts with them, unless told otherwise
+            self.names = PillRow([("studio", "The studio's", None),
+                                  ("protocol", "THE PROTOCOL's", None)], "studio")
+            self.body.addWidget(field("Names", self.names, "how assets, shots and files "
+                                                           "are named"))
         self._problems = label("", "small")
         self._problems.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         self._problems.setWordWrap(True)
@@ -931,7 +940,8 @@ class NewProjectDialog(Modal):
 
     def _create(self) -> None:
         self.result_data = {"name": self.name.text(), "abbr": self.abbr.text(),
-                            "root": self.root.text(), "layout": self.editor.current()}
+                            "root": self.root.text(), "layout": self.editor.current(),
+                            "names": self.names.value() if self.names else "protocol"}
         self.accept()
 
 

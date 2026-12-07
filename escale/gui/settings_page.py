@@ -520,22 +520,25 @@ class SettingsPage(QWidget):
                              "a newer ESCALE, or a newer version of a plugin that is on"))
         self._content.addLayout(sec)
 
-        sec = _section("Protocol tab")
-        hint = label("A folder of Markdown notes (your vault's conventions) to show "
-                     "on the Protocol tab instead of the built-in copy. Sub-folders "
-                     "are chapters; a leading number orders them.", "dim")
+        sec = _section("Studio")
+        hint = label("The studio's naming convention is what new projects start with. "
+                     "Put its file on a share and point every computer of the studio at "
+                     "it: projects made anywhere get the same names. It is written from "
+                     "Project → Naming convention → Make it the studio default.", "dim")
         hint.setWordWrap(True)
         sec.addWidget(hint)
         row = QHBoxLayout()
         row.setSpacing(8)
-        folder = line_edit("built-in notes", mono=True,
-                           text=str(prefs.get("protocol_dir", "") or ""))
-        folder.textChanged.connect(lambda t: prefs.update(protocol_dir=t.strip()))
-        row.addWidget(folder, 1)
+        self.studio_file = line_edit("kept on this computer", mono=True,
+                                     text=str(prefs.get("studio_convention_file", "") or ""))
+        self.studio_file.textChanged.connect(
+            lambda t: prefs.update(studio_convention_file=t.strip()))
+        row.addWidget(self.studio_file, 1)
         browse = btn("Browse…", sm=True)
-        browse.clicked.connect(lambda _=False, e=folder: self._browse_dir(e))
+        browse.clicked.connect(lambda _=False, e=self.studio_file: self._browse_file(e))
         row.addWidget(browse)
-        sec.addWidget(_field("Protocol folder", self._wrap(row), "blank = built-in"))
+        sec.addWidget(_field("Studio convention file", self._wrap(row),
+                             "blank = this computer only"))
         self._content.addLayout(sec)
 
     def _render_hotkeys(self) -> None:
@@ -551,9 +554,13 @@ class SettingsPage(QWidget):
         keys.hotkey_rows(sec, self.win)
         self._content.addLayout(sec)
 
-    def _browse_dir(self, edit) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Protocol notes folder",
-                                                edit.text() or str(Path.home()))
+    def _browse_file(self, edit) -> None:
+        """Pick the studio's convention file — one that exists, or the name
+        of the one to write."""
+        path, _kind = QFileDialog.getSaveFileName(
+            self, "Studio convention file",
+            edit.text() or str(Path.home() / "escale_convention.yaml"),
+            "YAML (*.yaml *.yml)", options=QFileDialog.Option.DontConfirmOverwrite)
         if path:
             edit.setText(path)
 
