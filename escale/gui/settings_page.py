@@ -386,7 +386,17 @@ class SettingsPage(QWidget):
         while the page scrolls, the one being read lit."""
         if self._chapters_box is None or self.convention is None:
             return
+        starts = self.convention.parts()
         for anchor, title in self.convention.chapters():
+            if anchor in starts or anchor == "changing":
+                # the chapters are grouped by part: naming, statuses, folders
+                self._chapters_box.addSpacing(6)
+            if anchor in starts:
+                group = label(starts[anchor].upper(), "faint small")
+                group.setStyleSheet(
+                    f"color: {theme.FAINT}; font-size: {theme.FS_XS}px; font-weight: 700;"
+                    "letter-spacing: 1px; margin-left: 28px;")
+                self._chapters_box.addWidget(group)
             link = ChapterLink(title)
             link.clicked.connect(lambda _=False, a=anchor: self.convention.jump(a))
             self.chapter_links[anchor] = link

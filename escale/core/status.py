@@ -53,6 +53,8 @@ INACTIVE = frozenset({"todo", "ready", "omit"})
 _WEIGHT = {"todo": 0.0, "ready": 0.0, "wip": 0.5, "review": 0.75,
            "retake": 0.5, "cbb": 1.0, "done": 1.0}
 
+WEIGHTS = _WEIGHT                  # read by the PROTOCOL page (core/protocol_doc.py)
+
 # Values written by earlier versions of ESCALE.
 _LEGACY = {"empty": "todo"}
 

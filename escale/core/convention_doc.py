@@ -1,4 +1,8 @@
-"""The naming convention, written out — the reference people read.
+"""THE PROTOCOL of a project, written out — the reference people read.
+
+The naming convention is written here; the chapters that follow it on the
+same page (the software files, the task statuses, the folder hierarchy)
+come from ``protocol_doc.py``.
 
 :func:`build` turns a project's convention (``core/convention.py``) into a
 small document: chapters, each a list of blocks (a paragraph, a rule with
@@ -24,7 +28,11 @@ A block is a ``(kind, value)`` pair:
 ``examples``  ``[(name, what it is), ...]``
 ``path``    where it lives on disk
 ``note``    a paragraph set apart
+``tree``    a folder tree: ``{"caption", "rows": [(depth, name, what)]}``
 ==========  ==============================================================
+
+Every chapter says which ``part`` of THE PROTOCOL it belongs to
+(``protocol_doc.PARTS``): the readers group their lists of chapters by it.
 
 A rule's ``state`` says whether it can be changed: ``editable``,
 ``locked`` (it could be, but names already carry it — ``why`` says so),
@@ -35,7 +43,7 @@ studio that ESCALE does not check). No Qt here.
 from __future__ import annotations
 
 from escale.core import convention as core_convention
-from escale.core import filetypes, media, naming, textures
+from escale.core import media, naming, protocol_doc, textures
 from escale.core.convention import TOKEN_MEANING, TOKEN_WORDS
 # members, not the module: ``from escale.core import publish`` is a function
 from escale.core.publish import (ASSET_PRODUCTS, SHOT_PRODUCTS, custom_products,
@@ -48,6 +56,8 @@ STATE_TEXT = {
     "reference": "Reference only",
 }
 WHERE_TO_EDIT = "ESCALE › Settings › Project › Naming convention"
+# What the page is called: it holds the three parts of THE PROTOCOL.
+TITLE = "Naming, statuses and folders"
 
 CATEGORY_MEANING = {
     "char": ("Character", "Intended for rigging and animation"),
@@ -56,20 +66,6 @@ CATEGORY_MEANING = {
     "clus": ("Cluster", "A group of env assets kept together for convenience"),
     "lib": ("Library", "Bank assets (scans, kits, plant libraries)"),
 }
-SOFTWARE_USE = {
-    "houdini": "Scene building (Solaris), FX, lookdev, rendering",
-    "maya": "Modeling, rigging, animation",
-    "blender": "Modeling, sculpt, previs",
-    "max": "Modeling",
-    "mari": "Texture painting",
-    "painter": "Texture painting",
-    "designer": "Procedural materials",
-    "instamat": "Procedural materials",
-    "photoshop": "Textures, matte painting, concept",
-    "nuke": "Compositing",
-    "resolve": "Grading, conform, delivery",
-}
-
 
 def _words(tokens) -> list:
     return [(TOKEN_WORDS[t], TOKEN_MEANING[t]) for t in tokens]
@@ -271,8 +267,6 @@ def build(project=None) -> dict:
         ("note", f"`{seq_b}` is the next sequence."),
     ]
 
-    software_rows = [[label, " ".join(f"`{e}`" for e in exts), SOFTWARE_USE.get(key, "")]
-                     for key, (label, exts) in filetypes.DCC_TYPES.items()]
     scenes = [
         ("rule", rules["scene"]),
         ("list", [
@@ -286,14 +280,10 @@ def build(project=None) -> dict:
                       (conv.scene_filename(ex["shot"], "animation", "main",
                                            naming.Version(1, 1), ".hip"), "a shot's scene")]),
         ("path", f"<asset or shot>/{scenefiles}/<department>/<task>/"),
-        ("p", "**Software files.** A task folder holds work files only. ESCALE lists a file "
-              "there only if it belongs to one of these softwares. **A scene file put there "
-              "by hand is renamed by the rule**, as the next version of the task, the next "
-              "time ESCALE reads the folder; the name it came with is kept in its comment. "
-              "A digital asset (`.hda`, `.sbsar`) keeps its name and is listed without a "
-              "version."),
-        ("table", {"head": ["Software", "Files", "Used for"], "rows": software_rows,
-                   "mono": [], "caption": "The softwares THE PROTOCOL is built on"}),
+        ("p", "**Software files.** A task folder holds work files only, of the softwares "
+              "listed in the chapter *Software files*. **A scene file put there by hand is "
+              "renamed by the rule**, as the next version of the task, the next time "
+              "ESCALE reads the folder; the name it came with is kept in its comment."),
     ]
 
     old_way = [f"`v0003` as `{v(3, 0)}`", f"the short-lived `v2.0.1` as `{v(2, 0)}`"]
@@ -470,7 +460,7 @@ def build(project=None) -> dict:
                  ".tiff` are listed; numbered frames are grouped as one render."),
     ]
 
-    chapters = [
+    naming_chapters = [
         {"id": "general", "title": "General rules", "blocks": general},
         {"id": "assets", "title": "Assets", "blocks": assets},
         {"id": "shots", "title": "Shots", "blocks": shots},
@@ -482,6 +472,15 @@ def build(project=None) -> dict:
         {"id": "hdas", "title": "HDAs", "blocks": hdas},
         {"id": "renders", "title": "Renders and media", "blocks": render_blocks},
     ]
+    for chapter in naming_chapters:
+        chapter["part"] = protocol_doc.PART_NAMING
+    # the rest of THE PROTOCOL, from the code too: software files, statuses, folders
+    chapters = naming_chapters + protocol_doc.chapters(
+        project, {**ex, "shot_scene": conv.scene_filename(
+            ex["shot"] or "shot", "animation", "main", naming.Version(1, 1), ".hip")},
+        (major_d, counter_d))
+    parts = [{"title": title, "chapters": [c["id"] for c in chapters if c["part"] == title]}
+             for title in protocol_doc.PARTS]
 
     changed = [rule for rule in core_convention.RULES
                if conv.data[rule] != core_convention.DEFAULTS[rule]]
@@ -490,23 +489,24 @@ def build(project=None) -> dict:
         titles.append("Asset categories")
     if prism:
         eyebrow, lead = "Prism project", (
-            "This project follows Prism's own naming. THE PROTOCOL's convention is shown "
+            "This project follows Prism's own naming and folders. THE PROTOCOL is shown "
             "here for reference.")
     elif conv.is_protocol:
         eyebrow, lead = "THE PROTOCOL", (
-            "How everything is named, from the first asset to the final render — so that "
-            "any file can be understood, and found by a script, from its name alone.")
+            "How everything is named, tracked and filed, from the first asset to the "
+            "final render — so that any file can be understood, and found by a script, "
+            "from its name and its place alone.")
     else:
         eyebrow, lead = "THE PROTOCOL, adapted", (
-            f"How everything is named in {name or 'this project'}. This project changed "
-            "some of THE PROTOCOL's rules; what you read here is what ESCALE writes and "
-            "recognizes in this project.")
+            f"How everything is named, tracked and filed in {name or 'this project'}. "
+            "This project changed some of THE PROTOCOL's naming rules; what you read here "
+            "is what ESCALE writes and recognizes in this project.")
     return {
-        "title": "Naming convention", "eyebrow": eyebrow, "lead": lead,
+        "title": TITLE, "eyebrow": eyebrow, "lead": lead,
         "project": name, "abbreviation": abbr, "prism": prism,
         "protocol": conv.is_protocol, "changed": changed,
         "changed_titles": titles,
-        "glance": glance, "chapters": chapters, "rules": rules,
+        "glance": glance, "chapters": chapters, "parts": parts, "rules": rules,
         "editing": editing(prism),
     }
 
@@ -547,7 +547,8 @@ def summary(project=None) -> str:
     """The convention in a few lines of plain text (the command line)."""
     doc = build(project)
     width = max(len(row["thing"]) for row in doc["glance"])
-    lines = [f"{doc['title']} — {doc['project'] or 'THE PROTOCOL'}"
+    # the names only: the statuses and the folders are read on the page
+    lines = [f"Naming convention — {doc['project'] or 'THE PROTOCOL'}"
              + ("" if doc["protocol"] else "  (changed: " + ", ".join(doc["changed_titles"]) + ")")]
     for row in doc["glance"]:
         lines.append(f"  {row['thing']:<{width}}  {row['pattern']}")
