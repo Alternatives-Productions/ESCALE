@@ -678,7 +678,11 @@ class MediaPage(ListKeys, QWidget):
             self._thumb_jobs.request(src)
 
     def _toggle(self, name: str, open_: bool) -> None:
+        """One click on an identifier's line unfolds it **and selects it**:
+        its panel shows at once."""
         self._open_groups[name] = open_
+        if open_:
+            self.sel_name, self.sel_version, self.sel_header = name, None, None
         self.render_content()
 
     def _filter(self, value: str) -> None:
