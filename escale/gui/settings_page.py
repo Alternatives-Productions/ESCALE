@@ -3,6 +3,7 @@ Project (General / Naming convention / Folder structure / Colour)."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from qtpy.QtCore import Qt, Signal
@@ -287,7 +288,12 @@ class SettingsPage(QWidget):
         row.addWidget(_field("Project name", self._g_name), 1)
         self._g_abbr = line_edit(text=g["abbr"], mono=True)
         self._g_abbr.textChanged.connect(lambda t: g.update(abbr=t.upper()))
-        row.addWidget(_field("Abbreviation", self._g_abbr, "3 caps or more"), 1)
+        # it starts the name of every asset: locked once one exists
+        locked = self.win.pvm.project.abbreviation_locked
+        self._g_abbr.setEnabled(not locked)
+        row.addWidget(_field("Abbreviation", self._g_abbr,
+                             "in every asset's name: locked once an asset exists" if locked
+                             else "3 caps or more"), 1)
         sec.addLayout(row)
         root_row = QHBoxLayout()
         root_row.setSpacing(8)
@@ -655,10 +661,38 @@ class SettingsPage(QWidget):
 
     # ------------------------------------------------------------------
 
+    def general_problem(self) -> str:
+        """Why the General section cannot be saved as it stands ("" when it
+        can): a name or an abbreviation left empty or written wrong, a
+        number that is not one. Only what was changed is judged, so an
+        older project with an unusual value still saves the rest."""
+        g = self._general
+        project = self.win.pvm.project
+        if not str(g["name"]).strip():
+            return "The project needs a name"
+        abbr = str(g["abbr"]).strip().upper()
+        if abbr != str(project.abbreviation or "").upper():
+            if project.abbreviation_locked:
+                return ("The abbreviation is in the name of every asset: it cannot "
+                        "change once an asset exists")
+            if not re.match(r"^[A-Z]{3,}$", abbr):
+                return "The abbreviation is 3 capital letters or more"
+        for key, what in (("w", "The width"), ("h", "The height"), ("start", "The start frame")):
+            try:
+                if int(str(g[key]).strip()) < (0 if key == "start" else 1):
+                    raise ValueError
+            except ValueError:
+                return f"{what} must be a whole number"
+        return ""
+
     def _save(self) -> None:
         problems = core_layout.validate(self._layout) if self._layout else []
         if problems:
             self.toast.emit("Folders: " + problems[0])
+            return
+        problem = self.general_problem()
+        if problem:
+            self.win.toast_error(problem)
             return
         self.win.save_settings(self._general, self._naming, self._user, self._layout)
         self.toast.emit("Settings saved")

@@ -720,7 +720,10 @@ class BrowserPage(ListKeys, QWidget):
         lay.setSpacing(0)
         self.pathbar = PathBar()
         self.pathbar.jumped.connect(self._jump)
+        self.pathbar.searched.connect(self._search)
         lay.addWidget(self.pathbar)
+        self.query = ""         # what the search field keeps of the level in view
+        self._query_level = None   # (entity, department, task) it was typed at
         self.show_all = False   # every file of the folder, not only software files
         self._all_key = None    # (entity, dept, task) the switch was last used in
         self._name_width: int | None = None   # dragged width of the NAME column
@@ -784,9 +787,33 @@ class BrowserPage(ListKeys, QWidget):
         box.toggled.connect(self._toggle_all)
         self._footer_add(box)
 
+    def _search(self, text: str) -> None:
+        """The search field of the path bar: keep the lines of the level in
+        view that hold *text* — a department by its name or one of its
+        tasks', a task by its name, a file by its name, its note or who
+        saved it."""
+        self.query = (text or "").strip().lower()
+        self.render()
+
+    def _matches(self, *texts) -> bool:
+        return not self.query or any(self.query in str(t or "").lower() for t in texts)
+
+    def _no_match(self, host) -> None:
+        host.lay.addWidget(EmptyState(
+            "search", f"Nothing here matches \u201c{self.pathbar.search.text().strip()}\u201d."))
+
     def render(self) -> None:
         win = self.win
         vm = win.entity
+        level = (vm.id if vm is not None else None, win.nav.get("dept"), win.nav.get("task"))
+        if level != self._query_level:
+            # another asset, another folder: what was typed was for the last one
+            self._query_level = level
+            if self.query or self.pathbar.search.text():
+                self.query = ""
+                self.pathbar.search.blockSignals(True)
+                self.pathbar.search.clear()
+                self.pathbar.search.blockSignals(False)
         self._footer_clear()
         self.keys_reset()
         at_files = bool(vm and win.nav.get("task"))
@@ -924,7 +951,10 @@ class BrowserPage(ListKeys, QWidget):
         table = self._table(_FOLDER_COLS)
         sel = self.win.sel
         pad = self.win.pvm.version_padding
-        for dept in vm.dept_order:
+        shown = [d for d in vm.dept_order if self._matches(d, *vm.depts.get(d, {}))]
+        if not shown:
+            self._no_match(host)
+        for dept in shown:
             st = vm.dept_status.get(dept, "todo")
             tasks = vm.depts.get(dept, {})
             versions = [v for vs in tasks.values() for v in vs]
@@ -1281,8 +1311,11 @@ class BrowserPage(ListKeys, QWidget):
             return host
         table = self._table(_FOLDER_COLS)
         pad = self.win.pvm.version_padding
+        if not any(self._matches(task) for task in tasks):
+            self._no_match(host)
         for task, versions in tasks.items():
-            self._add_task(table, vm, dept, task, versions, pad)
+            if self._matches(task):
+                self._add_task(table, vm, dept, task, versions, pad)
         host.lay.addWidget(table)
         host.lay.addStretch(1)
         self._add_row("Add task", lambda: self._request_task(dept))
@@ -1295,7 +1328,20 @@ class BrowserPage(ListKeys, QWidget):
         file with *All files* — versioned ones first, newest on top; names
         outside PROTOCOL dimmed. Files carry no status: the task does."""
         files = list(reversed(vm.files_for(dept, task, everything=self.show_all)))
+        everything = len(files)
+        if self.query:
+            files = [f for f in files
+                     if self._matches(getattr(f, "filename", ""), getattr(f, "comment", ""),
+                                      getattr(f, "user", ""))]
         versions = [f for f in files if f.conforms]
+        if self.query and everything and not files:
+            host = LevelHost()
+            self._level_menu(host, self._files_items(vm, dept, task))
+            self._no_match(host)
+            host.lay.addStretch(1)
+            self._all_files_switch()
+            self._files_more(vm, dept, task)
+            return host
         if self.win.view == "grid":
             # the grid folds the same way: one card per software (its latest
             # version) unless "Older versions" is ticked in the footer
