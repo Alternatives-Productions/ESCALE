@@ -52,13 +52,26 @@ def test_package_is_written_in_every_pref_folder_and_removed(tmp_path):
     assert "$" not in written[0].read_text() and "\\" not in written[0].read_text()
     panel = (generated / "python_panels" / "azoth.pypanel").read_text()
     assert 'interface name="azoth"' in panel and "def onCreateInterface():" in panel
-    menu = (generated / "MainMenuCommon.xml").read_text()
-    assert '<subMenu id="azoth_menu">' in menu and "open_in_houdini('')" in menu
-    assert "Explain the Selection" in menu
+    # the pane is filed under an ESCALE group of New Pane Tab Type, the way
+    # Houdini documents it (PaneTabTypeMenu.xml, "pythonpanel::<name>")
+    menu = (generated / "PaneTabTypeMenu.xml").read_text()
+    assert "<menuDocument>" in menu and '<subMenu id="escale_panes">' in menu
+    assert "<label>ESCALE</label>" in menu and '<actionItem id="pythonpanel::azoth">' in menu
+    # AZOTH adds nothing to Houdini's menu bar (only ESCALE's menu stays there)
+    assert not (generated / "MainMenuCommon.xml").exists()
     import xml.dom.minidom
 
     xml.dom.minidom.parseString(panel)                  # both are well-formed
     xml.dom.minidom.parseString(menu)
+    # the menu file an older AZOTH wrote is taken away; someone else's is left
+    old = generated / "MainMenuCommon.xml"
+    old.write_text(f"<!-- {package.MARKER} --><mainMenu/>")
+    package.write_generated(generated)
+    assert not old.exists()
+    old.write_text("<mainMenu/>")
+    package.write_generated(generated)
+    assert old.exists()
+    old.unlink()
     assert package.installed(parent=prefs, env={}) == written
     assert len(package.uninstall(parent=prefs, env={})) == 2
     assert package.installed(parent=prefs, env={}) == []
@@ -75,7 +88,6 @@ def test_someone_elses_package_file_is_left_alone(tmp_path):
 
 
 def test_the_scripts_houdini_runs_are_valid_python():
-    compile(package._menu_script("Explain it's \"this\""), "<menu>", "exec")
     script = package.panel_xml().split("<![CDATA[")[1].split("]]>")[0]
     compile(script, "<panel>", "exec")
 
@@ -176,6 +188,16 @@ def test_a_question_a_change_card_and_apply(qt, home, monkeypatch):
     panel.resize(460, 680)
     panel.show()
     assert panel.model_btn.text() == "Claude  ·  claude-opus-5-5"
+    # the whole name shows: the button is never narrower than its words
+    assert panel.model_btn.minimumWidth() > panel.model_btn.fontMetrics().horizontalAdvance(
+        panel.model_btn.text())
+    assert panel.model_btn.menu() is panel.model_menu and len(panel.model_menu.actions()) == 5
+    # the look hangs on a frame inside the pane, whatever Houdini calls the pane itself
+    assert panel.body.objectName() == "azoth" and panel.objectName() != "azoth"
+    panel.setObjectName("renamed_by_houdini")
+    assert panel.model_btn.parent().parent() is panel.body or panel.body.isAncestorOf(
+        panel.model_btn)
+    assert panel._setup is None                       # a key is there: no setup form
     assert panel.ask_btn.isChecked() and not panel.act_btn.isChecked()
     assert panel.chip.text() == "Selected: /obj/geo1/wrangle1"
 
@@ -224,6 +246,95 @@ def test_a_refused_key_is_said_in_the_panel(qt, home):
     panel.send("hello")
     assert _wait(qt, lambda: not panel.busy)
     assert "refused the API key" in _texts(panel, "error")[0]
+    panel.close()
+
+
+def test_a_new_artist_sets_the_key_in_the_pane(qt, tmp_path, monkeypatch):
+    """No key yet: the pane shows a small form (service, key, Save and
+    test). The key is saved in the owner-only file, tested against the
+    service, and never left on screen."""
+    from escale_azoth import app as azoth_app
+    from escale_azoth import panel as panel_mod
+    from escale_azoth import settings as settings_mod
+
+    monkeypatch.setenv(settings_mod.ENV_HOME, str(tmp_path / "azoth_home"))
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "INFOMANIAK_API_KEY",
+                 "INFOMANIAK_PRODUCT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    net = Net((401, {"error": {"message": "invalid x-api-key"}}),
+              (200, {"data": [{"id": "claude-opus-5-5"}, {"id": "claude-haiku-5-5"}]}))
+    session = azoth_app.Session(transport=net)
+    bridge = panel_mod.Bridge()
+    panel_mod.wire(session, bridge)
+    panel = panel_mod.AzothPanel(session=session, bridge_=bridge)
+    panel.show()
+    card = panel._setup
+    assert card is not None and card.current() == "claude"
+    assert card.key.echoMode() == panel_mod.QtWidgets.QLineEdit.Password
+    assert card.key.placeholderText() == "paste the key here" and card.product.isHidden()
+    assert "only you can read" in card.safe.text() and "never in a scene" in card.safe.text()
+
+    card.save_and_test()                              # nothing typed: said, nothing asked
+    assert "no API key" in card.state.text() and net.sent == []
+
+    card.key.setText("sk-wrong-0000")
+    card.save_and_test()
+    assert card.key.text() == ""                      # the key does not stay on screen
+    assert _wait(qt, lambda: card.go.isEnabled() and "refused" in card.state.text())
+    assert panel._setup is card                       # still to set up
+
+    card.key.setText("sk-good-9876")
+    card.save_and_test()
+    assert _wait(qt, lambda: panel._setup is None)
+    assert any("Claude answers (2 models)" in t for t in _texts(panel, "note"))
+    saved = settings_mod.load()
+    assert saved["providers"]["claude"]["api_key"] == "sk-good-9876"
+    path = settings_mod.settings_path()
+    if sys.platform != "win32":
+        assert (path.stat().st_mode & 0o777) == 0o600
+    # the saved key is told by its last four characters only, never shown back
+    assert panel_mod.key_hint("sk-good-9876", settings_mod.PRESETS["claude"], {}) == \
+        "saved (ends with 9876) - type a new one to replace it"
+    dialog = panel_mod.SettingsDialog(session)
+    assert dialog.key.text() == "" and "ends with 9876" in dialog.key.placeholderText()
+    assert not dialog.forget.isHidden()
+    dialog.accept()                                   # saving with an empty field keeps the key
+    assert settings_mod.load()["providers"]["claude"]["api_key"] == "sk-good-9876"
+    dialog = panel_mod.SettingsDialog(session)
+    dialog._forget_key()
+    dialog.accept()
+    assert settings_mod.load()["providers"]["claude"]["api_key"] == ""
+    panel.offer_setup()
+    assert panel._setup is not None                   # no key again: the form is back
+    panel.pick_provider("infomaniak")                 # choosing a service in the bar
+    assert panel._setup.current() == "infomaniak" and not panel._setup.product.isHidden()
+    panel.close()
+
+
+def test_settings_open_as_a_window_and_a_failure_is_said(qt, home, monkeypatch):
+    from escale_azoth import app as azoth_app
+    from escale_azoth import panel as panel_mod
+
+    session = azoth_app.Session()
+    bridge = panel_mod.Bridge()
+    panel_mod.wire(session, bridge)
+    panel = panel_mod.AzothPanel(session=session, bridge_=bridge)
+    panel.show()
+    panel.open_settings()                             # not a blocking window: it returns
+    dialog = panel._settings
+    assert dialog is not None and dialog.isVisible() and dialog.isWindow()
+    panel.open_settings()                             # again: the same window, brought up
+    assert panel._settings is dialog
+    dialog.reject()
+    assert panel._settings is None
+    # whatever goes wrong is written in the pane, never swallowed
+    def broken(*_args, **_kwargs):
+        raise TypeError("a Qt of another kind")
+
+    monkeypatch.setattr(panel_mod, "SettingsDialog", broken)
+    panel.open_settings()
+    assert "The settings window could not open - TypeError: a Qt of another kind" in \
+        _texts(panel, "error")[-1]
     panel.close()
 
 

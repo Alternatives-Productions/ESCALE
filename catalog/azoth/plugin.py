@@ -2,8 +2,8 @@
 
 A hooks-only plugin (no page in ESCALE): everything happens in Houdini.
 Switching it **On** writes one small package file in Houdini's preferences
-(``azoth_package.py``), which gives Houdini an **AZOTH** menu and an
-**AZOTH** pane; switching it **Off** removes that file. Restart Houdini to
+(``azoth_package.py``), which gives Houdini an **AZOTH** pane (*New Pane
+Tab Type › ESCALE › AZOTH*); switching it **Off** removes that file. Restart Houdini to
 see the change.
 
 The assistant itself is the ``houdini/`` folder: plain Python that needs
@@ -55,7 +55,7 @@ def status(window) -> str:
 
 
 def activate(window) -> None:
-    """Give Houdini the AZOTH menu and pane."""
+    """Give Houdini the AZOTH pane."""
     try:
         written = azoth_package.install()
         log.info("azoth package in %d Houdini preference folder(s)", len(written))
