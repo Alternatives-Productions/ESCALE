@@ -208,11 +208,11 @@ def test_a_cache_written_one_file_per_frame_is_read_as_a_sequence(show, tmp_path
     frames = [src / f"smoke.{n:04d}.vdb" for n in (101, 102, 103)]
     for f in frames:
         f.write_text("v")
-    publish(shot, "usdFX", frames)                   # ESCALE names them smoke_v001.0101.vdb
+    publish(shot, "usdFX", frames)                   # ESCALE names them by the rule: <shot>_usdFX_v001.0101.vdb
     result = library.resolve(project, library.entity_id(shot), "usdFX", "latest",
                              library.LOP_EXTENSIONS)
-    assert result["file"].endswith("/smoke_v001.$F4.vdb"), result["file"]
-    assert result["sequence"] == {"name": "smoke_v001.$F4.vdb", "first": 101,
+    assert result["file"].endswith("/sq0010_sh0010_usdFX_v001.$F4.vdb"), result["file"]
+    assert result["sequence"] == {"name": "sq0010_sh0010_usdFX_v001.$F4.vdb", "first": 101,
                                   "last": 103, "count": 3}
     assert result["path"].is_file() and result["label"].endswith("frames 101-103")
     # the frame is found wherever it sits; a version shared by all is not a frame

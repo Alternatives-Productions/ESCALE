@@ -230,12 +230,12 @@ def test_publish_creates_major_dir_and_minor_file(asset, source_file):
     assert info.version.text == "v01.001"
     assert info.path == asset.export_path() / "usdModeling" / "v01"
     assert info.path.is_dir()
-    assert [f.name for f in info.files] == ["geo_v001.usd"]
+    assert [f.name for f in info.files] == ["ADP_char_hero_usdModeling_v001.usd"]
 
 
 def test_publish_copies_files(asset, source_file):
     info = publish(asset, "usdModeling", [source_file])
-    copied = info.path / "geo_v001.usd"
+    copied = info.path / "ADP_char_hero_usdModeling_v001.usd"
     assert copied.is_file()
     assert copied.read_text() == "usd content"
     assert copied in info.files
@@ -248,7 +248,7 @@ def test_publish_minor_stays_in_the_major_folder(asset, source_file):
     assert [i.version for i in (i1, i2, i3)] == [Version(1, 1), Version(1, 2), Version(1, 3)]
     assert i1.path == i2.path == i3.path
     names = sorted(f.name for f in i1.path.iterdir() if f.name != ".escale.yaml")
-    assert names == ["geo_v001.usd", "geo_v002.usd", "geo_v003.usd"]
+    assert names == ["ADP_char_hero_usdModeling_v001.usd", "ADP_char_hero_usdModeling_v002.usd", "ADP_char_hero_usdModeling_v003.usd"]
 
 
 def test_publish_major_opens_a_new_folder_at_001(asset, source_file):
@@ -257,10 +257,10 @@ def test_publish_major_opens_a_new_folder_at_001(asset, source_file):
     info = publish(asset, "usdModeling", [source_file], bump="major")
     assert info.version == Version(2, 1)
     assert info.path == asset.export_path() / "usdModeling" / "v02"
-    assert [f.name for f in info.files] == ["geo_v001.usd"]
+    assert [f.name for f in info.files] == ["ADP_char_hero_usdModeling_v001.usd"]
     again = publish(asset, "usdModeling", [source_file])       # minor continues in v02
     assert again.version == Version(2, 2) and again.path == info.path
-    assert (asset.export_path() / "usdModeling" / "v01" / "geo_v002.usd").is_file()
+    assert (asset.export_path() / "usdModeling" / "v01" / "ADP_char_hero_usdModeling_v002.usd").is_file()
 
 
 def test_publish_bad_bump_raises(asset, source_file):
@@ -290,11 +290,15 @@ def test_version_dir_is_where_publish_puts_the_files(asset, source_file):
     assert version_dir(asset, "abcModeling", (4, 2)) == legacy   # the existing folder
 
 
-def test_publish_replaces_the_source_version_token(asset, tmp_path):
+def test_publish_renames_the_file_to_the_convention(asset, tmp_path):
+    """Whatever a file was called, once published it carries the name the
+    project's naming convention gives — and its own version is gone."""
     src = tmp_path / "Char_Joel_Modeling_v0007.abc"
     src.write_text("abc")
     info = publish(asset, "abcModeling", [src])
-    assert [f.name for f in info.files] == ["Char_Joel_Modeling_v001.abc"]
+    assert [f.name for f in info.files] == ["ADP_char_hero_abcModeling_v001.abc"]
+    meta = Config.get_entity_metadata(info.path)
+    assert meta["publishes"]["v001"]["sources"] == ["Char_Joel_Modeling_v0007.abc"]   # kept
     listed = list_publishes(asset, "abcModeling")
     assert [p.version for p in listed] == [Version(1, 1)]
 
@@ -325,7 +329,7 @@ def test_publish_stores_comment_per_minor(asset, source_file):
     assert [(p.comment, p.user) for p in listed] == [("first export", "a"), ("fixed normals", "b")]
     meta = Config.get_entity_metadata(info.path)
     assert meta["major"] == 1 and meta["product_type"] == "usdModeling"
-    assert meta["publishes"]["v002"]["files"] == ["geo_v002.usd"]
+    assert meta["publishes"]["v002"]["files"] == ["ADP_char_hero_usdModeling_v002.usd"]
     assert meta["publishes"]["v002"]["sources"] == ["geo.usd"]
 
 
@@ -349,7 +353,7 @@ def test_publish_shot_product(shot, tmp_path):
     abc.write_text("layout")
     info = publish(shot, "abcLayout", [abc])
     assert info.path == shot.export_path() / "abcLayout" / "v01"
-    assert (info.path / "layout_v001.abc").is_file()
+    assert (info.path / "sq0010_sh0010_abcLayout_v001.abc").is_file()
 
 
 def test_publish_multiple_files_share_the_minor(asset, tmp_path):
@@ -360,7 +364,9 @@ def test_publish_multiple_files_share_the_minor(asset, tmp_path):
     info = publish(asset, "usdModeling", [a, b])
     assert len(info.files) == 2
     names = sorted(f.name for f in info.files)
-    assert names == ["a_v001.usd", "b_v001.bgeo.sc"]
+    # two different files cannot share one name: each keeps its own after the rule's
+    assert names == ["ADP_char_hero_usdModeling_a_v001.usd",
+                     "ADP_char_hero_usdModeling_b_v001.bgeo.sc"]
     assert len(list_publishes(asset, "usdModeling")) == 1
 
 
@@ -376,7 +382,7 @@ def test_set_published_flags_one_version(asset, source_file):
     assert [(p.version.text, p.published) for p in listed] == [("v01.001", True), ("v01.002", False)]
     meta = Config.get_entity_metadata(info.path)["publishes"]["v001"]
     assert meta["published"] is True and meta["published_by"] == "a.rourke"
-    assert meta["comment"] == "" and meta["files"] == ["geo_v001.usd"]   # the note kept
+    assert meta["comment"] == "" and meta["files"] == ["ADP_char_hero_usdModeling_v001.usd"]   # the note kept
     assert find_publish(asset, "usdModeling", "v01.001").published
 
 
@@ -446,7 +452,7 @@ def test_publish_after_legacy_continues_in_its_folder(asset, source_file):
     d = _legacy_publish(asset, "usdModeling", "v0003", ["old.usd"], version=3)
     info = publish(asset, "usdModeling", [source_file])            # minor
     assert info.version == Version(3, 1) and info.path == d          # v0003/ kept
-    assert (d / "geo_v001.usd").is_file()
+    assert (d / "ADP_char_hero_usdModeling_v001.usd").is_file()
     info = publish(asset, "usdModeling", [source_file], bump="major")
     assert info.version == Version(4, 1)
     assert info.path == asset.export_path() / "usdModeling" / "v04"
@@ -489,7 +495,7 @@ def test_list_publishes_files_exclude_sidecar(asset, source_file):
     listed = list_publishes(asset, "usdModeling")
     names = [f.name for f in listed[0].files]
     assert ".escale.yaml" not in names
-    assert names == ["geo_v001.usd"]
+    assert names == ["ADP_char_hero_usdModeling_v001.usd"]
 
 
 def test_publish_info_has_date(asset, source_file):
@@ -505,12 +511,14 @@ from escale.core.publish import list_publishes as _list, main_files as _main_fil
 from escale.core.publish import publish as _publish  # noqa: E402
 
 def test_main_file_is_recorded_and_listed(asset, tmp_path):
-    pkg = tmp_path / "hero_usdAssetPackage.usd"
-    tex = tmp_path / "hero_usdAssetPackage_textures.usd"
+    pkg = tmp_path / "ADP_char_hero_usdAssetPackage.usd"            # as DERIVE hands them
+    tex = tmp_path / "ADP_char_hero_usdAssetPackage_textures.usd"
     for f in (pkg, tex):
         f.write_text("#usda 1.0")
     info = _publish(asset, "usdAssetPackage", [pkg, tex], main=pkg)
-    assert info.main.name == "hero_usdAssetPackage_v001.usd"
+    assert info.main.name == "ADP_char_hero_usdAssetPackage_v001.usd"
+    assert "ADP_char_hero_usdAssetPackage_textures_v001.usd" in [
+        f.name for f in info.files]                                 # already by the rule: kept
     listed = _list(asset, "usdAssetPackage")[0]
     assert listed.main == info.main and listed.main_files == [info.main]
     with pytest.raises(PublishError):

@@ -41,6 +41,7 @@ from escale.core.publish import product_ext as core_product_ext
 from escale.core.publish import product_names as core_product_names
 from escale.core.publish import products_for as core_products_for
 from escale.core.publish import publish as core_do_publish
+from escale.core.publish import published_names as core_published_names
 from escale.core.publish import set_published as core_set_published
 from escale.core.publish import suggest_products as core_suggest_products
 from escale.core.entity import DEFAULT_TASK, Asset, Shot
@@ -73,7 +74,7 @@ from escale.gui.widgets import (IconButton, PanelGrip, Toast, TopTabs, btn, fit_
 log = logging.getLogger(__name__)
 
 _TITLES = {
-    "production": "Production", "export": "Export", "media": "Media",
+    "production": "Production", "export": "Publishes", "media": "Media",
     "plugins": "Plugins", "settings": "Settings",
 }
 
@@ -92,7 +93,7 @@ _updates_told = False       # the update message is shown once per launch
 _ENTITY_PAGES = ("production", "export", "media")
 # the core pages shown as tabs of the top bar; a plugin whose manifest says
 # ``tab: true`` adds its page after them (the Library does)
-CORE_TABS = [("production", "home", "Production"), ("export", "box", "Export"),
+CORE_TABS = [("production", "home", "Production"), ("export", "box", "Publishes"),
              ("media", "film", "Media")]
 
 
@@ -103,6 +104,9 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.pvm = ProjectVM(project)
         self.user_settings = user_settings
+        from escale.gui import viewmodel as _viewmodel
+
+        _viewmodel.CURRENT_USER = str(user_settings.get("login", "") or "")
         self.page = "production"
         self.entity = self.pvm.assets[0] if self.pvm.assets else (
             self.pvm.shots[0] if self.pvm.shots else None)
@@ -722,7 +726,24 @@ class MainWindow(QMainWindow):
         icon = next((i.icon for i in self.plugins if i.id == page), _PAGE_ICONS.get(page, "cube"))
         return (page, icon, self.page_title(page))
 
+    def _tell_adopted(self) -> None:
+        """Say which loose scene files were just renamed by the rule
+        (`viewmodel.ADOPTED`, filled while a task is read)."""
+        from escale.gui import viewmodel
+
+        if not viewmodel.ADOPTED:
+            return
+        found = list(viewmodel.ADOPTED)
+        del viewmodel.ADOPTED[:]
+        _entity, dept, task, old, new = found[0]
+        if len(found) == 1:
+            self.toast_info(f"Renamed by the rule in {dept}/{task}: {old} → {new}")
+        else:
+            self.toast_info(f"{len(found)} loose scene files renamed by the rule "
+                            f"({old} → {new}, …)")
+
     def render(self) -> None:
+        QTimer.singleShot(0, self._tell_adopted)
         if self.page not in self.pages:
             self.page = "production"
         # another page, another asset, another folder level: what was there
@@ -1123,8 +1144,10 @@ class MainWindow(QMainWindow):
             nexts = {p: {b: core_next_publish(vm.entity, p, b)
                          for b in PublishFilesDialog.STEPS} for p in products}
             formats = {p: product_format(p, table, []) for p in products}
-            dlg = PublishFilesDialog(self, vm.full_name, [f.name for f in files],
-                                     products, hints, nexts, formats)
+            dlg = PublishFilesDialog(
+                self, vm.full_name, [f.name for f in files], products, hints, nexts,
+                formats, names=lambda p, step, n=nexts: core_published_names(
+                    vm.entity, p, files, n[p][step].minor))
             if not dlg.exec() or dlg.result_data is None:
                 return
             if dlg.result_data.get("new_product"):

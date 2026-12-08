@@ -303,6 +303,12 @@ class ConventionSection(QWidget):
         self.reset.setVisible(any(r in doc["changed"] for r in EDITABLE) and not doc["prism"])
         self.reset.clicked.connect(self.reset_all)
         actions.addWidget(self.reset)
+        self.rename = btn("Rename existing files…", ghost=True)
+        self.rename.setToolTip("List the scene files and publishes that do not carry the "
+                               "name the convention gives today, and rename them")
+        self.rename.setEnabled(not doc["prism"])
+        self.rename.clicked.connect(self.rename_existing)
+        actions.addWidget(self.rename)
         actions.addStretch(1)
         lay.addLayout(actions)
         return host
@@ -668,6 +674,31 @@ class ConventionSection(QWidget):
         self.win.toast(f"New projects will start with these names · kept in {where}")
         self.rebuild()
 
+    def rename_existing(self) -> None:
+        """Rename what already exists to the rules of today — after showing
+        the list (``core/rename.py``). Never automatic: a renamed file is a
+        changed path."""
+        from escale.core import rename as core_rename
+
+        items = core_rename.plan(self.project)
+        if not items:
+            self.win.toast_info("Every scene file and publish already carries the "
+                                "convention's name")
+            return
+        dialog = RenameDialog(self.win, self.project, items)
+        if not dialog.exec():
+            return
+        result = core_rename.apply(self.project, items)
+        done, failed = len(result["renamed"]), len(result["failed"])
+        if failed:
+            first, why = result["failed"][0]
+            self.win.toast_error(f"{done} renamed, {failed} could not be: "
+                                 f"{first.old_name} ({why})")
+        else:
+            self.win.toast(f"{done} file{'s' if done != 1 else ''} renamed to the convention")
+        self.on_change()
+        self.rebuild()
+
     def add_category(self) -> None:
         if not self._warned():
             return
@@ -779,12 +810,84 @@ class StudioDefaultDialog(Modal):
         self.foot.addWidget(self.go)
 
 
+class RenameDialog(Modal):
+    """Before existing files are renamed: every file with the name it has
+    and the name it would get, what is left alone and why, and what a
+    rename costs."""
+
+    enter_accepts = False
+    SHOWN = 120                    # lines listed; the rest is counted
+
+    def __init__(self, parent, project, items: list):
+        super().__init__(parent, "Rename existing files",
+                         eyebrow=getattr(project, "name", ""), wide=True)
+        self.todo = [item for item in items if not item.skip]
+        self.left = [item for item in items if item.skip]
+        count = len(self.todo)
+        lead = _text(
+            f"**{count} file{'s' if count != 1 else ''}** "
+            f"{'does' if count == 1 else 'do'} not carry the name the convention gives "
+            "today. Their versions, their notes and their place stay the same: only the "
+            "name changes.", theme.INK)
+        self.body.addWidget(lead)
+        warn = _text(
+            "A renamed file is a changed path: a scene that points at one of these "
+            "publishes, or a package built from it, will not find it any more. Do it when "
+            "nobody has these files open.", theme.AMBER, theme.FS_MD)
+        self.body.addWidget(warn)
+
+        holder = QWidget()
+        rows = QVBoxLayout(holder)
+        rows.setContentsMargins(0, 0, 8, 0)
+        rows.setSpacing(8)
+        self.rows = []
+        for item in (self.todo + self.left)[:self.SHOWN]:
+            box = QVBoxLayout()
+            box.setSpacing(1)
+            box.addWidget(label(f"{item.entity}  ·  {item.where}", "faint small"))
+            # the name it has, then the name it gets, each on its own line:
+            # two long names side by side fold in the middle of a word
+            box.addWidget(Name(item.old_name, theme.FS_SM, theme.FAINT, 400))
+            if item.skip:
+                box.addWidget(label("left alone: " + item.skip, "faint small"))
+            else:
+                box.addWidget(Name("→  " + item.new_name, theme.FS_SM, theme.INK, 600))
+            host = QWidget()
+            host.setLayout(box)
+            rows.addWidget(host)
+            self.rows.append((item.old_name, "" if item.skip else item.new_name))
+        more = len(items) - self.SHOWN
+        if more > 0:
+            rows.addWidget(label(f"+ {more} more", "faint small"))
+        rows.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(holder)
+        scroll.setFixedHeight(min(340, 62 * max(2, len(self.rows)) + 12))
+        self.body.addWidget(scroll)
+        if self.left:
+            kept = len(self.left)
+            self.body.addWidget(label(
+                f"{kept} file{'s' if kept != 1 else ''} left alone (shown in grey, with "
+                "the reason).", "faint small"))
+
+        cancel = btn("Cancel", ghost=True)
+        cancel.clicked.connect(self.reject)
+        self.foot.addWidget(cancel)
+        self.go = btn(f"Rename {count} file{'s' if count != 1 else ''}", accent=True)
+        self.go.setEnabled(count > 0)
+        self.go.clicked.connect(self.accept)
+        self.foot.addWidget(self.go)
+
+
 class EditRuleDialog(Modal):
     """Change one rule: its fields, the name it gives as you type, and why
     not when it would not work."""
 
     TITLES = {"names": "Names typed by people", "asset": "Asset name", "shot": "Shot name",
-              "scene": "Scene file", "version": "Version", "export": "Exported file",
+              "scene": "Scene file", "version": "Version", "export": "Published file",
               "render": "Render"}
 
     def __init__(self, parent, project, rule: str):

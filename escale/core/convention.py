@@ -465,7 +465,8 @@ class Convention:
     def version(self, version) -> naming.Version:
         """*version* as this project writes it: the same two numbers, whose
         ``text`` is on the project's digits (THE PROTOCOL's: unchanged)."""
-        version = naming.Version.parse(version)
+        version = naming.Version(version) if isinstance(version, (tuple, list)) \
+            else naming.Version.parse(version)
         if self.digits == (naming.MAJOR_PAD, naming.MINOR_PAD):
             return naming.Version(version[0], version[1])
         return naming.PaddedVersion(version[0], version[1], self.digits)

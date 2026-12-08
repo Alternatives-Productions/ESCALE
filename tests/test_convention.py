@@ -139,6 +139,48 @@ def test_scene_files_follow_the_pattern_and_old_ones_are_still_read(project, tmp
         "ADP_char_spaceMarine", "", "main")
 
 
+def test_a_published_file_takes_the_conventions_name(project, tmp_path):
+    """The rule of the page is what a publish is called — for every file
+    that enters the pipeline, not only those ESCALE writes itself."""
+    from escale.core.config import Config
+    from escale.core.publish import list_publishes, publish, published_names
+
+    hero = Asset.create(project, "char", "hero")
+    geo = tmp_path / "my model FINAL_v12.usd"
+    geo.write_text("u")
+    first = publish(hero, "usdModeling", [geo])
+    assert [f.name for f in first.files] == ["ADP_char_hero_usdModeling_v001.usd"]
+
+    # the rule is changed: the next publish follows it (what exists is not renamed)
+    convention.save(project, {"export": {"template": "test_$ENTITY_$PRODUCT"}})
+    second = publish(hero, "usdModeling", [geo])
+    assert [f.name for f in second.files] == ["test_ADP_char_hero_usdModeling_v002.usd"]
+    assert sorted(f.name for i in list_publishes(hero, "usdModeling") for f in i.files) == [
+        "ADP_char_hero_usdModeling_v001.usd", "test_ADP_char_hero_usdModeling_v002.usd"]
+    note = Config.get_entity_metadata(second.path)["publishes"]["v002"]
+    assert note["sources"] == ["my model FINAL_v12.usd"]          # where it came from
+
+    # a sequence is one thing: every frame takes the name, the frame stays last
+    frames = [tmp_path / f"render.{n}.exr" for n in (1001, 1002)]
+    assert published_names(hero, "usdModeling", frames, 3) == [
+        "test_ADP_char_hero_usdModeling_v003.1001.exr",
+        "test_ADP_char_hero_usdModeling_v003.1002.exr"]
+    # several different files: the main one takes the name, the others keep theirs after it
+    body, hair = tmp_path / "body.abc", tmp_path / "hair.abc"
+    assert published_names(hero, "abcModeling", [body, hair], 1) == [
+        "test_ADP_char_hero_abcModeling_body_v001.abc",
+        "test_ADP_char_hero_abcModeling_hair_v001.abc"]
+    assert published_names(hero, "abcModeling", [body, hair], 1, main=body) == [
+        "test_ADP_char_hero_abcModeling_v001.abc",
+        "test_ADP_char_hero_abcModeling_hair_v001.abc"]
+    # what already carries the rule's name (the Houdini write node, DERIVE) is left as it is
+    package = tmp_path / "test_ADP_char_hero_usdAssetPackage.usd"
+    side = tmp_path / "test_ADP_char_hero_usdAssetPackage_textures.usd"
+    assert published_names(hero, "usdAssetPackage", [package, side], 4) == [
+        "test_ADP_char_hero_usdAssetPackage_v004.usd",
+        "test_ADP_char_hero_usdAssetPackage_textures_v004.usd"]
+
+
 def test_exports_made_by_escale_follow_the_pattern(project):
     convention.save(project, {"export": {"template": "$PRODUCT-$ENTITY"}})
     assert project.convention.export_stem("ADP_char_hero", "usdModeling") == \
@@ -361,17 +403,17 @@ def test_a_project_writes_its_versions_on_other_digits(project, tmp_path):
     usd = tmp_path / "hero.usd"
     usd.write_text("u")
     info = publish(hero, "usdModeling", [usd])
-    assert info.path.name == "v001" and [f.name for f in info.files] == ["hero_v0001.usd"]
+    assert info.path.name == "v001" and [f.name for f in info.files] == ["ADP_char_hero_usdModeling_v0001.usd"]
     assert info.version.text == "v001.0001"
     again = publish(hero, "usdModeling", [second])            # a scene: its version is replaced
-    assert [f.name for f in again.files] == ["ADP_char_hero_modeling_main_v0002.hip"]
+    assert [f.name for f in again.files] == ["ADP_char_hero_usdModeling_v0002.hip"]
     frames = [tmp_path / f"beauty.{n}.exr" for n in (1001, 1002)]
     for frame in frames:
         frame.write_text("e")
     take = publish(hero, "usdModeling", frames, bump="major")
     assert take.path.name == "v002"                           # the frame stays last
-    assert sorted(f.name for f in take.files) == ["beauty_v0001.1001.exr",
-                                                  "beauty_v0001.1002.exr"]
+    assert sorted(f.name for f in take.files) == [
+        "ADP_char_hero_usdModeling_v0001.1001.exr", "ADP_char_hero_usdModeling_v0001.1002.exr"]
     assert [i.version.text for i in list_publishes(hero, "usdModeling")] == [
         "v001.0001", "v001.0002", "v002.0001"]
 

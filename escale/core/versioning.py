@@ -174,6 +174,60 @@ def list_files(entity, department: str, task: str,
     return results
 
 
+# A file still being copied must not be renamed under the copy: one touched
+# less than this many seconds ago is left for the next look.
+ADOPT_SETTLE = 5.0
+# Software files that are not scenes: they are named by other rules.
+ADOPT_SKIP = (".hda", ".hdanc", ".hdalc", ".sbsar")
+
+
+def adopt_files(entity, department: str, task: str, user: str = "",
+                settle: float = ADOPT_SETTLE, now: float | None = None) -> list:
+    """Bring the loose scene files of a task into the pipeline: a file put
+    there by hand, whose name is not the one the naming convention gives,
+    **is renamed as the next version of the task** — and noted like any
+    saved version (who, when, the name it came with). Returns
+    ``[(old name, new name), …]``.
+
+    Only files of the studio's softwares are taken (``filetypes``), scenes
+    only (not a digital asset); a file touched in the last *settle* seconds
+    is left for the next look, so a copy under way is never renamed half
+    done. Oldest first: several loose files become successive versions.
+    A Prism project keeps Prism's names."""
+    import time
+
+    if _prism(entity):
+        return []
+    now = time.time() if now is None else now
+    loose = []
+    for info in list_files(entity, department, task, known_only=True):
+        if info.conforms or info.path.suffix.lower() in ADOPT_SKIP:
+            continue
+        try:
+            touched = info.path.stat().st_mtime
+        except OSError:
+            continue
+        if now - touched < settle:
+            continue
+        loose.append((touched, info.filename, info))
+    done = []
+    for _touched, _name, info in sorted(loose, key=lambda item: item[:2]):
+        extension = filetypes.detect(info.path).extension or info.path.suffix
+        version, target = plan_version(entity, department, task, extension, "minor")
+        try:
+            if target.exists():
+                continue
+            info.path.rename(target)
+        except OSError as exc:
+            log.warning("could not bring %s into the pipeline: %s", info.path, exc)
+            continue
+        record_version(entity, department, task, version,
+                       comment=f"renamed from {info.filename}", user=user)
+        log.info("brought %s into the pipeline as %s", info.filename, target.name)
+        done.append((info.filename, target.name))
+    return done
+
+
 def _convention(entity):
     """The naming convention of the entity's project (``core/convention.py``)."""
     from escale.core import convention

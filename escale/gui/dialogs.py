@@ -27,7 +27,8 @@ from escale.core import layout as core_layout
 from escale.core import user_settings as core_user
 from escale.core import naming as core_naming
 from escale.gui import icons, motion, theme
-from escale.gui.widgets import (ElidedLabel, FlowGridLayout, btn, label, screen_area,
+from escale.gui.widgets import (ElidedLabel, FlowGridLayout, breakable, btn, label,
+                                screen_area,
                                 set_cls, vstr)
 
 _CAMEL_RE = re.compile(r"^[a-z][a-zA-Z0-9]*$")
@@ -1011,11 +1012,13 @@ class PublishFilesDialog(Modal):
 
     def __init__(self, parent, entity_name: str, filenames: list[str],
                  products: list[str], hints: dict | None = None,
-                 nexts: dict | None = None, formats: dict | None = None):
+                 nexts: dict | None = None, formats: dict | None = None,
+                 names=None):
         super().__init__(parent, "Publish", f"{entity_name} · publish", wide=True)
         self.result_data = None
         self._hints = hints or {}
         self._nexts = nexts or {}
+        self._names = names            # names(product, step) -> what the files become
         n = len(filenames)
         shown = filenames[:self._SHOWN]
         if n > self._SHOWN:
@@ -1025,7 +1028,7 @@ class PublishFilesDialog(Modal):
             f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.MUTE};'
             f"background: {theme.BG}; border-radius: {theme.RADIUS}px; padding: 8px 10px;")
         self.body.addWidget(field(f"{n} file{'s' if n != 1 else ''}", files,
-                                  "copied into export/<product>/v02/ as name_v003.ext"))
+                                  "copied, and renamed by the naming convention"))
         self.options = GroupedPillRow(
             self._grouped(products, formats or {}), products[0], mono=True)
         self.hint = label(self._hints.get(products[0], ""), "faint small")
@@ -1041,6 +1044,16 @@ class PublishFilesDialog(Modal):
         self.body.addWidget(field("Step", _stack(self.step, self.step_hint)))
         self.options.changed.connect(self._sync_hints)
         self.step.changed.connect(self._sync_hints)
+        # the name the file gets, before anything is copied: a publish is
+        # renamed by the project's naming convention, whatever it was called
+        self.becomes = QLabel("")
+        self.becomes.setWordWrap(True)
+        self.becomes.setStyleSheet(
+            f'font-family: "{theme.MONO}"; font-size: {theme.FS_SM}px; color: {theme.INK};'
+            f"background: {theme.BG}; border-radius: {theme.RADIUS}px; padding: 8px 10px;")
+        self._becomes_field = field("Published as", self.becomes)
+        self._becomes_field.setVisible(names is not None)
+        self.body.addWidget(self._becomes_field)
         self.comment = line_edit("Publish note (optional)")
         self.body.addWidget(field("Comment", self.comment, "optional"))
         new = btn("New product type…", ghost=True)
@@ -1073,6 +1086,15 @@ class PublishFilesDialog(Modal):
         nxt = (self._nexts.get(product) or {}).get(step)
         self.step_hint.setText(
             (f"{vstr(nxt)}  ·  " if nxt else "") + self._STEP_HINT.get(step, ""))
+        if self._names is not None:
+            try:
+                found = list(self._names(product, step))
+            except Exception:
+                found = []
+            shown = found[:self._SHOWN]
+            if len(found) > self._SHOWN:
+                shown.append(f"+ {len(found) - self._SHOWN} more")
+            self.becomes.setText("\n".join(breakable(name) for name in shown))
 
     def _new_product(self) -> None:
         self.result_data = {"new_product": True}
