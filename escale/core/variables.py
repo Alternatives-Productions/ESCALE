@@ -15,9 +15,12 @@ Templates reference variables as ``$NAME``. Optional segments are written in
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from escale.core import naming
+
+log = logging.getLogger(__name__)
 
 VARIABLE_SCOPES = ("project", "context", "derived", "user")
 
@@ -386,6 +389,15 @@ def environment(project=None, user_settings: dict | None = None, base=None) -> d
     table = collect(project, None, user_settings)
     values = {key: var.value for key, var in table.items()}
     out: dict[str, str] = {}
+    # the project's colour configuration (OCIO and, when chosen, the display
+    # and the view to open with): every software reads these by itself. A
+    # variable created by hand under the same name, below, has the last word.
+    try:
+        from escale.core import color as core_color
+
+        out.update(core_color.environment(project))
+    except Exception:                         # colour must never stop a software starting
+        log.debug("colour variables not built", exc_info=True)
     for key in EXPORTED:
         var = table.get(key)
         if var is not None and var.scope in ("project", "user") and var.value not in (None, ""):

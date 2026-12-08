@@ -1,5 +1,5 @@
 """Settings page — User (Profile / Applications / Preferences / Hotkeys) and
-Project (General / Naming convention / Folder structure)."""
+Project (General / Naming convention / Folder structure / Colour)."""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ _SUBS = {
     "hotkeys": "Hotkeys",
     "plugins": "Plugins",
     "general": "General", "naming": "Naming convention", "folders": "Folder structure",
+    "color": "Colour",
 }
 
 
@@ -116,6 +117,7 @@ class SettingsPage(QWidget):
         self._layout: dict = {}
         self._layout_editor = None
         self.convention = None               # the naming convention page, when shown
+        self.color = None                    # the colour section, when shown
         self.chapter_links: dict = {}        # chapter id -> its line in the left column
         self._chapters_box = None
 
@@ -196,7 +198,9 @@ class SettingsPage(QWidget):
         ])
         self._render_nav()
         # the naming convention saves each change at once: nothing waits there
-        self.save_btn.setVisible(not (self.cat == "project" and self.sub == "naming"))
+        # ...and so does the colour configuration
+        self.save_btn.setVisible(not (self.cat == "project"
+                                      and self.sub in ("naming", "color")))
         host = QWidget()
         outer = QVBoxLayout(host)
         outer.setContentsMargins(28, 22, 28, 40)
@@ -214,6 +218,8 @@ class SettingsPage(QWidget):
             self._render_naming()
         elif self.cat == "project" and self.sub == "folders":
             self._render_folders()
+        elif self.cat == "project" and self.sub == "color":
+            self._render_color()
         elif self.sub == "profile":
             self._render_profile()
         elif self.sub == "apps":
@@ -234,7 +240,7 @@ class SettingsPage(QWidget):
                 ("user", "USER", [("profile", "user"), ("apps", "cube"),
                                   ("prefs", "gear"), ("hotkeys", "keyboard")]),
                 ("project", "PROJECT", [("general", "info"), ("naming", "tag"),
-                                        ("folders", "folder")])):
+                                        ("folders", "folder"), ("color", "image")])):
             box = QVBoxLayout()
             box.setSpacing(2)
             box.addWidget(label(title, "sec-title"))
@@ -312,7 +318,8 @@ class SettingsPage(QWidget):
         color = PillRow([(c, c, None) for c in
                          ("ACEScg", "ACES2065-1", "sRGB", "Rec.709")], g["color"])
         color.changed.connect(lambda v: g.update(color=v))
-        grid.addWidget(_field("Color space", color), 1)
+        grid.addWidget(_field("Color space", color,
+                              "the working space; the OCIO configuration is in Colour"), 1)
         sec.addLayout(grid)
         self._content.addLayout(sec)
 
@@ -380,6 +387,14 @@ class SettingsPage(QWidget):
         self.convention = ConventionSection(self.win, on_change=self._convention_changed)
         self._content.addWidget(self.convention)
         self._render_chapters()
+
+    def _render_color(self) -> None:
+        """The project's OpenColorIO configuration, and the display and view
+        a software opens with (``gui/color_section.py``). Saved at once."""
+        from escale.gui.color_section import ColorSection
+
+        self.color = ColorSection(self.win)
+        self._content.addWidget(self.color)
 
     def _render_chapters(self) -> None:
         """The convention's chapters, in the left column: always in view
