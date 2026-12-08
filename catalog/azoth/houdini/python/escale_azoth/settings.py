@@ -78,7 +78,8 @@ def defaults() -> dict:
         "web": {"fetch": True, "sites": list(DEFAULT_SITES), "model_search": True,
                 "sites_offered": list(DEFAULT_SITES)},
         "docs_dirs": [],                    # the user's own folders of notes
-        "memory": {"memory_limit": 2200, "user_limit": 1375, "approve": True},
+        # starter: a folder holding a private starting set ("" = the one shipped)
+        "memory": {"memory_limit": 2200, "user_limit": 1375, "approve": True, "starter": ""},
         # the chats are kept on this machine, to take one up again; one left
         # alone for archive_days is packed into a zip
         "chats": {"keep": True, "archive_days": 14},

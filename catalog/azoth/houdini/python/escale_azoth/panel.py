@@ -1121,6 +1121,24 @@ class SettingsDialog(QtWidgets.QDialog):
                 + str(self.session.memory.project_folder) + ") and read by everyone who "
                 "works on it. Your own two notebooks follow you: AZOTH refuses to write a "
                 "file path or this project's names in them.", "hint"))
+        # the starting set: the one shipped, or a private folder of the studio's own
+        start = QtWidgets.QHBoxLayout()
+        self.starter = QtWidgets.QLineEdit(str(memory.get("starter", "") or ""))
+        self.starter.setPlaceholderText("the one shipped with AZOTH")
+        pick = QtWidgets.QPushButton("Browse...")
+        pick.clicked.connect(self._pick_starter)
+        self.again = QtWidgets.QPushButton("Give it again")
+        self.again.setToolTip("Add to your notebooks the starting notes that are missing "
+                              "(for trying a starting set while writing it). Nothing is removed.")
+        self.again.clicked.connect(self.give_again)
+        start.addWidget(self.starter, 1)
+        start.addWidget(pick)
+        start.addWidget(self.again)
+        form.addRow("Starting set", start)
+        form.addRow("", _label(
+            "What a new artist's notebooks begin with. A folder of your own (holding USER.md "
+            "and MEMORY.md) takes the place of the one shipped with AZOTH, and is never "
+            "published with it.", "hint"))
         line = QtWidgets.QHBoxLayout()
         folder = QtWidgets.QPushButton("Open the memory folder")
         folder.clicked.connect(self._open_memory)
@@ -1142,6 +1160,37 @@ class SettingsDialog(QtWidgets.QDialog):
             f"project). A chat left alone for {int(kept.get('archive_days') or 14)} days is "
             "packed into a zip; it can still be taken up again.", "hint"))
         return page
+
+    def _pick_starter(self) -> None:
+        folder = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "A folder holding your own USER.md and MEMORY.md", self.starter.text())
+        if folder:
+            self.starter.setText(folder)
+
+    def give_again(self) -> list:
+        """Give the starting set anew: its notes that are missing from the
+        notebooks are added, nothing is removed."""
+        memory = self.session.memory
+        draft = {"memory": {"starter": self.starter.text().strip()}}
+        source = memory_mod.starter_dir(draft)
+        for target, box in self.notebooks.items():       # what is typed here is kept first
+            if target != memory_mod.PROJECT and memory.size(box.toPlainText()) <= \
+                    memory.limits[target]:
+                try:
+                    memory.set_text(target, box.toPlainText())
+                except (memory_mod.MemoryProblem, OSError):
+                    pass
+        added = memory.start(source, again=True)
+        for target, box in self.notebooks.items():
+            if target != memory_mod.PROJECT:
+                box.setPlainText(memory.text(target))
+        private = source != memory_mod.shipped_starter()
+        self.counts["user"].setText(
+            f"{len(added)} starting note(s) added, from "
+            + ("your own starting set" if private else "the set shipped with AZOTH")
+            + ("" if private or not self.starter.text().strip()
+               else " (your folder was not found)") + ".")
+        return added
 
     def _bring_in(self) -> None:
         folder = QtWidgets.QFileDialog.getExistingDirectory(
@@ -1360,6 +1409,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s["docs_dirs"] = [line.strip() for line in self.folders.toPlainText().splitlines()
                           if line.strip()]
         s.setdefault("memory", {})["approve"] = self.approve.isChecked()
+        s["memory"]["starter"] = self.starter.text().strip()
         s.setdefault("chats", {})["keep"] = self.keep_chats.isChecked()
         s.setdefault("mcp", {})["port"] = self.port.value()
         try:

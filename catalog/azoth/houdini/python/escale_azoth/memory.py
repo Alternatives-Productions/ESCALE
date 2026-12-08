@@ -31,8 +31,9 @@ can add one — a memory that stays small stays useful.
 **The template.** What each notebook is for is written once, in `TEMPLATE`:
 those lines tell AZOTH what is worth keeping, and are shown, greyed, where
 the artist writes in the notebooks themselves (AZOTH's settings › Memory).
-A notebook also **starts** with a few entries shipped with AZOTH
-(``soul/memory/``): `Memory.start` gives them once — an entry that was
+A notebook also **starts** with a few entries: the starting set, shipped
+with AZOTH (``soul/memory/``) or a studio's private one kept outside the
+plugin (`starter_dir`). `Memory.start` gives them once — an entry that was
 rewritten or removed never comes back, and one added to the starting set
 later reaches everybody once (``starter.json`` remembers what was given).
 
@@ -128,9 +129,34 @@ def forbidden(content: str, names=(), looks_like=None) -> str:
     return ""
 
 
-def starter_dir() -> Path:
-    """The starting set shipped with AZOTH."""
+ENV_STARTER = "ESCALE_AZOTH_STARTER"     # a folder holding a studio's own starting set
+
+
+def shipped_starter() -> Path:
+    """The starting set shipped with AZOTH (public, neutral)."""
     return Path(__file__).resolve().parent / "soul" / "memory"
+
+
+def starter_dir(settings: dict | None = None, env=None) -> Path:
+    """The starting set in use: **a private one when there is one**, else
+    the one shipped with AZOTH.
+
+    A studio writes its own starting notes in a folder of its own — outside
+    the plugin, which is public — and points AZOTH at it: the
+    ``ESCALE_AZOTH_STARTER`` variable (for a whole studio), or *Starting
+    set* in AZOTH's settings (for one machine). A private set takes the
+    place of the shipped one; a folder that is not there is ignored."""
+    import os
+
+    env = os.environ if env is None else env
+    for candidate in (env.get(ENV_STARTER, ""),
+                      ((settings or {}).get("memory") or {}).get("starter", "")):
+        candidate = str(candidate or "").strip()
+        if candidate:
+            folder = Path(candidate).expanduser()
+            if folder.is_dir():
+                return folder
+    return shipped_starter()
 
 
 def guide(project: bool = False) -> str:
@@ -273,13 +299,18 @@ class Memory:
         except (OSError, ValueError):
             return []
 
-    def start(self, source=None) -> list:
-        """Give the notebooks their starting entries (``soul/memory``) —
-        each **once**: what was given is remembered, so an entry rewritten
-        or removed since does not come back. Returns what was added,
-        ``[(target, entry)]``. An entry that does not fit is not forced in."""
+    def start(self, source=None, again: bool = False) -> list:
+        """Give the notebooks their starting entries (the starting set in
+        use, see `starter_dir`) — each **once**: what was given is
+        remembered, so an entry rewritten or removed since does not come
+        back. Returns what was added, ``[(target, entry)]``. An entry that
+        does not fit is not forced in.
+
+        *again*: forget what was given and give the set anew — the entries
+        that are missing are added, nothing is removed (to try a starting
+        set while writing it)."""
         source = starter_dir() if source is None else Path(source)
-        given = self._given()
+        given = [] if again else self._given()
         seen = set(given)
         added = []
         for target, filename in FILES.items():
@@ -304,7 +335,7 @@ class Memory:
                 changed = True
             if changed:
                 self.write(target, entries)
-        if len(given) != len(self._given()):
+        if again or len(given) != len(self._given()):
             try:
                 self.folder.mkdir(parents=True, exist_ok=True)
                 (self.folder / STARTER).write_text(json.dumps(given, indent=1) + "\n",

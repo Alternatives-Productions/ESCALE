@@ -145,8 +145,8 @@ class Session:
         self.transport = transport
         self.memory = Memory(settings_mod.config_dir() / "memories",
                              self.settings.get("memory"))
-        try:
-            self.memory.start()          # the starting entries, each given once
+        try:                         # the starting entries, each given once: a studio's
+            self.memory.start(memory_mod.starter_dir(self.settings))   # own set when it has one
         except Exception:                # never a reason not to open AZOTH
             pass
         self.gate = Gate(mode=lambda: self.settings.get("mode", "ask"),
