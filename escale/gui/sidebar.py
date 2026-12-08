@@ -23,7 +23,7 @@ from escale.gui.widgets import (Avatar, ElidedLabel, HoverMore, IconButton, clea
 # (page id, icon, label). Plugin pages slot in between HEAD and TAIL.
 PAGES_HEAD = [
     ("production", "home", "Production"),
-    ("export", "box", "Publishes"),
+    ("export", "box", "Export"),
     ("media", "film", "Media"),
 ]
 

@@ -76,7 +76,7 @@ class WriteDialog(Modal):
         self.comment = None
         if any(plans[r.node].mode == "publish" for r in results):
             self.comment = line_edit("what changed", text=next(iter(comments)) if len(comments) == 1 else "")
-            self.body.addWidget(field("Comment", self.comment, "shown on the Publishes page"))
+            self.body.addWidget(field("Comment", self.comment, "shown on the Export page"))
         note = label("Every path in these files is written relative to them, so the "
                      "package opens from any machine.", "faint small")
         note.setWordWrap(True)

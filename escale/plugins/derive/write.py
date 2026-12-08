@@ -178,7 +178,7 @@ def execute(cooker: Cooker, names=None, user: str = "", dry_run: bool = False) -
                 shutil.rmtree(tmp, ignore_errors=True)
             if info.version != plan.version:
                 raise WriteError(f"published as {info.version.text}, planned {plan.version.text} "
-                                 f"— someone published at the same time; check the Publishes page",
+                                 f"— someone published at the same time; check the Export page",
                                  plan.node)
             result.files = list(info.files)
             log.info("derive: published %s %s for %s", plan.product, info.version.text,

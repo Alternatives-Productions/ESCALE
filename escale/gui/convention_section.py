@@ -887,7 +887,7 @@ class EditRuleDialog(Modal):
     not when it would not work."""
 
     TITLES = {"names": "Names typed by people", "asset": "Asset name", "shot": "Shot name",
-              "scene": "Scene file", "version": "Version", "export": "Published file",
+              "scene": "Scene file", "version": "Version", "export": "Exported file",
               "render": "Render"}
 
     def __init__(self, parent, project, rule: str):

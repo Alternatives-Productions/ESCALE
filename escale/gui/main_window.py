@@ -74,7 +74,7 @@ from escale.gui.widgets import (IconButton, PanelGrip, Toast, TopTabs, btn, fit_
 log = logging.getLogger(__name__)
 
 _TITLES = {
-    "production": "Production", "export": "Publishes", "media": "Media",
+    "production": "Production", "export": "Export", "media": "Media",
     "plugins": "Plugins", "settings": "Settings",
 }
 
@@ -93,7 +93,7 @@ _updates_told = False       # the update message is shown once per launch
 _ENTITY_PAGES = ("production", "export", "media")
 # the core pages shown as tabs of the top bar; a plugin whose manifest says
 # ``tab: true`` adds its page after them (the Library does)
-CORE_TABS = [("production", "home", "Production"), ("export", "box", "Publishes"),
+CORE_TABS = [("production", "home", "Production"), ("export", "box", "Export"),
              ("media", "film", "Media")]
 
 

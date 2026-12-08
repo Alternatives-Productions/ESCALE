@@ -155,7 +155,7 @@ def build(project=None) -> dict:
             + [(conv.version_words(), "the version, written by ESCALE"),
                ("ext", "the software's own extension")]},
         "export": {
-            "key": "export", "title": "Published file", "pattern": conv.export_words(),
+            "key": "export", "title": "Exported file", "pattern": conv.export_words(),
             "example": ex["export"], "state": export_state, "why": export_why,
             "words": _words(core_convention.tokens_of(core_convention.tokenize(
                 conv.export_template, core_convention.EXPORT_TOKENS)))
@@ -369,7 +369,7 @@ def build(project=None) -> dict:
         ("table", {"head": ["Product type", "Format", "Department"],
                    "rows": product_rows(shot_products), "mono": [0, 1],
                    "caption": "Shot products"}),
-        ("note", "A project adds its own product types on the Publishes page (New product › "
+        ("note", "A project adds its own product types on the Export page (New product › "
                  "Custom): camelCase, the format first — `usdGroom`."),
     ]
 

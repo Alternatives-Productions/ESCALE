@@ -1,5 +1,4 @@
-"""The Publishes page (the tab was called Export until 2026-12-08; the
-folder on disk still is) — one collapsible group per PRODUCT (the folders of the
+"""Export page — one collapsible group per PRODUCT (the folders of the
 entity's export folder: ``usdModeling``, ``abcAnimation``…), its publishes
 as rows (``v02.003`` — the major folder and the file's minor, see
 core/publish.py), and a versions inspector.
@@ -350,7 +349,7 @@ class ExportPage(ListKeys, QWidget):
 
     def render(self) -> None:
         vm = self.win.entity
-        # from the asset or shot on: the tab bar already says "Publishes"
+        # from the asset or shot on: the tab bar already says "Export"
         if vm is None:
             self.pathbar.set_crumbs([{"label": "No asset or shot selected", "quiet": True}])
         else:
