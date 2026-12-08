@@ -428,11 +428,25 @@ def task_ok(entity, task: str) -> bool:
     return convention.of(entity).valid_name(task)[0]
 
 
+def frame_token(entity) -> str:
+    """Houdini's frame token on the digits the project asks for (*Settings >
+    Project > General > Frame padding*): ``$F4`` unless the project says
+    otherwise. Reading the frames back never depends on it: the digits are
+    read from the files themselves (`_sequence_of`)."""
+    project = getattr(entity, "project", entity)
+    try:
+        digits = int((getattr(project, "config", None) or {}).get("frame_padding", 4))
+    except (TypeError, ValueError):
+        digits = 4
+    return f"$F{digits}" if 1 <= digits <= 9 else "$F4"
+
+
 def write_name(entity, product: str, ext: str, frames: bool = False) -> str:
     """The working file name of a write: ``<entity>_<product>.<ext>``, with
-    Houdini's ``$F4`` before the extension when there is one file per
-    frame. The publish gives it its version."""
-    frame = ".$F4" if frames and ext in PER_FRAME else ""
+    Houdini's frame token (``$F4``, or the project's frame padding) before
+    the extension when there is one file per frame. The publish gives it
+    its version."""
+    frame = f".{frame_token(entity)}" if frames and ext in PER_FRAME else ""
     return f"{export_stem(entity, product)}{frame}.{ext}"
 
 
@@ -447,15 +461,16 @@ def render_identifiers(entity) -> list:
 def render_output(entity, identifier: str, render_type: str = "",
                   extension: str = "exr") -> dict:
     """Where the next render of *identifier* goes and what its frames are
-    called, by the project's naming convention — with Houdini's ``$F4`` as
-    the frame. ``{"version", "folder", "name", "path"}``; nothing is made."""
+    called, by the project's naming convention — with Houdini's frame token
+    (``$F4``, or the project's frame padding) as the frame. ``{"version", "folder", "name", "path"}``; nothing is made."""
     from escale.core import media
     from escale.core.exceptions import EscaleError
 
     if not hasattr(media, "render_output"):
         raise LibraryError("This needs ESCALE 0.5.3 or later")
     try:
-        return media.render_output(entity, identifier, render_type, extension, frame="$F4")
+        return media.render_output(entity, identifier, render_type, extension,
+                                   frame=frame_token(entity))
     except EscaleError as exc:
         raise LibraryError(str(exc)) from exc
 

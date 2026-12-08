@@ -693,7 +693,7 @@ class MainWindow(QMainWindow):
         self.view = view
         self.render()
 
-    def _pick_file(self, version: int) -> None:
+    def _pick_file(self, version) -> None:
         dept = (self.sel or {}).get("dept") or self.nav.get("dept")
         task = (self.sel or {}).get("task") or self.nav.get("task")
         self.sel = {"type": "file", "dept": dept, "task": task, "version": version}
@@ -1041,7 +1041,9 @@ class MainWindow(QMainWindow):
         existing = list(vm.depts.get(dept, {}))
         log.debug("new task dialog for %s/%s (existing: %s)", vm.full_name, dept,
                   ", ".join(existing) or "none")
-        dlg = NewTaskDialog(self, vm.full_name, dept, existing, default=DEFAULT_TASK)
+        dlg = NewTaskDialog(self, vm.full_name, dept, existing, default=DEFAULT_TASK,
+                            convention=None if self.pvm.project.is_prism
+                            else self.pvm.project.convention)
         if not dlg.exec() or dlg.result_data is None:
             log.debug("new task cancelled")
             return
@@ -1102,6 +1104,9 @@ class MainWindow(QMainWindow):
             self.browser.reveal_file(dept, task, Path(path))
             motion.arm("pulse")
         self.render()
+        prefs = self.user_settings.get("preferences", {})
+        if isinstance(prefs, dict) and prefs.get("open_after_save") == "open":
+            self.open_path(str(path))         # Settings > Preferences: open it in its software
 
     def publish(self, product=None) -> None:
         """Publish the current latest scene file into ``export/<product>/``
@@ -1355,10 +1360,17 @@ class MainWindow(QMainWindow):
             self.apply_layout(layout)
         cfg = self.pvm.project.config
         cfg.setdefault("project", {})
-        cfg["project"]["name"] = general["name"]
-        cfg["project"]["abbreviation"] = general["abbr"].upper()
-        self.pvm.project.name = general["name"]
-        self.pvm.project.abbreviation = general["abbr"].upper()
+        # the page refuses these before it gets here (general_problem); this
+        # is the last guard: never an empty name, never an abbreviation that
+        # would orphan the assets already made
+        name = str(general["name"]).strip() or self.pvm.project.name
+        abbr = str(general["abbr"]).strip().upper()
+        if not abbr or self.pvm.project.abbreviation_locked:
+            abbr = self.pvm.project.abbreviation
+        cfg["project"]["name"] = name
+        cfg["project"]["abbreviation"] = abbr
+        self.pvm.project.name = name
+        self.pvm.project.abbreviation = abbr
         try:
             cfg["fps"] = float(general["fps"]) if "." in general["fps"] \
                 else int(general["fps"])
@@ -1389,13 +1401,26 @@ class MainWindow(QMainWindow):
         # the user's own HDA folders (the Houdini plugin adds them to Houdini's)
         self.user_settings["houdini_hda_dirs"] = [
             str(p).strip() for p in user.get("houdini_hda_dirs", []) if str(p).strip()]
+        was_view = str(self.user_settings.get("preferences", {}).get("default_view", "list"))
         self.user_settings.setdefault("preferences", {}).update(user["preferences"])
         self.user_settings["plugins"] = {
             k: bool(v) for k, v in user.get("plugins", {}).items()}
         core_user.save(self.user_settings)
         # the Animations switch applies at once
         motion.set_enabled(bool(self.user_settings["preferences"].get("motion", True)))
-        self.sidebar.set_user(self.user_settings.get("login", ""))
+        self._use_login(self.user_settings.get("login", ""))
+        # ...and so does the default view, when it was changed
+        view = str(self.user_settings["preferences"].get("default_view", "list"))
+        if view != was_view and view in ("list", "grid"):
+            self.view = view
+
+    def _use_login(self, login: str) -> None:
+        """The artist's login changed: the left panel shows it, and "mine"
+        (whose work in progress a file is) is judged with it from now on."""
+        from escale.gui import viewmodel as _viewmodel
+
+        _viewmodel.CURRENT_USER = str(login or "")
+        self.sidebar.set_user(login)
 
     def apply_layout(self, layout: dict) -> None:
         """Rename / add / remove the project's folders on disk to match
@@ -1434,40 +1459,48 @@ class MainWindow(QMainWindow):
     }
 
     def save_variable(self, var, value: str, desc: str) -> None:
+        """Keep a variable edited on the Variables page. A value that cannot
+        be kept (an empty project name, a frame rate that is not a number, an
+        abbreviation the assets already carry) raises :class:`EscaleError`
+        with the reason — nothing is saved then."""
         cfg = self.pvm.project.config
         key = var.key
         if var.scope == "project":
             if key in self._BUILTIN_TARGETS:
                 target = self._BUILTIN_TARGETS[key]
                 if target[0] == "project":
+                    value = str(value).strip()
+                    if target[1] == "abbreviation":
+                        value = value.upper()
+                        if value != self.pvm.project.abbreviation:
+                            if self.pvm.project.abbreviation_locked:
+                                raise EscaleError(
+                                    "The abbreviation is in the name of every asset: it "
+                                    "cannot change once an asset exists")
+                            if not re.match(r"^[A-Z]{3,}$", value):
+                                raise EscaleError(
+                                    "The abbreviation is 3 capital letters or more")
+                    elif not value:
+                        raise EscaleError("The project needs a name")
                     cfg.setdefault("project", {})[target[1]] = value
                     setattr(self.pvm.project,
                             "name" if target[1] == "name" else "abbreviation", value)
+                elif key in self._NUMBERS:
+                    cfg[target[0]] = self._number(key, value, whole=key != "FPS")
                 else:
-                    coerced: object = value
-                    try:
-                        coerced = float(value) if "." in value else int(value)
-                    except ValueError:
-                        pass
-                    cfg[target[0]] = coerced
+                    cfg[target[0]] = str(value).strip()
             elif key in ("RES_W", "RES_H"):
                 from escale.core.variables import project_resolution
                 w, h = project_resolution(cfg)
-                try:
-                    if key == "RES_W":
-                        w = int(value)
-                    else:
-                        h = int(value)
-                except ValueError:
-                    return
+                if key == "RES_W":
+                    w = self._number(key, value, least=1)
+                else:
+                    h = self._number(key, value, least=1)
                 cfg["resolution"] = [w, h]
             elif key == "VERSION_PADDING":
-                try:
-                    cfg.setdefault("versioning", {})["padding"] = int(value)
-                except ValueError:
-                    return
+                cfg.setdefault("versioning", {})["padding"] = self._number(key, value, least=1)
             elif key == "PROJECT_ROOT":
-                return  # moving a project is not a variable edit
+                raise EscaleError("Moving a project is done in the file manager, not here")
             else:
                 cfg.setdefault("variables", {})[key] = {
                     "value": value, "desc": desc}
@@ -1475,14 +1508,34 @@ class MainWindow(QMainWindow):
         elif var.scope == "user":
             if key == "USER":
                 self.user_settings["login"] = value
-                self.sidebar.set_user(value)
-            elif key.endswith("_PATH"):
-                dcc = key[:-5].lower()
-                self.user_settings.setdefault("dcc", {})[dcc] = value
+                self._use_login(value)
+            elif not getattr(var, "custom", False) and key in self._APP_PATHS:
+                # where a software lives on this machine (Settings > Applications)
+                self.user_settings.setdefault("dcc", {})[self._APP_PATHS[key]] = value
             else:
                 self.user_settings.setdefault("variables", {})[key] = {
                     "value": value, "desc": desc}
             core_user.save(self.user_settings)
+
+    # the built-in variables that are numbers
+    _NUMBERS = ("FPS", "START_FRAME", "FRAME_PADDING")
+    # the built-in user variables that are a software's place on this machine;
+    # a variable the artist CREATED under any name (HDA_PATH,
+    # HOUDINI_OTLSCAN_PATH…) is theirs, and is kept as a variable
+    _APP_PATHS = {"HOUDINI_PATH": "houdini", "MAYA_PATH": "maya", "NUKE_PATH": "nuke",
+                  "RESOLVE_PATH": "resolve"}
+
+    @staticmethod
+    def _number(key: str, value, whole: bool = True, least: float = 0):
+        """*value* as the number the variable *key* must be."""
+        text = str(value).strip()
+        try:
+            number = int(text) if whole or "." not in text else float(text)
+        except ValueError:
+            raise EscaleError(f"${key} must be a {'whole ' if whole else ''}number") from None
+        if number < least or (key in ("FPS", "FRAME_PADDING") and number <= 0):
+            raise EscaleError(f"${key} is too small")
+        return number
 
     def create_variable(self, key: str, value: str, desc: str, scope: str) -> None:
         if scope == "project":

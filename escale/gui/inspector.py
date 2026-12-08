@@ -112,7 +112,8 @@ class TimelineEntry(QWidget):
 class Inspector(QWidget):
     """340px right panel (.insp)."""
 
-    file_picked = Signal(int)
+    # a version is a Version (major, minor), not a whole number: sent as it is
+    file_picked = Signal(object)
     open_requested = Signal(str)
     publish_requested = Signal()
     save_requested = Signal()

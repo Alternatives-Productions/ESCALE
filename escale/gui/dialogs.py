@@ -466,13 +466,14 @@ class NamePreview(QFrame):
             f'font-family: "{theme.MONO}"; font-size: {theme.FS_BASE}px;')
         lay.addWidget(self._code)
 
-    def set_parts(self, parts: list[tuple[str, bool, str | None]]) -> None:
+    def set_parts(self, parts: list[tuple[str, bool, str | None]],
+                  separator: str = "_") -> None:
         html = []
         for i, (text, ok, hue) in enumerate(parts):
             color = hue or (theme.INK if ok else theme.FAINT)
             html.append(f'<span style="color:{color}">{text}</span>')
             if i < len(parts) - 1:
-                html.append(f'<span style="color:{theme.FAINT}">_</span>')
+                html.append(f'<span style="color:{theme.FAINT}">{separator}</span>')
         self._code.setText("".join(html))
 
 
@@ -519,7 +520,9 @@ class CreateAssetDialog(Modal):
     def _sync(self) -> None:
         name = self.name.text()
         variant = self.variant.text()
-        name_ok = bool(_CAMEL_RE.match(name))
+        # the project's own rule for names (camelCase, or letters and digits)
+        conv = self.pvm.project.convention
+        name_ok = bool(name) and conv.valid_name(name, "Asset name")[0]
         var_ok = variant == "" or bool(_VARIANT_RE.match(variant))
         folder = self.folder.text().strip()
         try:
@@ -536,6 +539,16 @@ class CreateAssetDialog(Modal):
                  (name or "name", name_ok, None)]
         if variant:
             parts.append((variant, var_ok, None))
+        from escale.core import convention as core_convention
+
+        if conv.asset_template != core_convention.DEFAULTS["asset"]["template"] \
+                and name_ok and var_ok:
+            # a project that changed the asset pattern: the name as IT writes it
+            try:
+                parts = [(conv.asset_name(self.cat.value(), name, variant or None),
+                          True, None)]
+            except Exception:  # noqa: BLE001 - the preview never stops the dialog
+                pass
         self.preview.set_parts(parts)
         self.create.setEnabled(name_ok and var_ok and folder_ok)
 
@@ -618,13 +631,18 @@ class NewTaskDialog(Modal):
     """Name a new task inside a department (default ``main``)."""
 
     def __init__(self, parent, entity_name: str, dept: str, existing: list[str],
-                 default: str = "main"):
+                 default: str = "main", convention=None):
         super().__init__(parent, "New task", f"{entity_name} · {dept}")
         self.result_data = None
         self._existing = set(existing)
+        # the project's rule for names (None: THE PROTOCOL's camelCase)
+        self._conv = convention
+        self._free = getattr(convention, "case", "camel") != "camel"
         self.name = line_edit("main", mono=True, text=default)
         self.name.textChanged.connect(lambda _: self._sync())
-        self.body.addWidget(field("Task", self.name, "camelCase · e.g. main, review, layoutA"))
+        self.body.addWidget(field(
+            "Task", self.name, ("letters and digits" if self._free else "camelCase")
+            + " · e.g. main, review, layoutA"))
         self.hint = label("", "faint small")
         self.hint.setStyleSheet(f"color: {theme.DANGER}; font-size: {theme.FS_SM}px;")
         self.body.addWidget(self.hint)
@@ -640,12 +658,15 @@ class NewTaskDialog(Modal):
 
     def _sync(self) -> None:
         name = self.name.text().strip()
-        ok = bool(_CAMEL_RE.match(name))
+        ok = (bool(name) and self._conv.valid_name(name, "Task name")[0]) \
+            if self._conv is not None else bool(_CAMEL_RE.match(name))
         exists = name in self._existing
         mark_state(self.name, "" if name == "" else
                    ("valid" if ok and not exists else "invalid"))
         self.hint.setText("already exists" if exists else
-                          ("" if ok or name == "" else "camelCase: start lowercase, no spaces"))
+                          ("" if ok or name == "" else
+                           ("letters and digits only" if self._free
+                            else "camelCase: start lowercase, no spaces")))
         self.create.setEnabled(ok and not exists)
 
     def _create(self) -> None:
@@ -713,16 +734,34 @@ class NewProductDialog(Modal):
 
 
 class CreateShotDialog(Modal):
+    """A sequence number and a shot number. How they are written (prefixes,
+    digits, what stands between them) and how they are counted (*Numbered
+    by*: 10, 20, 30…) is the project's naming convention: the preview shows
+    the name as the project writes it, and the next free number is proposed
+    — in grey in the fields, and typed for you by a click on a sequence."""
+
     def __init__(self, parent, pvm):
         super().__init__(parent, "New Shot", "Create")
         self.pvm = pvm
         self.result_data = None
+        self.conv = pvm.project.convention
+        self.step = self.conv.step
+        self._taken: dict = {}               # sequence number -> its shot numbers
+        for vm in pvm.shots:
+            try:
+                parsed = self.conv.parse_shot(vm.full_name)
+            except Exception:  # noqa: BLE001 - a shot named another way: not counted
+                continue
+            self._taken.setdefault(int(parsed["sequence"]), []).append(int(parsed["shot"]))
+        known = [n for n in (self._sequence_number(s["code"]) for s in pvm.sequences)
+                 if n is not None] + list(self._taken)
         grid = QHBoxLayout()
         grid.setSpacing(14)
-        self.seq = line_edit("20", mono=True)
+        # in grey: the next sequence, the next shot (what the convention counts by)
+        self.seq = line_edit(str(max(known) + self.step if known else self.step), mono=True)
         self.seq.textChanged.connect(lambda _: self._sync())
         grid.addWidget(field("Sequence", self.seq, "number"), 1)
-        self.shot = line_edit("10", mono=True)
+        self.shot = line_edit(str(self.step), mono=True)
         self.shot.textChanged.connect(lambda _: self._sync())
         grid.addWidget(field("Shot", self.shot, "number"), 1)
         host = QWidget()
@@ -736,9 +775,12 @@ class CreateShotDialog(Modal):
             row = QHBoxLayout()
             row.setSpacing(6)
             for s in pvm.sequences:
+                number = self._sequence_number(s["code"])
+                if number is None:
+                    continue
                 b = btn(s["code"], sm=True)
-                b.clicked.connect(
-                    lambda _=False, c=s["code"]: self.seq.setText(str(int(c[2:]))))
+                b.setToolTip("This sequence, and its next shot")
+                b.clicked.connect(lambda _=False, n=number: self._pick_sequence(n))
                 row.addWidget(b)
             row.addStretch(1)
             sug.addLayout(row)
@@ -757,15 +799,46 @@ class CreateShotDialog(Modal):
         self.seq.setFocus()
         self._sync()
 
+    @staticmethod
+    def _sequence_number(code: str):
+        """``sq0020`` → 20, whatever the project's prefix is."""
+        match = re.search(r"(\d+)$", str(code or ""))
+        return int(match.group(1)) if match else None
+
+    def next_shot(self, sequence: int) -> int:
+        """The next shot of *sequence*: after its last one, by the
+        convention's step (the first one when the sequence is new)."""
+        taken = self._taken.get(int(sequence)) or []
+        return (max(taken) + self.step) if taken else self.step
+
+    def _pick_sequence(self, number: int) -> None:
+        self.seq.setText(str(number))
+        self.shot.setText(str(self.next_shot(number)))
+
+    def _code(self, kind: str, text: str) -> tuple:
+        """The sequence / shot as the project writes it, and whether it is one."""
+        rule = self.conv.shot
+        prefix = str(rule["sequence_prefix" if kind == "sequence" else "shot_prefix"])
+        blank = prefix + "_" * int(rule["padding"])
+        if not text.isdigit() or int(text) <= 0:
+            return blank, False
+        try:
+            return (self.conv.normalize_sequence(int(text)) if kind == "sequence"
+                    else self.conv.normalize_shot(int(text))), True
+        except Exception:  # noqa: BLE001
+            return blank, False
+
     def _sync(self) -> None:
         seq, shot = self.seq.text(), self.shot.text()
-        seq_ok, shot_ok = seq.isdigit(), shot.isdigit()
+        seq_code, seq_ok = self._code("sequence", seq)
+        shot_code, shot_ok = self._code("shot", shot)
         mark_state(self.seq, "" if not seq else ("valid" if seq_ok else "invalid"))
         mark_state(self.shot, "" if not shot else ("valid" if shot_ok else "invalid"))
-        seq_code = f"sq{int(seq):04d}" if seq_ok else "sq____"
-        shot_code = f"sh{int(shot):04d}" if shot_ok else "sh____"
+        if seq_ok:                           # in grey: the next shot of that sequence
+            self.shot.setPlaceholderText(str(self.next_shot(int(seq))))
         self.preview.set_parts([(seq_code, seq_ok, theme.SHOT_HUE),
-                                (shot_code, shot_ok, None)])
+                                (shot_code, shot_ok, None)],
+                               separator=str(self.conv.shot["separator"]))
         self.create.setEnabled(seq_ok and shot_ok)
 
     def _create(self) -> None:

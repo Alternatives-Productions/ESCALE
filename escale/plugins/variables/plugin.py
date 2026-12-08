@@ -13,6 +13,7 @@ from qtpy.QtWidgets import (
 )
 
 from escale.core import templates as core_templates
+from escale.core.exceptions import EscaleError
 from escale.core import user_settings as core_user
 from escale.core import variables as core_vars
 from escale.gui import icons, theme
@@ -344,7 +345,11 @@ class VariablesPage(QWidget):
     def _save(self, var) -> None:
         value = self._value_edit.text()
         desc = self._desc_edit.text()
-        self.win.save_variable(var, value, desc)
+        try:
+            self.win.save_variable(var, value, desc)
+        except EscaleError as exc:           # a value that cannot be kept: said, not saved
+            self.win.toast_error(str(exc))
+            return
         self.toast.emit(f"Saved ${var.key}")
         self.render_content()
 

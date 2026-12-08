@@ -119,6 +119,22 @@ class Project:
         return str(self.config.get("naming_style", "") or "").lower() == "prism"
 
     @property
+    def abbreviation_locked(self) -> bool:
+        """True once the abbreviation is written on disk: it starts the name
+        of every asset, of its folder and of its files, and nothing renames
+        those. Changing it then would leave every asset pointing at a folder
+        that does not exist — so it is locked as soon as one asset is made.
+        (An adopted Prism project writes no abbreviation in its names.)"""
+        if self.is_prism:
+            return False
+        try:
+            if "PROJECT_ABBR" not in str(self.convention.asset_template):
+                return False
+            return bool(self.list_assets())
+        except Exception:   # a project that cannot be read: nothing is changed in it
+            return True
+
+    @property
     def pipeline_dir(self) -> Path:
         return self.root / self.folder("pipeline")
 

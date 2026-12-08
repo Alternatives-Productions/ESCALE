@@ -480,7 +480,10 @@ class SetupCard(QtWidgets.QFrame):
                 names, problem = providers.list_models(resolved, transport), ""
             except Exception as exc:
                 names, problem = [], str(exc)
-            self.tested.emit(pid, names, problem)
+            try:
+                self.tested.emit(pid, names, problem)
+            except RuntimeError:             # the card was closed while the service answered
+                pass
 
         threading.Thread(target=work, daemon=True, name="azoth-setup").start()
 
@@ -1330,7 +1333,10 @@ class SettingsDialog(QtWidgets.QDialog):
                 names, problem = providers.list_models(resolved), ""
             except Exception as exc:
                 names, problem = [], str(exc)
-            self.models_ready.emit(names, problem)
+            try:
+                self.models_ready.emit(names, problem)
+            except RuntimeError:             # the window was closed while the service answered
+                pass
 
         threading.Thread(target=work, daemon=True, name="azoth-models").start()
 
