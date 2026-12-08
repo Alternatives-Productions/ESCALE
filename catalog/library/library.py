@@ -15,7 +15,10 @@ asset          ``<asset>/textures/``                          that asset
 
 An asset's resources share its ``textures`` folder with its **texture sets**
 (``textures/v0003/`` — versioned as a whole, see ``core/textures.py``): the
-sets are listed first, the free sub-folders after.
+sets are listed first, the free sub-folders after. The same sets show on the
+Export page as the product ``textureSet``, where one of them is tagged
+**PUBLISH** — the set lookdev reads; the Library shows that tag
+(`LibraryItem.published`) and leaves it to the Export page to set.
 
 **Files a texture set holds that the naming rule does not recognise**
 (``_4K_DIFF2_ACEScg.1002.tif``, another software's ``…_BaseColor.1001.exr``,
@@ -218,6 +221,7 @@ class LibraryItem:
     numbers: tuple = ()                # the frame or tile number of each of `files`
     stray: object = None               # in a texture set but not named by the rule (a StrayTexture)
     strays: int = 0                    # a texture set: how many of its maps are not named by the rule
+    published: bool = False            # a texture set: tagged PUBLISH on the Export page (lookdev reads it)
 
     @property
     def preview(self) -> Path | None:
@@ -421,7 +425,10 @@ def _texture_sets(level: Level) -> list[LibraryItem]:
             count=len(files), user=str(note.get("user", "") or ""),
             comment=str(notes.get(folder.name) if folder.name in notes
                         else note.get("comment", "") or ""),
-            files=(folder,), tags=_tags_of(tags, folder.name))))
+            files=(folder,), tags=_tags_of(tags, folder.name),
+            # the PUBLISH tag is set on the Export page (core/textures.py) and
+            # kept in the set's own note: shown here, not changed here
+            published=bool(note.get("published", False)))))
     return [item for _n, item in sorted(found, key=lambda e: e[0], reverse=True)]
 
 

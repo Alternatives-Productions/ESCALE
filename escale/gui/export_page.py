@@ -77,6 +77,12 @@ _ROW_MARGINS = (38, 0, 16, 0)
 _ROW_SPACING = 12
 
 
+def vtext(info) -> str:
+    """How a line's version is written: ``v02.003`` for a publish, the
+    folder's own name (``v0003``) for a texture set."""
+    return str(getattr(info, "name", "") or "") or vstr(info.version)
+
+
 class VersionRow(DragOut, HoverMore, QFrame):
     """One publish of a product: version (major.minor), the real type of its
     files, the note, when (the exact date as tooltip) and who published it —
@@ -116,7 +122,7 @@ class VersionRow(DragOut, HoverMore, QFrame):
         name_wrap.setSpacing(14)
         # a plain label, not ElidedLabel: its Ignored size policy collapses
         # to zero width beside a stretch and the version never showed
-        name = label(vstr(info.version) or "\u2014")
+        name = label(vtext(info) or "\u2014")
         name.setStyleSheet(
             f'font-family: "{theme.MONO}"; font-size: {theme.FS_MD}px; font-weight: 600;')
         name_wrap.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -395,7 +401,8 @@ class ExportPage(ListKeys, QWidget):
         show.clicked.connect(lambda *_: self.open_requested.emit(str(folder)))
         self._footer_lay.addWidget(show)
         self._footer_lay.addWidget(self._new_product_button(vm))
-        name = cur.name if cur is not None else ""
+        # the texture sets are not published into: they come through the Library
+        name = cur.name if cur is not None and not cur.textures else ""
         pub = btn(f"Publish to {name}" if name else "Publish", "box")
         pub.setToolTip("Publish the latest scene of the task in hand"
                        + (f" as a new version of {name}" if name else "")
@@ -484,12 +491,16 @@ class ExportPage(ListKeys, QWidget):
         for p in shown:
             open_ = self._open_groups.get(p.name, False)
             n = len(p.versions)
-            count = (f"{n} version{'s' if n != 1 else ''}" if n else "empty") + (
-                f" · {cap(p.dept)}" if p.dept else "") + ("" if p.known else " · custom")
+            if p.textures:
+                count = f"{n} set{'s' if n != 1 else ''} · in the textures folder"
+            else:
+                count = (f"{n} version{'s' if n != 1 else ''}" if n else "empty") + (
+                    f" · {cap(p.dept)}" if p.dept else "") + ("" if p.known else " · custom")
             gh = GroupHeader(p.name, count, theme.FMT_COLORS.get(p.fmt, theme.FAINT), open_,
                              when=p.latest.date if p.latest else None,
                              when_width=widths["DATE"], trail=_DATE_TRAIL, menu=True)
-            gh.setProperty("product", p.name)       # a drop on the line targets it
+            if not p.textures:                      # nothing is published into the sets
+                gh.setProperty("product", p.name)   # a drop on the line targets it
             gh.toggled.connect(lambda o, name=p.name: self._toggle(name, o))
             gh.menu_requested.connect(lambda pos, pr=p: self._product_menu(pos, vm, pr))
             on_line = self.sel_header == p.name
@@ -512,7 +523,8 @@ class ExportPage(ListKeys, QWidget):
                             and (self.sel_version == info.version or
                                  (self.sel_version is None and info is p.latest)))
                 row = VersionRow(info, p.fmt, latest=info is p.latest, selected=selected)
-                row.setProperty("product", p.name)
+                if not p.textures:
+                    row.setProperty("product", p.name)
                 row.clicked.connect(lambda pr=p, inf=info: self._select(pr, inf))
                 row.opened.connect(
                     lambda inf=info: self.open_requested.emit(str(inf.path)))
@@ -618,10 +630,12 @@ class ExportPage(ListKeys, QWidget):
 
     def _product_menu(self, pos, vm, product) -> None:
         menu = self._menu()
-        menu.addAction(f"Publish to {product.name}…").triggered.connect(
-            lambda *_: self.publish_requested.emit(product.name))
-        folder = vm.entity.export_path() / product.name
-        menu.addAction("Open folder").triggered.connect(
+        if not product.textures:
+            menu.addAction(f"Publish to {product.name}…").triggered.connect(
+                lambda *_: self.publish_requested.emit(product.name))
+        folder = product.folder or vm.entity.export_path() / product.name
+        menu.addAction("Open textures folder" if product.textures else "Open folder"
+                       ).triggered.connect(
             lambda *_: self.open_requested.emit(str(folder)))
         menu.addSeparator()
         self._new_product_menu(menu, vm)
@@ -637,9 +651,10 @@ class ExportPage(ListKeys, QWidget):
         menu.addAction("Unset publish" if info.published else "Set as publish"
                        ).triggered.connect(
             lambda *_: self.published_requested.emit(product, info, not info.published))
-        menu.addSeparator()
-        menu.addAction(f"Publish to {product.name}…").triggered.connect(
-            lambda *_: self.publish_requested.emit(product.name))
+        if not product.textures:
+            menu.addSeparator()
+            menu.addAction(f"Publish to {product.name}…").triggered.connect(
+                lambda *_: self.publish_requested.emit(product.name))
         menu.exec(pos)
 
     # ------------------------------------------------------------------
@@ -672,7 +687,8 @@ class ExportPage(ListKeys, QWidget):
         head = QVBoxLayout()
         head.setContentsMargins(18, 22, 18, 6)
         head.setSpacing(4)
-        head.addWidget(label("PUBLISHED PRODUCT", "insp-kind"))
+        head.addWidget(label("TEXTURE SETS" if product.textures else "PUBLISHED PRODUCT",
+                             "insp-kind"))
         t = label(product.name, "insp-title-mono")
         t.setWordWrap(True)
         head.addWidget(t)
@@ -685,6 +701,13 @@ class ExportPage(ListKeys, QWidget):
             tags.addWidget(Tag("custom", theme.FAINT))
         tags.addStretch(1)
         head.addLayout(tags)
+        if product.textures:
+            why = label("The asset's texture sets. They stay in its textures folder "
+                        "(the Library shows them too): nothing is copied here. Set as "
+                        "publish marks the set lookdev reads.", "dim small")
+            why.setWordWrap(True)
+            head.addSpacing(6)
+            head.addWidget(why)
         lay.addLayout(head)
         if not product.versions:
             sec = QVBoxLayout()
@@ -729,7 +752,7 @@ class ExportPage(ListKeys, QWidget):
             cl.setSpacing(6)
             top = QHBoxLayout()
             top.setSpacing(8)
-            top.addWidget(label(vstr(info.version), "mono strong"))
+            top.addWidget(label(vtext(info), "mono strong"))
             if latest:
                 top.addWidget(LatestTag())
             if info.published:
@@ -792,11 +815,13 @@ class ExportPage(ListKeys, QWidget):
         fl = QHBoxLayout(foot)
         fl.setContentsMargins(theme.GUTTER - 2, 0, theme.GUTTER - 2, 0)
         fl.setSpacing(10)
-        fl.addWidget(label(vstr(cur.version), "mono dim small"))
+        fl.addWidget(label(vtext(cur), "mono dim small"))
         fl.addStretch(1)
         pub = btn("Unset publish" if cur.published else "Set as publish",
                   "check", good=not cur.published)
-        pub.setToolTip("The version in use downstream — in a shot package "
+        pub.setToolTip("The set lookdev reads — DERIVE's Import textures takes it "
+                       "before the latest" if product.textures else
+                       "The version in use downstream — in a shot package "
                        "or the final USD package")
         pub.clicked.connect(
             lambda _=False, pr=product, inf=cur:

@@ -150,6 +150,15 @@ def test_an_asset_shows_its_texture_sets_then_its_resources(project, outside):
     assert [i.name for i in sets] == ["v0002", "v0001"] and sets[0].kind == "texture_set"
     assert library.categories(level) == ["references"]             # v#### is not a category
     assert library.texture_summary(hero, sets[0])                  # readable, never raises
+    # the PUBLISH tag of the Export page shows on the set; the note it is
+    # kept in is not taken for a resource of the set
+    from escale.core import textures
+
+    assert [i.published for i in sets] == [False, False]
+    textures.set_published(hero, 1, user="ann")
+    sets = library.list_library(level)[0][1]
+    assert [(i.name, i.published, i.count) for i in sets] == [("v0002", False, 1),
+                                                              ("v0001", True, 1)]
 
 
 def test_empty_categories_show_and_can_be_made(project):

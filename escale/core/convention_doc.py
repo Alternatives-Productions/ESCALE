@@ -406,6 +406,11 @@ def build(project=None) -> dict:
         ("path", f"<asset>/{textures_dir}/v####/"),
         ("note", "A texture set is versioned as a whole. Files that are not named by the "
                  "rule are listed apart in the Library, which can rename them."),
+        ("p", "**The set lookdev reads.** The sets also show on the Export page, as the "
+              "product `textureSet`. They are not copied there: they stay in the textures "
+              "folder. *Set as publish* on one of them tags it **PUBLISH**: lookdev then "
+              "reads that set, whatever newer set is still being painted. With no tag, "
+              "lookdev reads the latest."),
     ]
 
     materials = [

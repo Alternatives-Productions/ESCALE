@@ -14,6 +14,7 @@ from escale.core import media as core_media
 from escale.core.publish import (list_products, list_publishes, product_ext,
                                  products_for, split_extension)
 from escale.core import status as core_status
+from escale.core import textures as core_textures
 from escale.core import versioning
 from escale.core.config import Config
 from escale.core.entity import Asset
@@ -78,13 +79,17 @@ class ProductVM:
     publishes; a folder with no publish yet has ``latest`` None."""
 
     def __init__(self, name: str, fmt: str, dept: str, versions: list,
-                 known: bool = True):
+                 known: bool = True, folder=None, textures: bool = False):
         self.name = name
         self.fmt = fmt
         self.dept = dept
         self.known = known                # in the catalog (built-in or project)
         self.versions = versions          # list[PublishInfo], ascending
         self.latest = versions[-1] if versions else None
+        self.folder = folder              # where it is on disk
+        # the asset's texture sets (``textures/v0003/``), listed here to carry
+        # the PUBLISH tag: nothing is published *into* it from this page
+        self.textures = textures
 
 
 class IdentifierVM:
@@ -191,6 +196,14 @@ class EntityVM:
         grouped: dict[str, list] = {}
         for info in list_publishes(entity):
             grouped.setdefault(info.product_type, []).append(info)
+        # an asset's texture sets stay in its textures folder (the Library
+        # shows them too); they are listed with the products because lookdev
+        # uses one of them, and that one carries the PUBLISH tag
+        try:
+            sets = core_textures.texture_sets(entity)
+        except Exception:                        # an odd folder must not empty the page
+            log.warning("texture sets of %s not read", entity.full_name, exc_info=True)
+            sets = []
         self.products = []
         # every product folder on disk, the empty ones included
         for ptype in list_products(entity):
@@ -199,8 +212,16 @@ class EntityVM:
             fmt = product_format(ptype, products_table,
                                  infos[-1].files if infos else [])
             dept = str(spec.get("dept", ""))
+            if sets and ptype == core_textures.PRODUCT:
+                continue                  # the name is the texture sets' (below)
             self.products.append(ProductVM(ptype, fmt, dept, infos,
-                                           known=ptype in products_table))
+                                           known=ptype in products_table,
+                                           folder=entity.export_path() / ptype))
+        if sets:
+            self.products.append(ProductVM(
+                core_textures.PRODUCT, "tex", "", sets, known=True,
+                folder=entity.textures_path(), textures=True))
+            self.products.sort(key=lambda p: p.name)
 
         self.media = core_media.list_media(entity)
         catalog = core_media.identifier_catalog(entity.project)

@@ -33,6 +33,7 @@ from escale.core import plugins as core_plugins
 from escale.core import status as core_status
 from escale.core import templates as core_templates
 from escale.core import user_settings as core_user
+from escale.core import textures as core_textures
 from escale.core import versioning
 from escale.core.publish import add_product_type as core_add_product_type
 from escale.core.publish import create_product as core_create_product
@@ -926,8 +927,13 @@ class MainWindow(QMainWindow):
         if vm is None:
             return
         try:
-            core_set_published(vm.entity, product.name, info.version, published,
-                               user=self.user_settings.get("login", ""))
+            user = self.user_settings.get("login", "")
+            if getattr(product, "textures", False):
+                # a texture set: tagged where it is, in the textures folder
+                core_textures.set_published(vm.entity, info.version, published, user=user)
+            else:
+                core_set_published(vm.entity, product.name, info.version, published,
+                                   user=user)
         except EscaleError as exc:
             log.warning("set published failed: %s", exc)
             QMessageBox.warning(self, "Publish tag", str(exc))
@@ -938,7 +944,7 @@ class MainWindow(QMainWindow):
         self.export_page.open_group(product.name)
         back = (("Undo", lambda: self.set_published(product, info, not published, undo=False))
                 if undo else None)
-        self.toast(f"{product.name} {vstr(info.version)} · "
+        self.toast(f"{product.name} {getattr(info, 'name', '') or vstr(info.version)} · "
                    f"{'PUBLISH tag set' if published else 'PUBLISH tag removed'}",
                    kind="ok", action=back)
         self.render()

@@ -528,6 +528,14 @@ def _mini_tag(text: str, color: str) -> QLabel:
     return lab
 
 
+def _publish_tag() -> QLabel:
+    """PUBLISH on a texture set: the one lookdev reads. Set on the Export
+    page; here it is only shown."""
+    lab = _mini_tag("PUBLISH", theme.GREEN)
+    lab.setToolTip("The set lookdev reads. The tag is set on the Export page.")
+    return lab
+
+
 class _Clickable(DragOut, QFrame):
     """What a card and a list row share: click selects, double-click opens,
     right-click asks for the menu, and it can be dragged out as files."""
@@ -612,6 +620,8 @@ class ResourceCard(_Clickable):
         meta.setSpacing(6)
         meta.addWidget(_mini_tag(item.ext.upper() or item.label, hue if item.kind != "other"
                                  else theme.MUTE))
+        if getattr(item, "published", False):      # the set lookdev reads
+            meta.addWidget(_publish_tag())
         # the tags as one line that shortens with "…": a card is narrow
         words = ElidedLabel("  ".join(f"#{t}" for t in item.tags), "small")
         words.setStyleSheet(f"color: {TAG_HUE}; font-size: {FS_XS}px; font-weight: 600;")
@@ -667,6 +677,8 @@ class LibraryRow(_Clickable):
         if item.linked:
             nl.addWidget(Tag("MISSING" if item.missing else "LINK",
                              DANGER if item.missing else KIND_COLORS["link"], mono=True))
+        if getattr(item, "published", False):      # the set lookdev reads
+            nl.addWidget(_publish_tag())
         lay.addWidget(name_host, 30)
 
         type_host = QWidget()
@@ -1765,6 +1777,10 @@ class LibraryPage(ListKeys, QWidget):
         if item.source:
             sec.addWidget(KVRow("Points at" if item.linked else "Imported from",
                                 item.source, mono=True))
+        if item.kind == "texture_set":
+            sec.addWidget(KVRow(
+                "In use", "PUBLISH: the set lookdev reads" if getattr(item, "published", False)
+                else "not tagged (the tag is set on the Export page)"))
         if item.kind == "texture_set" and level.textures and self._entity() is not None:
             box = QLabel(_maps_html(maps) if maps else "<br>".join(
                 core_library.texture_summary(self._entity(), item)))
