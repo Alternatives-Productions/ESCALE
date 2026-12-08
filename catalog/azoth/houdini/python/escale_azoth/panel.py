@@ -112,7 +112,8 @@ def stylesheet(scale: float = 1.0) -> str:
         background: {BG}; }}
     #azoth QScrollArea, #azothSettings QScrollArea {{ border: none; background: {BG}; }}
     #transcript {{ background: {BG}; }}
-    #azoth QPlainTextEdit, #azothSettings QPlainTextEdit, #azothSettings QLineEdit,
+    #azoth QPlainTextEdit, #azoth QLineEdit, #azoth QComboBox,
+    #azothSettings QPlainTextEdit, #azothSettings QLineEdit,
     #azothSettings QComboBox, #azothSettings QSpinBox {{
         background: {PANEL}; color: {INK}; border: 1px solid {LINE};
         border-radius: {px(6)}px; padding: {px(5)}px {px(7)}px;
@@ -129,7 +130,7 @@ def stylesheet(scale: float = 1.0) -> str:
         background: {RED_HOVER}; }}
     #azoth QPushButton#seg {{ border-radius: 0; padding: {px(5)}px {px(9)}px; color: {MUTE}; }}
     #azoth QPushButton#seg:checked {{ background: {LINE}; color: {INK}; }}
-    #azoth QToolButton::menu-indicator {{ image: none; }}
+    #azoth QPushButton#model {{ text-align: left; padding-right: {px(22)}px; }}
     #azothSettings QTabWidget::pane {{ border: 1px solid {LINE}; border-radius: {px(6)}px; }}
     #azothSettings QTabBar::tab {{ background: {BG}; color: {MUTE};
         padding: {px(6)}px {px(12)}px; border: none; }}
@@ -306,13 +307,175 @@ class Card(QtWidgets.QFrame):
         self.state.style().polish(self.state)
 
 
+def top_window(widget=None):
+    """Houdini's main window, to hang a window of ours on (outside Houdini:
+    the window *widget* is in)."""
+    try:
+        import hou
+
+        found = hou.qt.mainWindow()
+        if found is not None:
+            return found
+    except Exception:
+        pass
+    return widget.window() if widget is not None else None
+
+
+def key_hint(saved: str, preset: dict, env=None) -> str:
+    """What the key field says when it is empty. A saved key is never put
+    back in the field: only its last four characters are told."""
+    import os
+
+    env = os.environ if env is None else env
+    if not preset.get("needs_key"):
+        return "not needed"
+    if saved:
+        return f"saved (ends with {saved[-4:]}) - type a new one to replace it"
+    if preset.get("key_env") and env.get(preset["key_env"]):
+        return f"taken from ${preset['key_env']}"
+    return "paste the key here"
+
+
+KEY_SAFE = ("The key is kept in a file only you can read, in your own settings folder - "
+            "never in a scene or a project - and is sent to that service only.")
+
+
+class SetupCard(QtWidgets.QFrame):
+    """The first thing a new artist sees: choose a service, paste its key,
+    *Save and test*. Three fields at most, in the pane itself."""
+
+    tested = QtCore.Signal(str, object, str)       # service, the models it offers, problem
+
+    def __init__(self, panel):
+        super().__init__()
+        self.setObjectName("card")
+        self.panel, self.session = panel, panel.session
+        px = panel._px
+        box = QtWidgets.QVBoxLayout(self)
+        box.setContentsMargins(px(12), px(10), px(12), px(12))
+        box.setSpacing(px(8))
+        box.addWidget(_label("Choose the model AZOTH talks to", "cardTitle"))
+        grid = QtWidgets.QGridLayout()
+        grid.setHorizontalSpacing(px(10))
+        grid.setVerticalSpacing(px(7))
+        grid.setColumnStretch(1, 1)
+        self.service = QtWidgets.QComboBox()
+        for pid in settings_mod.ORDER:
+            self.service.addItem(settings_mod.PRESETS[pid]["label"], pid)
+        self.product_label = QtWidgets.QLabel("Product id")
+        self.product = QtWidgets.QLineEdit()
+        self.key_label = QtWidgets.QLabel("API key")
+        self.key = QtWidgets.QLineEdit()
+        self.key.setEchoMode(QtWidgets.QLineEdit.Password)
+        for row, (name, field) in enumerate((
+                (QtWidgets.QLabel("Service"), self.service),
+                (self.product_label, self.product), (self.key_label, self.key))):
+            grid.addWidget(name, row, 0)
+            grid.addWidget(field, row, 1)
+        box.addLayout(grid)
+        self.safe = _label(KEY_SAFE, "cardFrom")
+        box.addWidget(self.safe)
+        line = QtWidgets.QHBoxLayout()
+        line.setSpacing(px(8))
+        self.go = QtWidgets.QPushButton("Save and test")
+        self.go.setObjectName("primary")
+        self.go.clicked.connect(self.save_and_test)
+        self.more = QtWidgets.QPushButton("All settings")
+        self.more.clicked.connect(panel.open_settings)
+        self.state = _label("", "note")
+        line.addWidget(self.go)
+        line.addWidget(self.more)
+        line.addWidget(self.state, 1)
+        box.addLayout(line)
+        self.service.currentIndexChanged.connect(self._sync)
+        self.key.returnPressed.connect(self.save_and_test)
+        self.tested.connect(self._tested)
+        self.choose(self.session.settings.get("provider", "claude"))
+
+    def choose(self, provider: str) -> None:
+        if provider in settings_mod.ORDER:
+            self.service.setCurrentIndex(settings_mod.ORDER.index(provider))
+        self._sync()
+
+    def current(self) -> str:
+        return settings_mod.ORDER[max(0, self.service.currentIndex())]
+
+    def _sync(self, *_args) -> None:
+        pid = self.current()
+        preset = settings_mod.PRESETS[pid]
+        mine = self.session.settings.get("providers", {}).get(pid, {})
+        infomaniak = "{product_id}" in preset["base_url"]
+        self.product.setVisible(infomaniak)
+        self.product_label.setVisible(infomaniak)
+        self.product.setText(mine.get("product_id", ""))
+        self.key.clear()
+        self.key.setEnabled(bool(preset["needs_key"]))
+        self.key.setPlaceholderText(key_hint(mine.get("api_key", ""), preset))
+        local = settings_mod._is_local(mine.get("base_url") or preset["base_url"])
+        self.safe.setText(
+            "A model on this machine: nothing AZOTH reads leaves it, and no key is needed."
+            if local else KEY_SAFE + f" What AZOTH reads in the scene is sent to "
+                                     f"{preset['label']} too.")
+        self.state.setText("")
+
+    def save_and_test(self) -> None:
+        pid = self.current()
+        mine = self.session.settings.setdefault("providers", {}).setdefault(pid, {})
+        typed = self.key.text().strip()
+        if typed:
+            mine["api_key"] = typed
+        if self.product.isVisible():
+            mine["product_id"] = self.product.text().strip()
+        self.key.clear()                         # the key does not stay on screen
+        self.session.settings["provider"] = pid
+        try:
+            self.session.save()
+        except OSError as exc:
+            self.state.setText(f"Not saved: {exc}")
+            return
+        self.session.model_changed()
+        self.panel.refresh_bar()
+        resolved = self.session.resolved()
+        self.key.setPlaceholderText(
+            key_hint(mine.get("api_key", ""), settings_mod.PRESETS[pid]))
+        if resolved["problem"]:
+            self.state.setText(resolved["problem"])
+            return
+        self.go.setEnabled(False)
+        self.state.setText("Asking the service...")
+        transport = self.session.transport
+
+        def work():
+            try:
+                names, problem = providers.list_models(resolved, transport), ""
+            except Exception as exc:
+                names, problem = [], str(exc)
+            self.tested.emit(pid, names, problem)
+
+        threading.Thread(target=work, daemon=True, name="azoth-setup").start()
+
+    def _tested(self, pid: str, names, problem: str) -> None:
+        self.go.setEnabled(True)
+        if problem:
+            self.state.setText(problem)
+            return
+        label = settings_mod.PRESETS[pid]["label"]
+        self.panel.bridge.emit_event(
+            "note", text=f"{label} answers ({len(names)} models). Ask away.")
+        self.panel.offer_setup()                 # a model is reachable: the form goes
+
+
 # -- the panel ---------------------------------------------------------------------------
 
 class AzothPanel(QtWidgets.QWidget):
     def __init__(self, parent=None, session=None, bridge_=None):
         super().__init__(parent)
-        self.setObjectName("azoth")
-        self.setAttribute(Qt.WA_StyledBackground, True)
+        # the look is hung on a frame INSIDE this widget (`self.body`, named
+        # "azoth"), not on the widget itself: Houdini takes the widget a
+        # Python Panel returns and may rename it, and every rule written
+        # "#azoth ..." then stopped applying (grey native buttons, a model
+        # button three letters wide)
+        self.setObjectName("azothRoot")
         self.bridge = bridge_ or bridge()
         self.session = session or app.session()
         self.scale = ui_scale()
@@ -328,6 +491,9 @@ class AzothPanel(QtWidgets.QWidget):
         self.timer.start(1500)
         self.refresh_bar()
         self.refresh_chip()
+        self._settings = None
+        self._setup = None
+        self.offer_setup()
 
     def _px(self, n: int) -> int:
         return max(1, int(round(n * self.scale)))
@@ -336,7 +502,14 @@ class AzothPanel(QtWidgets.QWidget):
 
     def _build(self) -> None:
         px = self._px
-        root = QtWidgets.QVBoxLayout(self)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.body = QtWidgets.QFrame()           # what the stylesheet calls "#azoth"
+        self.body.setObjectName("azoth")
+        self.body.setAttribute(Qt.WA_StyledBackground, True)
+        outer.addWidget(self.body)
+        root = QtWidgets.QVBoxLayout(self.body)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
@@ -346,9 +519,11 @@ class AzothPanel(QtWidgets.QWidget):
         row.setContentsMargins(px(12), px(8), px(12), px(8))
         row.setSpacing(px(8))
         row.addWidget(_label(NAME, "title", wrap=False))
-        self.model_btn = QtWidgets.QToolButton()
-        self.model_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.model_btn.setToolTip("The model AZOTH talks to")
+        # a plain button with a menu: in Houdini a tool button is drawn at an
+        # icon's width, and the model's name was cut to three letters
+        self.model_btn = QtWidgets.QPushButton()
+        self.model_btn.setObjectName("model")
+        self.model_btn.setToolTip("The model AZOTH talks to - click to choose another")
         self.model_menu = QtWidgets.QMenu(self.model_btn)
         self.model_btn.setMenu(self.model_menu)
         row.addWidget(self.model_btn)
@@ -483,6 +658,9 @@ class AzothPanel(QtWidgets.QWidget):
         resolved = self.session.resolved()
         text = resolved["label"] + (f"  ·  {resolved['model']}" if resolved["model"] else "")
         self.model_btn.setText(text)
+        # never narrower than its words (plus the menu arrow and the padding)
+        self.model_btn.setMinimumWidth(
+            self.model_btn.fontMetrics().horizontalAdvance(text) + self._px(44))
         self.model_menu.clear()
         current = self.session.settings.get("provider")
         for pid in settings_mod.ORDER:
@@ -504,8 +682,11 @@ class AzothPanel(QtWidgets.QWidget):
         self.session.set_provider(provider)
         self.refresh_bar()
         resolved = self.session.resolved()
+        self.offer_setup()
         if resolved["problem"]:
-            self.bridge.emit_event("note", text=resolved["problem"] + " - open Settings.")
+            card = getattr(self, "_setup", None)
+            if card is not None:
+                card.choose(provider)
         else:
             self.bridge.emit_event(
                 "note", text=f"Now talking to {resolved['label']} ({resolved['model']}).")
@@ -573,10 +754,62 @@ class AzothPanel(QtWidgets.QWidget):
         del self.bridge.log[:]
 
     def open_settings(self) -> None:
-        dialog = SettingsDialog(self.session, self)
-        _exec(dialog)
-        dialog.deleteLater()
+        """Open the settings as a window of Houdini's own (not a child of
+        this pane, where a dialog can open out of sight). Whatever goes
+        wrong is written in the pane: a button that does nothing tells
+        nobody anything."""
+        try:
+            old = getattr(self, "_settings", None)
+            if old is not None:
+                try:
+                    old.show()
+                    old.raise_()
+                    old.activateWindow()
+                    return
+                except RuntimeError:             # closed and deleted since
+                    self._settings = None
+            dialog = SettingsDialog(self.session, top_window(self))
+            dialog.finished.connect(self._settings_closed)
+            self._settings = dialog
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+        except Exception as exc:
+            import traceback
+
+            traceback.print_exc()
+            self._settings = None
+            self._show("error", {"text": "The settings window could not open - "
+                                         f"{type(exc).__name__}: {exc}"})
+
+    def _settings_closed(self, *_args) -> None:
+        dialog, self._settings = getattr(self, "_settings", None), None
+        if dialog is not None:
+            dialog.deleteLater()
         self.refresh_bar()
+        self.offer_setup()
+
+    # -- first time: the key, right here ----------------------------------------------------
+
+    def offer_setup(self) -> None:
+        """No model can be reached yet (no key): show the small form that
+        sets one up, in the pane itself. Taken away once a model answers."""
+        problem = self.session.resolved()["problem"]
+        card = getattr(self, "_setup", None)
+        if card is not None:
+            try:
+                if not problem:
+                    card.hide()
+                    card.deleteLater()
+                    self._setup = None
+                return
+            except RuntimeError:
+                self._setup = None
+        if problem and getattr(self, "_setup", None) is None:
+            if self.empty is not None:
+                self.empty.hide()
+            self._setup = SetupCard(self)
+            self._add(self._setup)
 
 
 # -- settings --------------------------------------------------------------------------------
@@ -629,8 +862,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.work = {pid: dict(session.settings.get("providers", {}).get(pid, {}))
                      for pid in settings_mod.ORDER}
         self.current = session.settings.get("provider", "claude")
+        self.typed_keys: dict = {}               # service -> the key typed in this window
         px = lambda n: max(1, int(round(n * self.scale)))       # noqa: E731
-        self.resize(px(560), px(520))
+        self.resize(px(580), px(620))
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(px(14), px(14), px(14), px(14))
         root.setSpacing(px(10))
@@ -686,7 +920,18 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("", self.model_hint)
         self.privacy = _label("", "hint")
         form.addRow("", self.privacy)
+        self.forget = QtWidgets.QPushButton("Forget this key")
+        self.forget.setToolTip("Remove the saved key of this service from this machine")
+        self.forget.clicked.connect(self._forget_key)
+        form.addRow("", self.forget)
+        form.addRow("", _label(KEY_SAFE, "hint"))
         return page
+
+    def _forget_key(self) -> None:
+        self.work[self.current]["api_key"] = ""
+        self.typed_keys[self.current] = ""
+        self.key.clear()
+        self._load_provider()
 
     def _docs_tab(self, px):
         page, form = self._form(px)
@@ -779,7 +1024,10 @@ class SettingsDialog(QtWidgets.QDialog):
         mine = self.work[self.current]
         mine["base_url"] = self.address.text().strip()
         mine["product_id"] = self.product.text().strip()
-        mine["api_key"] = self.key.text().strip()
+        typed = self.key.text().strip()
+        self.typed_keys[self.current] = typed
+        if typed:                                # empty = keep the key that is saved
+            mine["api_key"] = typed
         mine["model"] = self.model.currentText().strip()
 
     def _provider_changed(self) -> None:
@@ -798,15 +1046,15 @@ class SettingsDialog(QtWidgets.QDialog):
         self.product.setVisible(infomaniak)
         self.product_label.setVisible(infomaniak)
         self.product.setText(mine.get("product_id", ""))
-        self.key.setText(mine.get("api_key", ""))
-        from_env = preset["key_env"] and os.environ.get(preset["key_env"])
-        self.key.setPlaceholderText(
-            f"taken from ${preset['key_env']}" if from_env
-            else ("not needed" if not preset["needs_key"] else "paste the key here"))
+        # a saved key is never put back in the field (not even hidden): the
+        # field is for a new one; `typed_keys` keeps what was typed this time
+        self.key.setText(self.typed_keys.get(self.current, ""))
+        self.key.setPlaceholderText(key_hint(mine.get("api_key", ""), preset))
         self.model.clear()
         self.model.addItems(preset["models"])
         self.model.setEditText(mine.get("model") or preset["model"])
         self.model_hint.setText("")
+        self.forget.setVisible(bool(mine.get("api_key")))
         local = settings_mod._is_local(mine.get("base_url") or preset["base_url"])
         self.privacy.setText(
             "This address is this machine: nothing AZOTH reads leaves it." if local else

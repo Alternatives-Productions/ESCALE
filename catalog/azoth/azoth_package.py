@@ -13,9 +13,11 @@ The package file tells Houdini three things:
 - ``ESCALE_AZOTH_ESCALE`` — where ESCALE's own code is, so that AZOTH can
   ask it for the project's naming convention (it works without);
 - one more folder on ``HOUDINI_PATH``: two generated files in ESCALE's
-  cache — ``python_panels/azoth.pypanel`` (the AZOTH pane, found in any
-  pane's *New Pane Tab Type* menu) and ``MainMenuCommon.xml`` (an **AZOTH**
-  menu in Houdini's menu bar).
+  cache — ``python_panels/azoth.pypanel`` (the AZOTH pane) and
+  ``PaneTabTypeMenu.xml``, which files that pane under an **ESCALE** group
+  of any pane's *New Pane Tab Type* menu. AZOTH adds nothing to Houdini's
+  menu bar (it had a menu of its own until plugin 0.4: only ESCALE's menu
+  stays there).
 
 Both paths are written in full: Houdini silently drops a package path that
 leans on a variable defined elsewhere.
@@ -40,7 +42,10 @@ log = logging.getLogger(__name__)
 PACKAGE_NAME = "escale_azoth.json"
 MARKER = "written by ESCALE (AZOTH plugin) - switch the plugin off to remove"
 PANEL_FILE = "azoth.pypanel"
-MENU_FILE = "MainMenuCommon.xml"
+PANE_MENU_FILE = "PaneTabTypeMenu.xml"
+OLD_MENU_FILE = "MainMenuCommon.xml"     # AZOTH's own menu, until plugin 0.4: removed
+PANEL_NAME = "azoth"
+PANE_GROUP = "escale_panes"              # the ESCALE group of New Pane Tab Type
 _PREF_RE = re.compile(r"^houdini(\d+)\.(\d+)$")
 
 # the few lines every door into AZOTH starts with: find its code
@@ -50,17 +55,6 @@ _p = os.path.join(os.environ.get("ESCALE_AZOTH", ""), "python")
 if os.environ.get("ESCALE_AZOTH") and _p not in sys.path:
     sys.path.append(_p)
 '''
-
-# (id, label, the words sent at once - "" just opens the pane)
-MENU_ITEMS = (
-    ("azoth_open", "Open AZOTH", ""),
-    None,
-    ("azoth_explain", "Explain the Selection",
-     "Explain what the selected nodes do, and how they fit in what feeds them."),
-    ("azoth_errors", "Why Is This Failing?",
-     "Find the errors and warnings around the selection and explain what causes them."),
-)
-
 
 def panel_xml() -> str:
     """The Python Panel file: the AZOTH pane."""
@@ -73,43 +67,29 @@ def onCreateInterface():
         '<?xml version="1.0" encoding="UTF-8"?>',
         f"<!-- {MARKER} -->",
         "<pythonPanelDocument>",
-        '  <interface name="azoth" label="AZOTH" icon="MISC_python" help_url="">',
+        f'  <interface name="{PANEL_NAME}" label="AZOTH" icon="MISC_python" help_url="">',
         "    <script><![CDATA[" + script + "]]></script>",
         '    <includeInPaneTabMenu menu_position="0" create_separator="false"/>',
         "  </interface>",
         "</pythonPanelDocument>", ""])
 
 
-def _menu_script(prompt: str) -> str:
-    return _FIND + f'''try:
-    from escale_azoth import panel as _azoth_panel
-    _azoth_panel.open_in_houdini({prompt!r})
-except Exception as _exc:
-    print("AZOTH: not available - %s: %s" % (type(_exc).__name__, _exc))
-'''
-
-
-def menu_xml() -> str:
-    """The menu file: one AZOTH menu before Help."""
-    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
-             f"<!-- {MARKER} -->",
-             "<mainMenu>", "  <menuBar>",
-             '    <subMenu id="azoth_menu">',
-             "      <label>AZOTH</label>",
-             "      <insertBefore>help_menu</insertBefore>"]
-    for item in MENU_ITEMS:
-        if item is None:
-            lines.append("      <separatorItem/>")
-            continue
-        ident, text, prompt = item
-        lines += [f'      <scriptItem id="{ident}">',
-                  f"        <label>{text}</label>",
-                  "        <scriptCode><![CDATA[",
-                  _menu_script(prompt).rstrip("\n"),
-                  "]]></scriptCode>",
-                  "      </scriptItem>"]
-    lines += ["    </subMenu>", "  </menuBar>", "</mainMenu>", ""]
-    return "\n".join(lines)
+def pane_menu_xml() -> str:
+    """The pane tab type menu: AZOTH inside an **ESCALE** group of *New Pane
+    Tab Type* (the way other packages group their panes), instead of loose
+    among Houdini's own. Houdini's documented way: a ``PaneTabTypeMenu.xml``
+    on HOUDINI_PATH, the pane named ``pythonpanel::<interface name>``."""
+    return "\n".join([
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f"<!-- {MARKER} -->",
+        "<menuDocument>", "  <menu>",
+        f'    <subMenu id="{PANE_GROUP}">',
+        "      <label>ESCALE</label>",
+        f'      <actionItem id="pythonpanel::{PANEL_NAME}">',
+        "        <label>AZOTH</label>",
+        "      </actionItem>",
+        "    </subMenu>",
+        "  </menu>", "</menuDocument>", ""])
 
 
 def plugin_houdini_dir() -> Path:
@@ -162,7 +142,13 @@ def write_generated(folder: Path | None = None) -> Path:
     """(Re)write the pane and menu files; returns their folder."""
     folder = generated_dir() if folder is None else Path(folder)
     _write(folder / "python_panels" / PANEL_FILE, panel_xml())
-    _write(folder / MENU_FILE, menu_xml())
+    _write(folder / PANE_MENU_FILE, pane_menu_xml())
+    old = folder / OLD_MENU_FILE            # the AZOTH menu of the menu bar: gone
+    try:
+        if old.is_file() and MARKER in old.read_text(encoding="utf-8", errors="replace"):
+            old.unlink()
+    except OSError:
+        pass
     return folder
 
 
