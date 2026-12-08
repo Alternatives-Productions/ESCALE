@@ -488,7 +488,8 @@ class FileTable(QFrame):
 
 class FolderLine(HoverMore, QFrame):
     """One department or task in a list: chevron (expandable rows), tinted
-    folder icon, name, then the _FOLDER_COLS. Left click selects, double
+    folder icon, name, then the _FOLDER_COLS. Left click selects — and the
+    page unfolds the line with it (`BrowserPage._click_line`) —, double
     click opens, the chevron expands in place; the "…" at its end (or a
     right click) asks for the menu."""
 
@@ -943,7 +944,8 @@ class BrowserPage(ListKeys, QWidget):
             picked = bool(sel and sel.get("type") == "dept" and sel.get("dept") == dept)
             row.set_selected(picked)
             row.clicked.connect(
-                lambda d=dept: self.selection_changed.emit({"type": "dept", "dept": d}))
+                lambda d=dept, k=key, o=open_, p=picked: self._click_line(
+                    self._open_depts, k, o, p, {"type": "dept", "dept": d}))
             row.opened.connect(lambda d=dept: self.nav_changed.emit({"dept": d}))
             row.toggled.connect(lambda k=key: self._toggle_dept(k))
             row.menu_requested.connect(
@@ -974,6 +976,20 @@ class BrowserPage(ListKeys, QWidget):
     def _request_dept(self) -> None:
         log.debug("menu: add department")
         self.dept_add_requested.emit()
+
+    def _click_line(self, opened: set, key: str, is_open: bool, picked: bool,
+                    sel: dict) -> None:
+        """One click on a department or a task **selects it and unfolds
+        it** — no arrow to aim at, no double click. A line that is already
+        open is only selected; clicked again while selected, it folds. (The
+        arrow still folds and unfolds without selecting.) The open state is
+        set first and the selection said last: the selection redraws the
+        list, and this row with it."""
+        if not is_open:
+            opened.add(key)
+        elif picked:
+            opened.discard(key)
+        self.selection_changed.emit(sel)
 
     def _toggle_dept(self, key: str) -> None:
         if key in self._open_depts:
@@ -1066,8 +1082,8 @@ class BrowserPage(ListKeys, QWidget):
                       toggle=lambda k=key: self._toggle_task(k), is_open=open_,
                       parent={"type": "dept", "dept": dept} if depth else None)
         row.clicked.connect(
-            lambda t=task: self.selection_changed.emit(
-                {"type": "task", "dept": dept, "task": t}))
+            lambda t=task, k=key, o=open_, p=picked: self._click_line(
+                self._open_tasks, k, o, p, {"type": "task", "dept": dept, "task": t}))
         row.opened.connect(
             lambda t=task: self.nav_changed.emit({"dept": dept, "task": t}))
         row.toggled.connect(lambda k=key: self._toggle_task(k))
