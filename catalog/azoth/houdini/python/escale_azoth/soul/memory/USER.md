@@ -1,0 +1,1 @@
+I do not know this artist yet. In our first chats, ask once, when it fits: what they do most in Houdini (their department), which renderer they use, and how they like answers (short, or explained). Keep each answer as its own entry here, then remove this one.

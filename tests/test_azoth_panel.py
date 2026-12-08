@@ -227,6 +227,38 @@ def test_a_refused_key_is_said_in_the_panel(qt, home):
     panel.close()
 
 
+def test_the_artist_writes_the_notebooks_in_the_settings_window(qt, home, monkeypatch):
+    from escale_azoth import app as azoth_app
+    from escale_azoth import panel as panel_mod
+
+    session = azoth_app.Session()
+    dialog = panel_mod.SettingsDialog(session)
+    user, learned = dialog.notebooks["user"], dialog.notebooks["memory"]
+    assert "I do not know this artist yet" in user.toPlainText()        # the starting entry
+    assert "the department" in user.placeholderText()                # the template, greyed
+    assert "a trap of a tool" in learned.placeholderText() and learned.toPlainText() == ""
+    user.setPlainText("Lookdev, Karma.\n\nShort answers, in French.")
+    assert dialog.counts["user"].text().startswith("44 / 1375 characters")
+    learned.setPlainText("Our scenes are in metres.")
+    dialog.accept()
+    assert session.memory.read("user") == ["Lookdev, Karma.", "Short answers, in French."]
+    assert session.memory.read("memory") == ["Our scenes are in metres."]
+    prompt = azoth_app.Session().system_prompt()
+    assert "Short answers, in French." in prompt and "I do not know this artist" not in prompt
+
+    # too long: said, the window stays open, nothing is written
+    said = []
+    monkeypatch.setattr(panel_mod.QtWidgets.QMessageBox, "warning",
+                        staticmethod(lambda *a: said.append(a[-1])))
+    again = panel_mod.SettingsDialog(session)
+    again.notebooks["user"].setPlainText("x" * 1500)
+    assert "too long" in again.counts["user"].text()
+    again.accept()
+    assert said and "About you is too long" in said[0]
+    assert again.result() != panel_mod.QtWidgets.QDialog.Accepted
+    assert session.memory.read("user") == ["Lookdev, Karma.", "Short answers, in French."]
+
+
 def test_settings_window_saves_what_was_typed(qt, home):
     from escale_azoth import app as azoth_app
     from escale_azoth import panel as panel_mod

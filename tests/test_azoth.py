@@ -114,6 +114,58 @@ def test_memory_is_hermes_format(tmp_path):
     assert "USER (who you work with) [0/1375" in memory.block()
 
 
+def test_the_notebooks_start_with_a_set_given_once(tmp_path):
+    """The starting entries shipped with AZOTH are given once: an entry
+    that was rewritten or removed does not come back, and one added to the
+    starting set later reaches everybody once."""
+    from escale_azoth import memory as memory_mod
+
+    start = tmp_path / "start"
+    start.mkdir()
+    (start / "USER.md").write_text("Ask what they do most.\n§\nAsk their renderer.\n")
+    (start / "MEMORY.md").write_text("")
+    memory = Memory(tmp_path / "mem")
+    assert memory.start(start) == [("user", "Ask what they do most."),
+                                   ("user", "Ask their renderer.")]
+    assert memory.start(start) == []                               # once
+    memory.write("user", ["Lookdev artist, Karma."])              # both rewritten away
+    assert memory.start(start) == [] and memory.read("user") == ["Lookdev artist, Karma."]
+    (start / "MEMORY.md").write_text("Scale is in metres.\n")     # the set grows later
+    assert memory.start(start) == [("memory", "Scale is in metres.")]
+    assert memory.read("user") == ["Lookdev artist, Karma."]
+    # what does not fit is not forced in, and is not tried again at every start
+    small = Memory(tmp_path / "small", {"user": 10})
+    assert small.start(start) == [("memory", "Scale is in metres.")]
+    assert small.read("user") == [] and small.start(start) == []
+    # the set AZOTH really ships: one entry, about meeting the artist
+    shipped = Memory(tmp_path / "shipped")
+    (added,) = shipped.start()
+    assert added[0] == "user" and "I do not know this artist yet" in added[1]
+    assert len(added[1]) < 400 and memory_mod.starter_dir().name == "memory"
+
+
+def test_the_artist_writes_in_the_notebooks(tmp_path):
+    from escale_azoth import memory as memory_mod
+
+    memory = Memory(tmp_path / "mem")
+    memory.write("user", ["Works in Solaris.", "Two lines\n\nin one note."])
+    assert memory.text("user") == "Works in Solaris.\n\nTwo lines\nin one note."
+    kept = memory.set_text("user", "Lookdev, Karma.\n\n\nShort answers please.\n\nLookdev, karma.")
+    assert kept == ["Lookdev, Karma.", "Short answers please."]     # the same note once
+    assert (tmp_path / "mem" / "USER.md").read_text() == \
+        "Lookdev, Karma.\n§\nShort answers please.\n"               # Hermes's format on disk
+    assert memory.size("a\n\nb") == len("a\n§\nb\n")
+    with pytest.raises(MemoryProblem, match="About you: .* the notebook holds 1375"):
+        memory.set_text("user", "x" * 1400)
+    assert memory.read("user") == kept                              # refused: nothing changed
+    assert memory.set_text("memory", "  ") == [] and memory.read("memory") == []
+    # the template: said to the model, and shown as hints where the artist writes
+    assert "USER is for: the department" in memory_mod.guide()
+    assert "MEMORY is for: a convention of the team" in memory_mod.guide()
+    assert "- the softwares and the renderer in use" in memory_mod.hint("user")
+    assert "- a trap of a tool" in memory_mod.hint("memory")
+
+
 def test_memory_refuses_what_it_cannot_do(tmp_path):
     memory = Memory(tmp_path, {"memory_limit": 30})
     memory.write("memory", ["first entry", "second entry"])
@@ -558,8 +610,17 @@ def test_the_maps_lead_to_the_page_of_a_source(home):
 
 def test_the_starting_instructions_hold_soul_rules_and_memory(home):
     session = app.Session()
+    # a new artist: the notebook starts with the entry about meeting them
+    assert "I do not know this artist yet" in session.system_prompt()
     session.memory.write("user", ["Works in Solaris most days"])
     prompt = session.system_prompt()
+    assert "I do not know this artist yet" not in prompt
+    assert "I do not know this artist yet" not in app.Session().system_prompt()   # not back
+    assert "USER is for: the department" in prompt and "## How you stand" in prompt
+    for words in ("say so once, with the reason", "Propose without being asked",
+                  "Direct is not\n  certain", "Disagreeing is not acting",
+                  "The artist can write in them too"):
+        assert words in prompt, words
     assert prompt.startswith("# AZOTH") and "# How you work in Houdini" in prompt
     assert "NOT APPLIED" in prompt and "Works in Solaris most days" in prompt
     # the studio's own character: where the work happens first, VEX or Python,
