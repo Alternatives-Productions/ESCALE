@@ -147,6 +147,20 @@ def main_files(files) -> list:
     return files
 
 
+# Names the Export page uses for something that is not a folder of the
+# export folder: no product may take them (``core/textures.py`` — the
+# asset's texture sets stay in its textures folder and are listed as this).
+RESERVED_PRODUCTS = {
+    "textureSet": "it is the name of an asset's texture sets, which stay in its "
+                  "textures folder and show on the Export page by themselves",
+}
+
+
+def _not_reserved(name: str) -> None:
+    if name in RESERVED_PRODUCTS:
+        raise PublishError(f"'{name}' cannot be a product: {RESERVED_PRODUCTS[name]}")
+
+
 def _kind(entity) -> str:
     return "asset" if _entity.is_asset(entity) else "shot"
 
@@ -201,6 +215,7 @@ def add_product_type(project, kind: str, name: str, dept: str = "",
     if not is_valid_product_name(name):
         raise PublishError(
             f"Invalid product type '{name}': camelCase, start lowercase (usdModeling)")
+    _not_reserved(name)
     base = ASSET_PRODUCTS if kind == "asset" else SHOT_PRODUCTS
     if name in base or name in custom_products(project, kind):
         raise PublishError(f"Product type '{name}' already exists")
@@ -262,6 +277,7 @@ def create_product(entity, product_type: str) -> Path:
     elif not is_valid_product_name(name):
         raise PublishError(
             f"Invalid product type '{name}': camelCase, start lowercase (usdModeling)")
+    _not_reserved(name)
     folder = _product_dir(entity, name)
     if folder.exists():
         raise PublishError(f"Product '{name}' already exists on {entity.full_name}")

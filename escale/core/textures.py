@@ -16,6 +16,16 @@ When a folder holds several resolutions of a map (LOD textures), the array
 takes the one asked for, else the largest. Anything that does not follow the
 convention is left out with a warning — never silently.
 
+**A texture set on the Export page.** The sets stay where they are — the
+asset's ``textures`` folder, which the Library also shows — and nothing is
+copied. But a set is something lookdev *uses*, like a publish: so
+:func:`texture_sets` hands them over shaped like publishes, for the Export
+page to list them as the product ``textureSet`` (`PRODUCT`), and
+:func:`set_published` puts the **PUBLISH** tag on the one in use. *Version
+"publish"* (`version_folder`, `texture_array`) is that set — the newest
+tagged one, else the latest: the same rule as every import of a publish.
+The tag is kept in the set folder's own ``.escale.yaml``.
+
 Pure Python: no Qt, no USD. DERIVE's *Import textures* node writes the array
 into USD; other tools can read it the same way.
 """
@@ -77,6 +87,32 @@ class TextureArray:
         return list(self.maps)
 
 
+@dataclass
+class TextureSet:
+    """One texture set (``textures/v0003/``), shaped like a publish
+    (``core.publish.PublishInfo``) so the Export page lists it as it lists
+    any product."""
+    version: int                      # 3 — shown as the folder is called
+    name: str                         # "v0003"
+    path: Path                        # the set's folder
+    files: list                       # every file of the set (not the system's)
+    date: datetime
+    comment: str = ""
+    user: str = ""
+    published: bool = False           # the PUBLISH tag: the set lookdev reads
+    product_type: str = "textureSet"
+    main: Path | None = None
+
+    @property
+    def main_files(self) -> list:
+        """What stands for the set when it is dragged out: its folder."""
+        return [self.path]
+
+
+PRODUCT = "textureSet"                # how an asset's texture sets are called on the Export page
+PUBLISHED_KEY = "published"           # sidecar of a set folder: the PUBLISH tag
+PUBLISHED_BY_KEY = "published_note"   # … and who set it, when: {"by", "date"}
+_NOTES_KEY = "notes"                  # sidecar of the textures folder: {"v0003": note} (the Library's)
 TYPES_KEY = "texture_types"           # project config: {"DIFF2": "second base color"}
 
 
@@ -154,8 +190,11 @@ def texture_versions(asset) -> list[tuple[int, Path]]:
 
 
 def version_folder(asset, version="latest") -> tuple[str, Path]:
-    """The folder of texture *version* (``"latest"``, ``"v0003"``, ``3``)
-    and its spelling. Raises :class:`TextureError`."""
+    """The folder of texture *version* (``"latest"``, ``"publish"``,
+    ``"v0003"``, ``3``) and its spelling. ``"publish"`` is the set that
+    carries the PUBLISH tag (the newest, when several do), else the latest —
+    `published_name` tells which of the two it was. Raises
+    :class:`TextureError`."""
     versions = texture_versions(asset)
     if not versions:
         raise TextureError(f"{asset.full_name} has no texture version "
@@ -163,16 +202,97 @@ def version_folder(asset, version="latest") -> tuple[str, Path]:
     if version in (None, "", "latest"):
         num, folder = versions[-1]
         return folder.name, folder
+    if str(version).strip().lower() == "publish":
+        tagged = [folder for _num, folder in versions if _tagged(folder)]
+        folder = tagged[-1] if tagged else versions[-1][1]
+        return folder.name, folder
     try:
         wanted = int(str(version).lstrip("vV"))
     except ValueError:
         raise TextureError(f"Unreadable texture version {version!r} "
-                           f"(latest, or v0003)") from None
+                           f"(publish, latest, or v0003)") from None
     for num, folder in versions:
         if num == wanted:
             return folder.name, folder
     have = ", ".join(f.name for _, f in versions)
     raise TextureError(f"{asset.full_name} has no texture version {version} (has {have})")
+
+
+def _sidecar(folder: Path) -> dict:
+    try:
+        meta = Config.get_entity_metadata(folder)
+    except Exception:                         # an unreadable note hides nothing
+        log.warning("unreadable note in %s", folder, exc_info=True)
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _tagged(folder: Path) -> bool:
+    return bool(_sidecar(folder).get(PUBLISHED_KEY, False))
+
+
+def texture_sets(asset) -> list[TextureSet]:
+    """Every texture set of *asset*, oldest first, with its files, its
+    note (who, what — as the Library shows them) and its PUBLISH tag."""
+    versions = texture_versions(asset)
+    if not versions:
+        return []
+    notes = _sidecar(asset.textures_path()).get(_NOTES_KEY)
+    notes = notes if isinstance(notes, dict) else {}
+    out = []
+    for num, folder in versions:
+        files = [f for f in sorted(folder.rglob("*")) if f.is_file() and not is_junk(f)]
+        stamps = []
+        for f in files:
+            try:
+                stamps.append(f.stat().st_mtime)
+            except OSError:
+                pass
+        meta = _sidecar(folder)
+        comment = notes.get(folder.name) if folder.name in notes else meta.get("comment", "")
+        out.append(TextureSet(
+            version=num, name=folder.name, path=folder, files=files,
+            date=datetime.fromtimestamp(max(stamps)) if stamps else datetime.now(),
+            comment=str(comment or ""), user=str(meta.get("user", "") or ""),
+            published=bool(meta.get(PUBLISHED_KEY, False))))
+    return out
+
+
+def find_set(asset, version) -> TextureSet:
+    """The set *version* (``3``, ``"v0003"``, ``"latest"``, ``"publish"``).
+    Raises :class:`TextureError`."""
+    _name, folder = version_folder(asset, version)
+    return next(s for s in texture_sets(asset) if s.path == folder)
+
+
+def published_name(asset) -> str:
+    """``"v0003"`` — the set that carries the PUBLISH tag (the newest when
+    several do), or ``""`` when none does: lookdev then reads the latest.
+    Reads the notes only, not the files."""
+    tagged = [folder.name for _num, folder in texture_versions(asset) if _tagged(folder)]
+    return tagged[-1] if tagged else ""
+
+
+def set_published(asset, version, published: bool = True, user: str = "") -> TextureSet:
+    """Set (or remove) the **PUBLISH** tag on one texture set: the set
+    lookdev reads (*version "publish"*), whatever newer set is still being
+    painted. Kept in the set folder's ``.escale.yaml`` with who set it and
+    when; several sets may carry it (the newest is read). Nothing is moved
+    or copied. Raises :class:`TextureError` when the set does not exist."""
+    if str(version).strip().lower() in ("", "latest", "publish"):
+        raise TextureError("Name the texture set to tag (v0003)")
+    found = find_set(asset, version)
+    # who and when in one table of their own: taking the tag off empties it
+    # (the sidecar is merged key by key, a key cannot be removed)
+    who = {"by": user, "date": datetime.now().isoformat()} if published else {}
+    try:
+        Config.set_entity_metadata(found.path, {PUBLISHED_KEY: bool(published),
+                                                PUBLISHED_BY_KEY: who})
+    except OSError as exc:
+        raise TextureError(f"The tag could not be written in {found.path}: {exc}") from exc
+    log.info("%s textures %s: published=%s", asset.full_name, found.name, bool(published))
+    found.published = bool(published)
+    return found
 
 
 def _belongs(parsed: dict, asset) -> bool:

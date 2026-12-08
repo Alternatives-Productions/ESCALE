@@ -146,6 +146,29 @@ def test_import_prefers_the_publish_tag(hero, tmp_path):
     assert Cooker(g, project=hero.project).cook("model").file.name.endswith("_v002.usd")
 
 
+def test_import_textures_reads_the_tagged_set(hero):
+    """The texture set tagged PUBLISH on the Export page is the one lookdev
+    gets, whatever newer set is still being painted; with no tag, the latest
+    (and the node says so)."""
+    from escale.core import textures
+
+    newer = hero.textures_path() / "v0003"
+    newer.mkdir()
+    (newer / "ADP_char_hero_4K_DIFF_ACEScg.1001.tif").write_bytes(b"x")
+    g = _asset_graph(hero, write=False)
+    cooker = Cooker(g, project=hero.project)
+    assert cooker.cook("textures").sources[0]["textures"] == "v0003"
+    assert any("no PUBLISH tag on a texture set" in m.text for m in cooker.messages)
+
+    textures.set_published(hero, 2)
+    cooker = Cooker(_asset_graph(hero, write=False), project=hero.project)
+    assert cooker.cook("textures").sources[0]["textures"] == "v0002"
+    assert not any("texture set" in m.text for m in cooker.messages)
+    g = _asset_graph(hero, write=False)
+    g.nodes["textures"].params["version"] = "latest"
+    assert Cooker(g, project=hero.project).cook("textures").sources[0]["textures"] == "v0003"
+
+
 def test_errors_name_their_node(hero):
     g = _asset_graph(hero, write=False)
     g.node("model").params["product"] = "usdNothing"

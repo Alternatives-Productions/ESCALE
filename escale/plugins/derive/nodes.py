@@ -206,7 +206,9 @@ def import_file(ctx):
 
 
 @node("import_textures", "Import textures", "Import", params=[
-    Param("version", "latest", label="Version", doc="latest, or a texture folder: v0003"),
+    Param("version", "publish", label="Version",
+          doc="publish = the texture set tagged PUBLISH on the Export page (else the "
+              "latest) · latest · a texture folder: v0003"),
     Param("resolution", "", label="Resolution",
           doc="4K, 2K, 1K… Empty = the largest of each map"),
     Param("entity", "", kind="path", label="Asset",
@@ -217,11 +219,15 @@ def import_textures(ctx):
     map token (DIFF, NRM, ISO_eyes…) on the prim /<asset>/mtl/textures, each
     holding its file (UDIMs as <UDIM>) and its colour space. Lookdev then
     asks for [DIFF] instead of a path, and a new texture version only
-    changes this array."""
+    changes this array. Which set: the one tagged PUBLISH first, else the
+    latest — the rule of every import."""
     entity = ctx.entity(ctx.params["entity"])
+    version = (ctx.params["version"] or "publish").strip()
     try:
-        array = core_textures.texture_array(entity, ctx.params["version"],
+        array = core_textures.texture_array(entity, version,
                                             ctx.params["resolution"].strip())
+        if version.lower() == "publish" and not core_textures.published_name(entity):
+            ctx.info(f"no PUBLISH tag on a texture set: using the latest, {array.version}")
     except core_textures.TextureError as exc:
         ctx.fail(str(exc))
     for w in array.warnings:
