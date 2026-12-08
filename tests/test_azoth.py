@@ -65,6 +65,9 @@ def test_a_new_documentation_site_reaches_a_saved_file_once(home):
                                       "lucascheller.github.io", "tokeru.com"]
     assert "openusd.org" not in loaded["web"]["sites"]         # taken out before: stays out
     loaded["web"]["sites"].remove("tokeru.com")                 # the user takes one out
+    # the settings window rebuilds this table whole, without "sites_offered":
+    # saving must still remember what was offered (a removed site came back)
+    loaded["web"] = {"fetch": True, "sites": loaded["web"]["sites"], "model_search": True}
     settings_mod.save(loaded)
     again = settings_mod.load()["web"]["sites"]
     assert "tokeru.com" not in again and "lucascheller.github.io" in again
@@ -427,7 +430,7 @@ def test_memory_tool_goes_through_the_gate(tmp_path):
 def test_every_tool_has_a_description_and_a_schema():
     registry = tools.build_registry()
     names = [t.name for t in registry.tools()]
-    assert len(names) == len(set(names)) == 18
+    assert len(names) == len(set(names)) == 20
     for tool in registry.tools():
         assert len(tool.description) > 40 and tool.schema["type"] == "object"
         assert set(tool.schema["required"]) <= set(tool.schema["properties"])
@@ -452,7 +455,7 @@ def test_knowledge_search_and_read(tmp_path):
     assert "strongest first" in docs.docs_read({"doc": "docs1:usd/layers.md"}, ctx)
     with pytest.raises(ValueError, match="No document"):
         docs.docs_read({"doc": "docs1:../../etc/passwd"}, ctx)
-    assert "Nothing in the documents" in docs.docs_search({"query": "renderman"}, ctx)
+    assert "Nothing in the documents" in docs.docs_search({"query": "xylophone"}, ctx)
     assert "docs1:naming.txt - naming" in docs.knowledge_list({"docs_dirs": [str(notes)]})
 
 

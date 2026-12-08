@@ -165,6 +165,14 @@ def scene_info(args: dict | None = None) -> dict:
     return info
 
 
+def pipeline_place() -> dict:
+    """Where the open scene is, for ``pipeline.py``: its file, and the
+    project ESCALE opened Houdini for (``$ESCALE_PROJECT``), when set."""
+    hou = _hou()
+    return {"file": _try(lambda: hou.hipFile.path(), "") or "",
+            "project": _try(lambda: hou.getenv("ESCALE_PROJECT"), "") or ""}
+
+
 def _editor():
     hou = _hou()
     if not _try(lambda: hou.isUIAvailable(), False):

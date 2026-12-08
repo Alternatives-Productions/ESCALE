@@ -61,6 +61,14 @@ def activate(window) -> None:
         log.info("azoth package in %d Houdini preference folder(s)", len(written))
     except OSError as exc:
         log.warning("azoth package not installed: %s", exc)
+    try:
+        # THE PROTOCOL's default rules, as this ESCALE writes them: what AZOTH
+        # falls back to when it cannot ask ESCALE for the project's own
+        from . import protocol_note
+
+        protocol_note.write()
+    except Exception:
+        log.debug("azoth: the PROTOCOL note was not refreshed", exc_info=True)
 
 
 def deactivate(window) -> None:

@@ -3,7 +3,8 @@
 A tool's description is the only thing the model knows about it, so each
 says what it returns and when to reach for it. The functions themselves are
 in ``scene.py`` (reading), ``actions.py`` (changing), ``docs.py``, ``web.py``
-and, for the memory tool, just below.
+``pipeline.py`` (the project's rules, read from ESCALE) and, for the memory
+tool, just below.
 
 ``main=True`` — the tool touches Houdini and must run on Houdini's own
 thread. ``changes=True`` — it goes through the gate. ``mcp=False`` — it is
@@ -12,7 +13,7 @@ AZOTH's own business and is not offered to an outside application.
 
 from __future__ import annotations
 
-from . import actions, docs, scene, web
+from . import actions, docs, pipeline, scene, web
 from .agent import Registry, Tool
 from .gate import Proposal
 from .memory import MemoryProblem
@@ -149,6 +150,29 @@ def build_registry() -> Registry:
              {"url": {"type": "string"},
               "offset": {"type": "integer", "description": "To read the rest of a long page."}},
              required=("url",), mcp=False),
+        Tool("escale_convention",
+             "The rules of the project the open scene belongs to, read from ESCALE: how its "
+             "assets, shots, scene files, publishes, textures and renders are named, its "
+             "task statuses, its folders. Without 'chapter': the patterns with one example "
+             "each, and the list of chapters. With 'chapter' (an id such as textures, "
+             "publishes, renders, statuses, root, assetfolder): that chapter whole. A project "
+             "may have changed the default rules: read them here, never from memory.",
+             pipeline.convention_tool,
+             {"chapter": {"type": "string",
+                          "description": "A chapter's id, number or title. Empty: the "
+                                         "short form and the list of chapters."},
+              "offset": {"type": "integer", "description": "To read the rest of a long chapter."}},
+             main=True),
+        Tool("escale_check_name",
+             "Check a name against the project's naming convention: says whether it is a "
+             "valid scene file, texture, asset, shot or sequence name here and what each "
+             "part of it says, or why it is not. Use it before telling an artist a name is "
+             "right or wrong.",
+             pipeline.check_name_tool,
+             {"name": {"type": "string", "description": "The name, with its extension for a file."},
+              "kind": {"type": "string", "enum": ["scene", "texture", "asset", "shot", "sequence"],
+                       "description": "Check it as that kind only. Empty: try each."}},
+             required=("name",), main=True),
         Tool("memory",
              "Your notebooks, kept between sessions: 'memory' (what you learned: a "
              "convention, a trap, how a setup is built here) and 'user' (who you work with: "
