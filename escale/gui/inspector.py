@@ -144,7 +144,7 @@ class Inspector(QWidget):
         self._open_btn.clicked.connect(self._open)
         al.addWidget(self._open_btn)
         pub = btn("Publish", "box")
-        pub.setToolTip("Publish the latest version of this task to the Export tab")
+        pub.setToolTip("Publish the latest version of this task to the Publishes tab")
         pub.clicked.connect(self.publish_requested.emit)
         al.addWidget(pub)
         save = btn("Save version", "save", primary=True)
@@ -291,7 +291,7 @@ class Inspector(QWidget):
             sec.addWidget(KVRow("Version", vstr(file.version, pad) if file.version is not None
                                 else "—", mono=True))
             if not getattr(file, "conforms", True):
-                warn = label("Name outside PROTOCOL — listed, not versioned", "small")
+                warn = label("Name outside the naming convention — listed, not versioned", "small")
                 warn.setStyleSheet(f"color: {theme.WARN}; font-size: {theme.FS_SM}px;")
                 warn.setWordWrap(True)
                 sec.addWidget(KVRow("Naming", warn))

@@ -21,6 +21,11 @@ from escale.gui import theme
 
 log = logging.getLogger(__name__)
 
+# Who renames a loose scene file when a task is read (set by the window), and
+# what was just renamed, for the window to say (it empties the list).
+CURRENT_USER = ""
+ADOPTED: list = []
+
 # attributes EntityVM computes from disk on first access (see __getattr__)
 _LAZY = ("dept_order", "dept_planned", "depts", "files", "dept_status", "dept_overrides",
          "task_status", "task_overrides", "completion", "total_versions",
@@ -157,6 +162,15 @@ class EntityVM:
             tasks = {}
             files = {}
             for task in entity.list_tasks(dept):
+                # a scene file put there by hand becomes the next version,
+                # named by the rule, as soon as the task is read
+                try:
+                    for old, new in versioning.adopt_files(entity, dept, task,
+                                                           user=CURRENT_USER):
+                        ADOPTED.append((entity.full_name, dept, task, old, new))
+                except Exception:                    # reading a task must never fail on it
+                    log.warning("loose files of %s/%s not renamed", dept, task,
+                                exc_info=True)
                 tasks[task] = versioning.list_versions(entity, dept, task)
                 files[task] = versioning.list_files(entity, dept, task, known_only=False)
             self.depts[dept] = tasks

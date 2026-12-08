@@ -71,7 +71,7 @@ def test_the_web_page_is_one_file_that_loads_nothing(project, tmp_path):
     text = page.read_text(encoding="utf-8")
     assert text.startswith("<!DOCTYPE html>")
     assert "<title>Naming convention — ADEPT</title>" in text
-    assert "THE PROTOCOL, adapted" in text and "changed: Exported file" in text
+    assert "THE PROTOCOL, adapted" in text and "changed: Published file" in text
     assert "usdModeling-ADP_char_spaceMarine_v003.usd" in text
     assert 'id="changing"' in text and "Changing the convention" in text
     assert "Names are chosen once" in text and "ESCALE › Settings › Project" in text
@@ -481,3 +481,115 @@ def test_the_version_and_the_render_are_changed_from_their_dialogs(win):
     render.edits["template"].setText("$IDENTIFIER-$ENTITY-$VERSION[-$TYPE]")
     assert render.save.isEnabled() and render.preview.text() == \
         "beauty-sq0010_sh0020-v003-rgba.1001.exr"
+
+
+# -- files take the convention's name once in the pipeline -------------------------------------
+
+def test_the_tab_is_called_publishes(win):
+    from qtpy.QtWidgets import QPushButton
+
+    from escale.gui import main_window
+
+    assert [t[2] for t in main_window.CORE_TABS] == ["Production", "Publishes", "Media"]
+    assert main_window._TITLES["export"] == "Publishes"
+    shown = [b.text() for b in win._tabs.findChildren(QPushButton)]
+    assert "Publishes" in shown and "Export" not in shown
+
+
+def test_the_publish_dialog_shows_the_name_a_file_gets(win):
+    from escale.core.publish import published_names
+    from escale.gui.dialogs import PublishFilesDialog
+
+    project = win.pvm.project
+    hero = project.list_assets()[0]
+    files = ["my model FINAL.usd"]
+    nexts = {"usdModeling": {"minor": project.convention.version((1, 1)),
+                             "major": project.convention.version((1, 1))},
+             "abcModeling": {"minor": project.convention.version((2, 4)),
+                             "major": project.convention.version((3, 1))}}
+    dialog = PublishFilesDialog(
+        win, hero.full_name, files, ["usdModeling", "abcModeling"], {}, nexts, {},
+        names=lambda product, step: published_names(
+            hero, product, files, nexts[product][step].minor))
+    plain = lambda: dialog.becomes.text().replace("​", "")            # noqa: E731
+    assert plain() == "ADP_char_hero_usdModeling_v001.usd"
+    dialog.options.set_value("abcModeling", emit=True)
+    assert plain() == "ADP_char_hero_abcModeling_v004.usd"
+    dialog.step.set_value("major", emit=True)
+    assert plain() == "ADP_char_hero_abcModeling_v001.usd"
+    assert not dialog._becomes_field.isHidden()
+    old_way = PublishFilesDialog(win, hero.full_name, files, ["usdModeling"], {}, nexts, {})
+    assert old_way._becomes_field.isHidden()                 # nothing to say without names
+
+
+def test_a_loose_scene_file_is_renamed_when_the_app_reads_the_task(win):
+    import os
+    import time
+
+    from qtpy.QtWidgets import QApplication
+
+    from escale.gui import viewmodel
+
+    project = win.pvm.project
+    hero = project.list_assets()[0]
+    hero.create_department("modeling")
+    task = hero.scenefiles_path("modeling", "main")
+    task.mkdir(parents=True, exist_ok=True)
+    loose = task / "blockout final.hip"
+    loose.write_text("made in Houdini, saved by hand")
+    os.utime(loose, (time.time() - 60,) * 2)
+    assert viewmodel.CURRENT_USER == win.user_settings.get("login", "")
+
+    win.refresh()                                            # the app reads the project again
+    vm = next(a for a in win.pvm.assets if a.full_name == hero.full_name)
+    win.select_entity(vm)
+    assert [v.filename for v in vm.depts["modeling"]["main"]] == [
+        "ADP_char_hero_modeling_main_v01.001.hip"]
+    assert not loose.exists()
+    assert viewmodel.ADOPTED and viewmodel.ADOPTED[-1][3:] == (
+        "blockout final.hip", "ADP_char_hero_modeling_main_v01.001.hip")
+    win._tell_adopted()                                      # said once, then forgotten
+    assert viewmodel.ADOPTED == []
+    QApplication.instance().processEvents()
+    assert "blockout final.hip" in win._toast._text.text()
+    assert win._toast.kind == "info"
+
+
+def test_rename_existing_files_from_the_page(win, monkeypatch, tmp_path):
+    from escale.core import versioning
+    from escale.core.publish import list_publishes, publish
+    from escale.gui import convention_section as cs
+
+    project = win.pvm.project
+    hero = project.list_assets()[0]
+    hero.create_department("modeling")
+    versioning.save_version(hero, "modeling", "main", ".hip", comment="first")
+    geo = tmp_path / "geo.usd"
+    geo.write_text("u")
+    publish(hero, "usdModeling", [geo])
+    section = _section(win)
+    assert section.rename.isEnabled()
+    opened = []
+    monkeypatch.setattr(cs.RenameDialog, "exec", lambda self: opened.append(self) or True)
+    section.rename_existing()
+    assert opened == []                      # everything already carries the rule's name
+
+    convention.save(project, {"export": {"template": "test_$ENTITY_$PRODUCT"},
+                              "scene": {"template": "$ENTITY-$TASK"}})
+    from escale.core import rename as core_rename
+
+    dialog = cs.RenameDialog(win, project, core_rename.plan(project))
+    assert not dialog.enter_accepts and dialog.go.text() == "Rename 2 files"
+    assert ("ADP_char_hero_usdModeling_v001.usd",
+            "test_ADP_char_hero_usdModeling_v001.usd") in dialog.rows
+
+    monkeypatch.setattr(cs.RenameDialog, "exec", lambda self: False)        # Cancel
+    win.settings_page.convention.rename_existing()
+    assert [f.name for i in list_publishes(hero, "usdModeling") for f in i.files] == [
+        "ADP_char_hero_usdModeling_v001.usd"]
+    monkeypatch.setattr(cs.RenameDialog, "exec", lambda self: True)
+    win.settings_page.convention.rename_existing()
+    assert [f.name for i in list_publishes(hero, "usdModeling") for f in i.files] == [
+        "test_ADP_char_hero_usdModeling_v001.usd"]
+    assert [v.filename for v in versioning.list_versions(hero, "modeling", "main")] == [
+        "ADP_char_hero-main_v01.001.hip"]

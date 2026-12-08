@@ -321,6 +321,48 @@ def publish_filename(source_name: str, minor: int, digits=None) -> str:
     return f"{stem}_v{int(minor):0{pad}d}{frame}{ext}"
 
 
+def published_names(entity, product_type: str, sources, minor: int, main=None) -> list:
+    """The name each of *sources* gets once published — **the project's
+    naming convention decides, not the name the file came with**:
+
+    - one file, or one sequence (frames, UDIM tiles), becomes
+      ``<export name>_v003[.1001].ext`` — ``ADP_char_hero_usdModeling_v003.usd``
+      in THE PROTOCOL, whatever it was called on the artist's disk;
+    - several different files in one publish cannot share one name: the
+      *main* one (when the publish has one) takes the export name, each
+      other keeps its own name after it —
+      ``ADP_char_hero_abcModeling_body_v003.abc``;
+    - a file already named by the rule (what the Houdini write node and
+      DERIVE hand over, a package's small files included) is left as it is.
+
+    The version always closes the name, a frame or a tile after it. The
+    names the files came with are kept in the publish's note (``sources``)."""
+    conv = _convention(entity)
+    digits = conv.digits
+    stem = conv.export_stem(entity.full_name, product_type)
+    sources = [Path(s) for s in sources]
+    parts = []
+    for source in sources:
+        own, ext = split_extension(source.name)
+        own, frame = split_frame(own, digits)
+        own = _ANY_VERSION_RE.sub("", own) or own
+        parts.append((own, frame, ext))
+    different = {own for own, _frame, _ext in parts}
+    main_own = None
+    if main is not None and Path(main) in sources:
+        main_own = parts[sources.index(Path(main))][0]
+    names = []
+    for own, frame, ext in parts:
+        if own == stem or own.startswith(stem + "_"):
+            named = own                              # already named by the rule
+        elif len(different) == 1 or own == main_own:
+            named = stem
+        else:
+            named = f"{stem}_{own}"
+        names.append(f"{named}_v{int(minor):0{int(digits[1])}d}{frame}{ext}")
+    return names
+
+
 def file_minor(filename: str) -> int | None:
     """The minor a published file carries (``hero_v003.abc`` -> 3,
     ``beauty_v003.1001.exr`` -> 3), or ``None`` for a file with no
@@ -388,11 +430,12 @@ def publish(entity, product_type: str, source_files, comment: str = "",
     """Publish *source_files* as the next version of ``export/<product_type>/``.
 
     *bump* picks the step, like a scene save: ``minor`` (the default) puts the
-    files into the current major folder as ``<name>_v003.ext``; ``major``
-    opens the next folder (``v03/``) and starts it at ``_v001``. Every file
-    of one publish carries the same minor; a version token the source file
-    already had (``_v0001``, ``_v01.004``) is replaced. The publish counter
-    is independent of scene versions. A sidecar in the major folder records
+    files into the current major folder; ``major`` opens the next folder
+    (``v03/``) and starts it at ``_v001``. **The files are renamed on the
+    way in**: the project's naming convention gives their name
+    (:func:`published_names` — ``<entity>_<product>_v003.ext`` in THE
+    PROTOCOL), whatever they were called. Every file of one publish carries
+    the same minor. The publish counter is independent of scene versions. A sidecar in the major folder records
     comment, author, date and file list per minor.
 
     *main* (one of *source_files*) marks the file the publish opens with —
@@ -424,7 +467,7 @@ def publish(entity, product_type: str, source_files, comment: str = "",
     if _prism(entity):
         return _publish_prism(entity, product_type, sources, version, comment, user, main)
     digits = _convention(entity).digits
-    names = [publish_filename(s.name, version.minor, digits) for s in sources]
+    names = published_names(entity, product_type, sources, version.minor, main)
     if len(set(names)) != len(names):
         dupes = sorted({n for n in names if names.count(n) > 1})
         raise PublishError(

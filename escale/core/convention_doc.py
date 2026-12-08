@@ -155,7 +155,7 @@ def build(project=None) -> dict:
             + [(conv.version_words(), "the version, written by ESCALE"),
                ("ext", "the software's own extension")]},
         "export": {
-            "key": "export", "title": "Exported file", "pattern": conv.export_words(),
+            "key": "export", "title": "Published file", "pattern": conv.export_words(),
             "example": ex["export"], "state": export_state, "why": export_why,
             "words": _words(core_convention.tokens_of(core_convention.tokenize(
                 conv.export_template, core_convention.EXPORT_TOKENS)))
@@ -287,8 +287,11 @@ def build(project=None) -> dict:
                                            naming.Version(1, 1), ".hip"), "a shot's scene")]),
         ("path", f"<asset or shot>/{scenefiles}/<department>/<task>/"),
         ("p", "**Software files.** A task folder holds work files only. ESCALE lists a file "
-              "there only if it belongs to one of these softwares; a file that does not "
-              "follow the pattern is listed but not versioned."),
+              "there only if it belongs to one of these softwares. **A scene file put there "
+              "by hand is renamed by the rule**, as the next version of the task, the next "
+              "time ESCALE reads the folder; the name it came with is kept in its comment. "
+              "A digital asset (`.hda`, `.sbsar`) keeps its name and is listed without a "
+              "version."),
         ("table", {"head": ["Software", "Files", "Used for"], "rows": software_rows,
                    "mono": [], "caption": "The softwares THE PROTOCOL is built on"}),
     ]
@@ -345,10 +348,13 @@ def build(project=None) -> dict:
                  f"<name>{minor_token(3)}.ext"),
         ("rule", rules["export"]),
         ("list", [
-            "This is the name ESCALE gives a file **it writes itself** (the Houdini write "
-            "node, a DERIVE package).",
-            "A file **you** publish keeps its own name; ESCALE only puts the version at "
-            "the end of it.",
+            "**Every file is renamed when it is published**: it takes this name, whatever "
+            "it was called on your disk. That is what makes a publish readable by "
+            "everybody, and by a script.",
+            "Several different files in one publish cannot share one name: the main one "
+            f"takes it, each other keeps its own name after it (`{ex['asset']}_abcModeling_"
+            f"body{minor_token(3)}.abc`).",
+            "The name a file came with is kept in the publish's note.",
             "A frame number or a UDIM tile **stays last**, after the version, the way every "
             "software reads a sequence: `beauty.1001.exr` becomes "
             f"`beauty{minor_token(3)}.1001.exr`.",
@@ -363,7 +369,7 @@ def build(project=None) -> dict:
         ("table", {"head": ["Product type", "Format", "Department"],
                    "rows": product_rows(shot_products), "mono": [0, 1],
                    "caption": "Shot products"}),
-        ("note", "A project adds its own product types on the Export page (New product › "
+        ("note", "A project adds its own product types on the Publishes page (New product › "
                  "Custom): camelCase, the format first — `usdGroom`."),
     ]
 
