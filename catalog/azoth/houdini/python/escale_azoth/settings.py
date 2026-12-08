@@ -60,7 +60,9 @@ PRESETS = {
 ORDER = ("claude", "openai", "infomaniak", "local", "custom")
 
 # Documentation sites AZOTH may read a page from (their sub-sites included).
-DEFAULT_SITES = ["sidefx.com", "openusd.org", "docs.python.org", "doc.qt.io"]
+DEFAULT_SITES = ["sidefx.com", "openusd.org", "docs.python.org", "doc.qt.io",
+                 # the three sources AZOTH's knowledge maps (soul/knowledge/sources)
+                 "lucascheller.github.io", "tokeru.com"]
 
 MODES = ("ask", "act")          # ask first | apply at once
 
@@ -72,7 +74,9 @@ def defaults() -> dict:
                       for pid in ORDER},
         "mode": "ask",
         "effort": "",                       # Claude only: "" = the model's own default
-        "web": {"fetch": True, "sites": list(DEFAULT_SITES), "model_search": True},
+        # sites_offered: the default sites this user was already given (see load)
+        "web": {"fetch": True, "sites": list(DEFAULT_SITES), "model_search": True,
+                "sites_offered": list(DEFAULT_SITES)},
         "docs_dirs": [],                    # the user's own folders of notes
         "memory": {"memory_limit": 2200, "user_limit": 1375, "approve": True},
         "mcp": {"port": 8910, "token": ""},
@@ -106,6 +110,27 @@ def _merge(base: dict, extra: dict) -> dict:
     return out
 
 
+def _offer_new_sites(out: dict, saved: dict) -> None:
+    """A documentation site added by a newer AZOTH reaches someone who
+    already has a settings file — **once**. Their file replaces the list of
+    sites whole, so without this a new default would never arrive; and a
+    site they took out must not come back at every start. ``sites_offered``
+    remembers which defaults they were already given."""
+    web = out.get("web")
+    saved_web = saved.get("web") if isinstance(saved.get("web"), dict) else {}
+    if not isinstance(web, dict) or "sites" not in saved_web:
+        return                               # no list of their own: the defaults stand
+    offered = saved_web.get("sites_offered")
+    if not isinstance(offered, list):        # a file from before this was kept
+        offered = ["sidefx.com", "openusd.org", "docs.python.org", "doc.qt.io"]
+    sites = [str(s) for s in (web.get("sites") or [])]
+    for site in DEFAULT_SITES:
+        if site not in offered and site not in sites:
+            sites.append(site)
+    web["sites"] = sites
+    web["sites_offered"] = list(DEFAULT_SITES)
+
+
 def load() -> dict:
     """The settings, the defaults filling whatever the file does not say.
     A missing or unreadable file gives the defaults."""
@@ -117,6 +142,7 @@ def load() -> dict:
     except (OSError, ValueError):
         pass
     out = _merge(defaults(), data)
+    _offer_new_sites(out, data)
     if out.get("mode") not in MODES:
         out["mode"] = "ask"
     if out.get("provider") not in PRESETS:
