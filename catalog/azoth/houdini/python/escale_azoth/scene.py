@@ -166,11 +166,16 @@ def scene_info(args: dict | None = None) -> dict:
 
 
 def pipeline_place() -> dict:
-    """Where the open scene is, for ``pipeline.py``: its file, and the
-    project ESCALE opened Houdini for (``$ESCALE_PROJECT``), when set."""
+    """Where the open scene is, for ``pipeline.py``: its file, the project
+    ESCALE opened Houdini for (``$ESCALE_PROJECT``) and what that project,
+    its asset or shot are called, when set."""
     hou = _hou()
+    read = lambda name: _try(lambda: hou.getenv(name), "") or ""      # noqa: E731
     return {"file": _try(lambda: hou.hipFile.path(), "") or "",
-            "project": _try(lambda: hou.getenv("ESCALE_PROJECT"), "") or ""}
+            "project": read("ESCALE_PROJECT"),
+            # what the project of the scene is called (memory.forbidden)
+            "name": read("ESCALE_PROJECT_NAME"), "abbr": read("ESCALE_PROJECT_ABBR"),
+            "entity": read("ESCALE_ENTITY"), "sequence": read("ESCALE_SEQUENCE")}
 
 
 def _editor():

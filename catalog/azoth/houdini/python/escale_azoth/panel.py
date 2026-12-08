@@ -1096,19 +1096,42 @@ class SettingsDialog(QtWidgets.QDialog):
             "let AZOTH note things as you work. A change here applies from the next chat.",
             "hint"))
         self.notebooks, self.counts = {}, {}
-        for target in ("user", "memory"):
+        # the notebook of the project the open scene is in, when it is in one
+        try:
+            from . import pipeline, scene
+
+            self.session.memory.project_folder = pipeline.notes_folder(scene.pipeline_place())
+        except Exception:                    # no Houdini here: as it was when the chat began
+            pass
+        targets = ("user", "memory") + (
+            (memory_mod.PROJECT,) if self.session.memory.has_project() else ())
+        for target in targets:
             box = QtWidgets.QPlainTextEdit(self.session.memory.text(target))
             box.setPlaceholderText(memory_mod.hint(target))
-            box.setFixedHeight(px(118))
+            box.setFixedHeight(px(104 if len(targets) > 2 else 118))
             count = _label("", "hint")
             box.textChanged.connect(lambda t=target: self._count(t))
             self.notebooks[target], self.counts[target] = box, count
             form.addRow(memory_mod.ASK[target], box)
             form.addRow("", count)
             self._count(target)
+        if self.session.memory.has_project():
+            form.addRow("", _label(
+                "This project's notes are kept with the project ("
+                + str(self.session.memory.project_folder) + ") and read by everyone who "
+                "works on it. Your own two notebooks follow you: AZOTH refuses to write a "
+                "file path or this project's names in them.", "hint"))
+        line = QtWidgets.QHBoxLayout()
         folder = QtWidgets.QPushButton("Open the memory folder")
         folder.clicked.connect(self._open_memory)
-        form.addRow("", folder)
+        line.addWidget(folder)
+        self.bring = QtWidgets.QPushButton("Bring in notes from another machine...")
+        self.bring.setToolTip("Choose a copy of the other machine's memory folder: you pick "
+                              "which of its notes to keep. Nothing of yours is replaced.")
+        self.bring.clicked.connect(self._bring_in)
+        line.addWidget(self.bring)
+        line.addStretch(1)
+        form.addRow("", line)
         kept = self.session.settings.get("chats") or {}
         self.keep_chats = QtWidgets.QCheckBox(
             "Keep my chats on this machine, to take one up again")
@@ -1119,6 +1142,49 @@ class SettingsDialog(QtWidgets.QDialog):
             f"project). A chat left alone for {int(kept.get('archive_days') or 14)} days is "
             "packed into a zip; it can still be taken up again.", "hint"))
         return page
+
+    def _bring_in(self) -> None:
+        folder = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "The memory folder of the other machine (it holds MEMORY.md and USER.md)")
+        if folder:
+            self.bring_in(folder)
+
+    def bring_in(self, folder, choose=None) -> dict | None:
+        """Take notes from another machine's notebooks: each one is shown,
+        the artist keeps what they want, nothing here is replaced. *choose*
+        stands in for the window (tests)."""
+        memory = self.session.memory
+        # what is typed here and not saved yet stays: the boxes are read first
+        for target, box in self.notebooks.items():
+            if target != memory_mod.PROJECT and memory.size(box.toPlainText()) <= \
+                    memory.limits[target]:
+                try:
+                    memory.set_text(target, box.toPlainText())
+                except (memory_mod.MemoryProblem, OSError):
+                    pass
+        found = memory.incoming(folder)
+        if not found:
+            QtWidgets.QMessageBox.information(
+                self, NAME, "Nothing new there: every note of that folder is already here "
+                            "(or it holds no MEMORY.md / USER.md).")
+            return None
+        if choose is None:
+            dialog = MergeDialog(found, self)
+            if not _exec(dialog):
+                return None
+            kept = dialog.kept()
+        else:
+            kept = choose(found)
+        result = memory.take(kept)
+        for target, box in self.notebooks.items():
+            if target != memory_mod.PROJECT:
+                box.setPlainText(memory.text(target))
+        if result["left"]:
+            QtWidgets.QMessageBox.warning(
+                self, NAME, f"{len(result['added'])} note(s) brought in. "
+                            f"{len(result['left'])} did not fit: the notebook is full. "
+                            "Shorten or merge notes, then bring them in again.")
+        return result
 
     def _count(self, target: str) -> None:
         """How full a notebook is, as it is typed."""
@@ -1304,6 +1370,57 @@ class SettingsDialog(QtWidgets.QDialog):
         if after != before:
             self.session.model_changed()
         super().accept()
+
+
+class MergeDialog(QtWidgets.QDialog):
+    """Notes found on another machine: each one with a tick, to keep or
+    not. Nothing of this machine is replaced."""
+
+    def __init__(self, found, parent=None):
+        super().__init__(parent)
+        self.setObjectName("azothSettings")
+        self.setWindowTitle(f"{NAME} - notes from another machine")
+        scale = ui_scale()
+        self.setStyleSheet(stylesheet(scale))
+        px = lambda n: max(1, int(round(n * scale)))            # noqa: E731
+        self.resize(px(560), px(460))
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(px(14), px(14), px(14), px(14))
+        root.setSpacing(px(8))
+        count = len(found)
+        root.addWidget(_label(
+            f"{count} note{'s' if count != 1 else ''} of that machine "
+            f"{'are' if count != 1 else 'is'} not here. Tick the ones to keep. Nothing of "
+            "this machine is replaced.", "hint"))
+        holder = QtWidgets.QWidget()
+        rows = QtWidgets.QVBoxLayout(holder)
+        rows.setContentsMargins(0, 0, px(6), 0)
+        rows.setSpacing(px(8))
+        self.ticks = []
+        for target, entry in found:
+            tick = QtWidgets.QCheckBox(f"{memory_mod.ASK[target]}:  {entry}")
+            tick.setChecked(True)
+            tick.setToolTip(entry)
+            rows.addWidget(tick)
+            self.ticks.append((tick, target, entry))
+        rows.addStretch(1)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(holder)
+        root.addWidget(scroll, 1)
+        line = QtWidgets.QHBoxLayout()
+        line.addStretch(1)
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        keep = QtWidgets.QPushButton("Keep the ticked notes")
+        keep.setObjectName("primary")
+        keep.clicked.connect(self.accept)
+        line.addWidget(cancel)
+        line.addWidget(keep)
+        root.addLayout(line)
+
+    def kept(self) -> list:
+        return [(target, entry) for tick, target, entry in self.ticks if tick.isChecked()]
 
 
 # -- the doors into Houdini ------------------------------------------------------------------

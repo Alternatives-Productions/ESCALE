@@ -22,25 +22,57 @@ _PATH = {"type": "string", "description": "Full node path, e.g. /obj/geo1/scatte
 
 
 def memory_tool(args: dict, ctx) -> str:
-    """Add, replace or remove an entry of AZOTH's notebooks."""
+    """Add, replace or remove an entry of AZOTH's notebooks: the artist's
+    two, or the notebook of the project the open scene belongs to."""
     if ctx.memory is None:
         return "There is no memory here."
-    try:
-        plan = ctx.memory.plan(str(args.get("action") or ""), str(args.get("target") or ""),
-                               str(args.get("content") or ""), str(args.get("old_text") or ""))
-    except MemoryProblem as exc:
-        raise ValueError(str(exc)) from exc
-    if plan["same"]:
+    from . import memory as memory_mod
+
+    action = str(args.get("action") or "")
+    target = str(args.get("target") or "")
+    content = str(args.get("content") or "")
+    old_text = str(args.get("old_text") or "")
+    try:                                         # where the scene is, asked to Houdini
+        place = ctx.run_main(lambda: pipeline._place(ctx))
+    except Exception:
+        place = {}
+    ctx.memory.project_folder = pipeline.notes_folder(place)
+    shared = ctx.memory._target(target) == memory_mod.PROJECT
+    if action in ("add", "replace") and content.strip():
+        # a personal notebook follows the artist: no path, no name of this project
+        why = memory_mod.forbidden(content) if shared \
+            else memory_mod.forbidden(content, *pipeline.project_names(place))
+        if why:
+            raise ValueError("NOT SAVED. " + why)
+
+    def plan():
+        try:
+            return ctx.memory.plan(action, target, content, old_text)
+        except MemoryProblem as exc:
+            raise ValueError(str(exc)) from exc
+
+    first = plan()
+    if first["same"]:
         return "Already in memory."
-    what = "what it knows about you" if plan["target"] == "user" else "its memory"
-    proposal = Proposal(f"AZOTH wants to change {what}", plan["preview"].splitlines(),
-                        kind="memory", source=ctx.source)
+    if shared:
+        title, kind = "AZOTH wants to change this project's notes (read by the whole team)", \
+            "project_memory"
+    else:
+        what = "what it knows about you" if first["target"] == "user" else "its memory"
+        title, kind = f"AZOTH wants to change {what}", "memory"
+    proposal = Proposal(title, first["preview"].splitlines(), kind=kind, source=ctx.source)
     if ctx.gate is not None:
         approved, reason = ctx.gate.request(proposal)
         if not approved:
             return f"NOT SAVED. {reason}".strip()
-    ctx.memory.write(plan["target"], plan["entries"])
-    return f"Saved ({plan['size']}/{plan['limit']} characters)."
+    # worked out again at the moment of writing: a notebook kept with the
+    # project may have been changed by someone else while this one waited
+    final = plan()
+    if final["same"]:
+        return "Already in memory."
+    ctx.memory.write(final["target"], final["entries"])
+    where = " (the project's notebook)" if shared else ""
+    return f"Saved{where} ({final['size']}/{final['limit']} characters)."
 
 
 def _wrap(fn):
@@ -174,13 +206,17 @@ def build_registry() -> Registry:
                        "description": "Check it as that kind only. Empty: try each."}},
              required=("name",), main=True),
         Tool("memory",
-             "Your notebooks, kept between sessions: 'memory' (what you learned: a "
-             "convention, a trap, how a setup is built here) and 'user' (who you work with: "
-             "preferences, habits). add, replace or remove one entry. Keep what will still "
-             "be true next time; never a shot, asset or client name, nor a file path.",
+             "Your notebooks, kept between sessions. Two follow the artist everywhere: "
+             "'memory' (what you learned: a convention, a trap, how a setup is built) and "
+             "'user' (who you work with: preferences, habits) - never a file path, never "
+             "the name of a project, an asset, a shot or a client there: it is refused. The "
+             "third, 'project', is the notebook of the project the open scene is in: kept "
+             "with the project, read by everyone who works on it, and the place for what "
+             "is about that project (its assets and shots may be named there; a change to "
+             "it is always shown to the artist first). add, replace or remove one entry.",
              memory_tool,
              {"action": {"type": "string", "enum": ["add", "replace", "remove"]},
-              "target": {"type": "string", "enum": ["memory", "user"]},
+              "target": {"type": "string", "enum": ["memory", "user", "project"]},
               "content": {"type": "string", "description": "The entry (add, replace)."},
               "old_text": {"type": "string",
                            "description": "A few words of the entry to replace or remove."}},
