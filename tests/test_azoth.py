@@ -4,6 +4,7 @@ network — the model is a pretend one."""
 
 import json
 import sys
+from pathlib import Path
 import threading
 
 import pytest
@@ -240,6 +241,9 @@ CLAUDE = {"id": "claude", "label": "Claude", "wire": "anthropic", "problem": "",
 LOCAL = {"id": "local", "label": "Local", "wire": "openai", "problem": "",
          "base_url": "http://localhost:11434/v1", "model": "qwen", "api_key": "",
          "local": True}
+OPENAI = {"id": "openai", "label": "OpenAI", "wire": "openai", "problem": "",
+          "base_url": "https://api.openai.com/v1", "model": "gpt", "api_key": "sk-o",
+          "local": False}
 
 
 def test_claude_wire_request_and_tool_round_trip():
@@ -258,9 +262,13 @@ def test_claude_wire_request_and_tool_round_trip():
     assert first["url"] == "https://api.anthropic.com/v1/messages"
     assert first["headers"]["x-api-key"] == "sk-secret"
     assert first["headers"]["anthropic-version"] == "2026-10-21"
-    assert first["headers"]["anthropic-beta"] == "server-side-fallback-2026-07-01"
+    assert first["headers"]["anthropic-beta"] == \
+        "server-side-fallback-2026-07-01,context-management-2025-06-27"
     body = first["body"]
     assert body["model"] == "claude-opus-5-5" and body["fallbacks"] == "default"
+    # a long chat: Claude sets its oldest tool answers aside on its side
+    assert body["context_management"] == {"edits": [providers.CONTEXT_EDIT]}
+    assert "stream" not in body                       # this pretend network answers whole
     assert body["system"] == "SYSTEM" and body["output_config"] == {"effort": "high"}
     assert body["cache_control"] == {"type": "ephemeral"}
     assert "temperature" not in body and "thinking" not in body
@@ -375,9 +383,24 @@ class Pretend:
     def user(self, text):
         self.said.append(text)
 
-    def send(self, system):
+    def ready(self):
+        pass
+
+    def abort(self):
+        pass
+
+    def interrupted(self, text=""):
+        self.cut = text
+
+    def send(self, system, on_delta=None):
         self.systems.append(system)
-        return self.replies.pop(0)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        if on_delta is not None and reply.text:
+            for word in reply.text.split(" "):
+                on_delta(word + " ")
+        return reply
 
     def results(self, results):
         self.handed.append([(c.name, text, failed) for c, text, failed in results])
@@ -482,7 +505,7 @@ def test_memory_tool_goes_through_the_gate(tmp_path):
 def test_every_tool_has_a_description_and_a_schema():
     registry = tools.build_registry()
     names = [t.name for t in registry.tools()]
-    assert len(names) == len(set(names)) == 20
+    assert len(names) == len(set(names)) == 21
     for tool in registry.tools():
         assert len(tool.description) > 40 and tool.schema["type"] == "object"
         assert set(tool.schema["required"]) <= set(tool.schema["properties"])
@@ -491,7 +514,8 @@ def test_every_tool_has_a_description_and_a_schema():
     assert "houdini_set_parms" in outside
     changing = {t.name for t in registry.tools() if t.changes}
     assert changing == {"memory", "houdini_set_parms", "houdini_create_node",
-                        "houdini_connect", "houdini_set_flags", "houdini_run_python"}
+                        "houdini_connect", "houdini_set_flags", "houdini_build",
+                        "houdini_run_python"}
 
 
 def test_knowledge_search_and_read(tmp_path):
@@ -604,6 +628,382 @@ def test_the_maps_lead_to_the_page_of_a_source(home):
         assert len(addresses) >= 20, ident
         for address in addresses:
             assert web.check(address.rstrip(".,"), sites)
+
+
+# -- an answer read as it is written, and cut ------------------------------------------
+
+class Events:
+    """A pretend stream: the pieces a service would send, one by one."""
+
+    def __init__(self, pieces, on_piece=None):
+        self.pieces, self.on_piece, self.closed = list(pieces), on_piece, False
+
+    def __iter__(self):
+        for index, piece in enumerate(self.pieces):
+            if self.closed:
+                return
+            if self.on_piece is not None:
+                self.on_piece(index)
+            yield piece
+
+    def close(self):
+        self.closed = True
+
+
+def _streams(*answers):
+    """A pretend streaming network; keeps what was sent."""
+    queue, sent = list(answers), []
+
+    def stream(method, url, headers, body, timeout):
+        sent.append({"headers": headers, "body": json.loads(json.dumps(body))})
+        status, data = queue.pop(0)
+        if status == 200:
+            data = providers.Stream.__new__(providers.Stream) if False else data
+        return status, data, {}
+
+    stream.sent = sent
+    return stream
+
+
+class FakeStream(providers.Stream):
+    """A real `Stream` over lines given in advance (no socket)."""
+
+    def __init__(self, lines):
+        class _Response:
+            def __init__(self, raw):
+                self.raw, self.fp = raw, None
+
+            def __iter__(self):
+                return iter(self.raw)
+
+            def close(self):
+                pass
+
+        super().__init__(_Response([line.encode() + b"\n" for line in lines]))
+
+
+def _sse(*events):
+    lines = []
+    for event in events:
+        lines += [f"event: {event.get('type', 'x')}", "data: " + json.dumps(event), ""]
+    return FakeStream(lines)
+
+
+CLAUDE_STREAM = [
+    {"type": "message_start", "message": {"id": "msg_1", "role": "assistant", "content": [],
+                                          "usage": {"input_tokens": 10}}},
+    {"type": "content_block_start", "index": 0,
+     "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+    {"type": "content_block_delta", "index": 0,
+     "delta": {"type": "signature_delta", "signature": "SIG"}},
+    {"type": "content_block_stop", "index": 0},
+    {"type": "ping"},
+    {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+    {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Let me "}},
+    {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "look."}},
+    {"type": "content_block_stop", "index": 1},
+    {"type": "content_block_start", "index": 2,
+     "content_block": {"type": "tool_use", "id": "toolu_9", "name": "houdini_node_info",
+                       "input": {}}},
+    {"type": "content_block_delta", "index": 2,
+     "delta": {"type": "input_json_delta", "partial_json": "{\"path\": \"/obj"}},
+    {"type": "content_block_delta", "index": 2,
+     "delta": {"type": "input_json_delta", "partial_json": "/geo1\"}"}},
+    {"type": "content_block_stop", "index": 2},
+    {"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+     "usage": {"output_tokens": 30},
+     "context_management": {"applied_edits": [
+         {"type": "clear_tool_uses_20250919", "cleared_tool_uses": 4,
+          "cleared_input_tokens": 20000}]}},
+    {"type": "message_stop"},
+]
+
+
+def test_the_stream_reader_reads_events_and_ends():
+    stream = FakeStream(["event: a", 'data: {"n": 1}', "", ": keep-alive", "",
+                         'data: {"n": 2}', "", "data: not json", "", "data: [DONE]", "",
+                         'data: {"n": 3}', ""])
+    assert list(stream) == [{"n": 1}, {"n": 2}] and stream.closed
+
+
+def test_claude_answer_is_read_as_it_is_written():
+    stream = _streams((200, _sse(*CLAUDE_STREAM)))
+    conv = providers.conversation(CLAUDE, SPECS, {}, None, stream=stream)
+    conv.user("What is this?")
+    pieces = []
+    reply = conv.send("SYSTEM", on_delta=pieces.append)
+    assert stream.sent[0]["body"]["stream"] is True
+    assert pieces == ["Let me ", "look."] and reply.text == "Let me look."
+    assert reply.stop == "tools" and reply.usage == {"input_tokens": 10, "output_tokens": 30}
+    (call,) = reply.calls
+    assert (call.id, call.name, call.args, call.bad) == (
+        "toolu_9", "houdini_node_info", {"path": "/obj/geo1"}, "")
+    # the reply is kept exactly as Claude sent it, thinking and its signature included
+    assert conv.messages[-1] == {"role": "assistant", "content": [
+        {"type": "thinking", "thinking": "", "signature": "SIG"},
+        {"type": "text", "text": "Let me look."},
+        {"type": "tool_use", "id": "toolu_9", "name": "houdini_node_info",
+         "input": {"path": "/obj/geo1"}}]}
+    assert "set its oldest tool answers aside" in reply.note      # said once
+    conv.results([(call, "a geo", False)])
+    stream2 = _streams((200, _sse(*CLAUDE_STREAM)))
+    conv.stream = stream2
+    assert conv.send("SYSTEM").note == ""
+
+
+def test_stop_cuts_the_answer_at_once_and_the_chat_goes_on():
+    conv = providers.conversation(CLAUDE, SPECS, {}, None, stream=None)
+    events = _sse(*CLAUDE_STREAM)
+    seen = []
+
+    def on_delta(piece):
+        seen.append(piece)
+        conv.abort()                                   # Stop, while it is being written
+
+    conv.stream = _streams((200, events))
+    conv.user("Explain")
+    with pytest.raises(providers.Stopped) as cut:
+        conv.send("SYSTEM", on_delta=on_delta)
+    assert cut.value.text == "Let me " and seen == ["Let me "] and events.closed
+    assert conv.messages == [{"role": "user", "content": "Explain"}]    # nothing half-kept
+    conv.interrupted(cut.value.text)
+    assert conv.messages[-1] == {"role": "assistant",
+                                 "content": "Let me\n\n[cut here by the user]"}
+    # the next question works
+    conv.ready()
+    conv.user("Go on")
+    conv.stream = _streams((200, _sse(
+        {"type": "message_start", "message": {"role": "assistant"}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Ok."}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+        {"type": "message_stop"})))
+    assert conv.send("SYSTEM").text == "Ok."
+    # a stream that dies before its end is said, not taken for an answer
+    conv.user("again")
+    conv.stream = _streams((200, _sse(*CLAUDE_STREAM[:7])))
+    with pytest.raises(providers.ProviderError, match="cut before its end"):
+        conv.send("SYSTEM")
+    # an error sent inside the stream
+    conv.stream = _streams((200, _sse(
+        {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})))
+    with pytest.raises(providers.ProviderError, match="Overloaded"):
+        conv.send("SYSTEM")
+
+
+def test_openai_answer_is_read_as_it_is_written():
+    def chunk(delta, finish=None):
+        return {"choices": [{"delta": delta, "finish_reason": finish}]}
+
+    stream = _streams((200, _sse(
+        chunk({"role": "assistant", "content": "<think>hm"}),
+        chunk({"content": "m</think>Two "}),
+        chunk({"content": "nodes."}),
+        chunk({"tool_calls": [{"index": 0, "id": "call_a", "type": "function",
+                               "function": {"name": "houdini_", "arguments": "{\"pa"}}]}),
+        chunk({"tool_calls": [{"index": 0, "function": {"name": "node_info",
+                                                        "arguments": "th\": \"/obj\"}"}}]}),
+        chunk({}, "tool_calls"))))
+    conv = providers.conversation(OPENAI, SPECS, {}, None, stream=stream)
+    conv.user("What is this?")
+    pieces = []
+    reply = conv.send("SYSTEM", on_delta=pieces.append)
+    assert stream.sent[0]["body"]["stream"] is True
+    assert "".join(pieces) == "Two nodes." and reply.text == "Two nodes."     # no thinking shown
+    (call,) = reply.calls
+    assert (call.id, call.name, call.args) == ("call_a", "houdini_node_info", {"path": "/obj"})
+    assert conv.messages[-1]["tool_calls"][0]["function"]["arguments"] == '{"path": "/obj"}'
+    # a service that cannot stream is asked the old way from then on
+    net = Net((200, {"choices": [{"message": {"content": "Whole."}, "finish_reason": "stop"}]}))
+    conv2 = providers.conversation(OPENAI, SPECS, {}, net, stream=_streams(
+        (400, {"error": {"message": "stream is not supported"}})))
+    conv2.user("hi")
+    assert conv2.send("SYSTEM").text == "Whole." and conv2.stream is None
+
+
+def test_a_long_chat_is_trimmed_for_a_service_that_does_not():
+    conv = providers.conversation(OPENAI, SPECS, {"context_chars": 6000},
+                                  Net((200, {"choices": [{"message": {"content": "ok"},
+                                                          "finish_reason": "stop"}]})))
+    big = "x" * 900
+    for n in range(10):
+        conv.messages += [
+            {"role": "user", "content": f"question {n}"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": f"c{n}", "type": "function",
+                 "function": {"name": "houdini_node_info", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": f"c{n}", "content": big},
+            {"role": "assistant", "content": f"answer {n}"}]
+    assert conv.size() > 6000
+    conv.user("the last question")
+    reply = conv.send("SYSTEM")
+    assert conv.size() <= 6000 + 200
+    tools_kept = [m for m in conv.messages if m.get("role") == "tool"]
+    # the room is small here: the oldest exchanges went whole, the newest
+    # tool answers that remain are untouched
+    assert tools_kept and all(m["content"] == big for m in tools_kept)
+    assert len(tools_kept) < 10 and conv.messages[0]["content"] == providers.DROPPED
+    # a tool call is never parted from its answer
+    for index, message in enumerate(conv.messages):
+        if message.get("role") == "tool":
+            assert conv.messages[index - 1].get("tool_calls")
+    assert conv.messages[-2]["content"] == "the last question"
+    assert "its oldest steps were set aside" in reply.note
+    conv.user("and again")
+    conv.transport = Net((200, {"choices": [{"message": {"content": "ok"},
+                                             "finish_reason": "stop"}]}))
+    assert conv.send("SYSTEM").note == ""                      # said once
+    # with more room, the oldest tool answers are only set aside, the words kept
+    roomy = providers.conversation(OPENAI, SPECS, {"context_chars": 9000}, Net(
+        (200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})))
+    for n in range(10):
+        roomy.messages += [
+            {"role": "user", "content": f"question {n}"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": f"c{n}", "type": "function",
+                 "function": {"name": "houdini_node_info", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": f"c{n}", "content": big},
+            {"role": "assistant", "content": f"answer {n}"}]
+    roomy.send("SYSTEM")
+    contents = [m["content"] for m in roomy.messages if m.get("role") == "tool"]
+    assert contents[:4] == [providers.SET_ASIDE] * 4 and contents[4:] == [big] * 6
+    assert roomy.messages[0]["content"] == "question 0"         # nothing dropped
+    # a model on this machine takes less; the service refusing tells how much
+    assert providers.conversation({**OPENAI, "local": True}, SPECS, {}, Net()).room == \
+        providers.ROOM_LOCAL
+    small = providers.conversation(OPENAI, SPECS, {"context_chars": 50000}, Net(
+        (400, {"error": {"message": "maximum context length is 4096 tokens"}}),
+        (200, {"choices": [{"message": {"content": "fits"}, "finish_reason": "stop"}]})))
+    small.messages = list(conv.messages)
+    small.user("one more")
+    assert small.send("SYSTEM").text == "fits"
+    assert small.room <= 25000                    # halved: the refusal said it was too much
+
+
+def test_the_loop_shows_the_answer_growing_and_stops_when_cut():
+    seen = []
+    replies = [providers.Reply("Reading the node now.", [], "end")]
+    a = agent_mod.Agent(_registry(), lambda: Pretend(replies), "SYS", agent_mod.Context(),
+                        on_event=lambda kind, **data: seen.append((kind, data.get("text"))))
+    assert a.ask("go") == "Reading the node now."
+    assert [k for k, _t in seen] == ["delta"] * 4 + ["text"]
+    assert "".join(t for k, t in seen if k == "delta").strip() == "Reading the node now."
+    # Stop while the answer is written: what had arrived is shown and kept
+    seen.clear()
+    conv = Pretend([providers.Stopped("Half an ans")])
+    b = agent_mod.Agent(_registry(), lambda: conv, "SYS", agent_mod.Context(),
+                        on_event=lambda kind, **data: seen.append((kind, data.get("text"))))
+    assert b.ask("go") == "Half an ans"
+    assert seen == [("text", "Half an ans"), ("note", agent_mod.STOPPED)]
+    assert conv.cut == "Half an ans"
+
+
+# -- the chats, kept ----------------------------------------------------------------------
+
+def test_chats_are_files_in_order_and_old_ones_are_packed(tmp_path):
+    from datetime import datetime
+
+    from escale_azoth import chats as chats_mod
+
+    store = chats_mod.Chats(tmp_path / "chats", archive_days=14)
+    assert store.rows() == [] and store.archive() == 0
+    empty = store.new(datetime(2026, 12, 8, 9, 0, 0))
+    assert store.save(empty) is None                           # nothing said: no file
+    days = [datetime(2026, 11, 20, 10, 0, 0), datetime(2026, 12, 1, 14, 32, 5),
+            datetime(2026, 12, 8, 9, 15, 0)]
+    for when, words in zip(days, ("Why is the scatter red?", "Build a turntable!!",
+                                  "Explain   this\nwrangle " + "x" * 80)):
+        chat = store.new(when, provider="claude", model="claude-opus-5-5")
+        chat["title"] = chats_mod.title_of(words)
+        chat["events"] = [["user", {"text": words}], ["text", {"text": "An answer."}]]
+        chat["said"] = [["user", words], ["assistant", "An answer."]]
+        store.save(chat, now=when)
+    files = sorted(p.relative_to(tmp_path / "chats").as_posix()
+                   for p in (tmp_path / "chats").rglob("*.json"))
+    assert files[:2] == ["2026-11/2026-11-20_100000_why-is-the-scatter-red.json",
+                         "2026-12/2026-12-01_143205_build-a-turntable.json"]
+    assert files[2].startswith("2026-12/2026-12-08_091500_explain-this-wrangle-x")
+    assert len(Path(files[2]).name) <= len("2026-12-08_091500_") + 40 + len(".json")
+    if sys.platform != "win32":
+        assert ((tmp_path / "chats" / files[0]).stat().st_mode & 0o777) == 0o600
+    rows = store.rows()
+    assert [r["title"][:14] for r in rows] == ["Explain this w", "Build a turnta", "Why is the sca"]
+    assert rows[0]["title"].endswith("…") and not any(r["archived"] for r in rows)
+
+    # two weeks without activity: packed by month, the file gone, still readable
+    assert store.archive(now=datetime(2026, 12, 16, 12, 0, 0)) == 2
+    assert not (tmp_path / "chats" / "2026-11").exists()
+    assert sorted(p.name for p in (tmp_path / "chats" / "archive").iterdir()) == [
+        "2026-11.zip", "2026-12.zip"]
+    rows = store.rows()
+    assert [(r["title"][:5], r["archived"]) for r in rows] == [
+        ("Expla", False), ("Build", True), ("Why i", True)]
+    old = store.load(rows[2]["where"])
+    assert old["said"] == [["user", "Why is the scatter red?"], ["assistant", "An answer."]]
+    assert store.archive(now=datetime(2026, 12, 16, 12, 0, 0)) == 0          # once
+    # taken up again and written: a file of its own, listed once
+    old["events"].append(["user", {"text": "and now?"}])
+    store.save(old, now=datetime(2026, 12, 16, 12, 5, 0))
+    rows = store.rows()
+    assert [r["title"][:5] for r in rows] == ["Why i", "Expla", "Build"]
+    assert not rows[0]["archived"] and rows[0]["where"].startswith("2026-11/")
+    with pytest.raises(ValueError, match="Not a chat"):
+        store.load("../settings.json")
+    # only what can be written is kept of the pane's lines
+    assert chats_mod.plain_event("delta", {"text": "x"}) is None
+    kind, data = chats_mod.plain_event("tool_end", {"name": "t", "answer": "y" * 5000})
+    assert kind == "tool_end" and len(data["answer"]) == chats_mod.ANSWER_MAX
+    card = Proposal("Set 1 parameter", ["npts: 1 -> 2"])
+    card.approved = True
+    assert chats_mod.plain_event("proposal", card) == (
+        "change", {"title": "Set 1 parameter", "lines": ["npts: 1 -> 2"], "approved": True})
+
+
+def test_a_session_keeps_its_chat_and_takes_one_up_again(home):
+    net = Net(
+        (200, {"stop_reason": "end_turn", "content": [{"type": "text", "text": "It scatters."}]}),
+        (200, {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Fresh."}]}),
+        (200, {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Yes, 500."}]}))
+    session = app.Session(transport=net)
+    session.settings["providers"]["claude"]["api_key"] = "k"
+    session.agent.context = None
+    assert session.ask("What does scatter1 do?") == "It scatters."
+    (row,) = session.chats.rows()
+    assert row["title"] == "What does scatter1 do?" and row["model"] == "claude-opus-5-5"
+    first = session.chat["id"]
+    kept = session.chats.load(row["where"])
+    assert [k for k, _d in kept["events"]] == ["user", "text"]
+    assert kept["said"] == [["user", "What does scatter1 do?"], ["assistant", "It scatters."]]
+
+    session.new_chat()
+    assert session.chat["id"] != first or session.chat["events"] == []
+    assert session.agent.conversation is None
+    assert session.ask("Another subject") == "Fresh."
+
+    # the first chat again: its lines come back, the model gets its words
+    where = next(r["where"] for r in session.chats.rows()
+                 if r["title"] == "What does scatter1 do?")
+    events = session.resume(where)
+    assert [(k, d["text"]) for k, d in events] == [("user", "What does scatter1 do?"),
+                                                   ("text", "It scatters.")]
+    assert session.ask("And with 500 points?") == "Yes, 500."
+    sent = net.sent[-1]["body"]["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "user"]
+    assert sent[0]["content"] == "What does scatter1 do?" and sent[1]["content"] == "It scatters."
+    again = session.chats.load(where)
+    assert [d["text"] for k, d in again["events"] if k == "user"] == [
+        "What does scatter1 do?", "And with 500 points?"]
+    assert len(session.chats.rows()) == 2                      # the same file went on
+
+    # keeping chats can be switched off
+    off = app.Session(transport=Net(
+        (200, {"stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]})))
+    off.settings["providers"]["claude"]["api_key"] = "k"
+    off.settings["chats"] = {"keep": False}
+    off.agent.context = None
+    off.ask("not kept")
+    assert len(off.chats.rows()) == 2
 
 
 # -- the session -------------------------------------------------------------------

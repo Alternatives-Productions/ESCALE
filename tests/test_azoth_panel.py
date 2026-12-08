@@ -311,6 +311,80 @@ def test_a_new_artist_sets_the_key_in_the_pane(qt, tmp_path, monkeypatch):
     panel.close()
 
 
+def test_an_answer_grows_in_the_pane_and_stop_cuts_it(qt, home):
+    from escale_azoth import app as azoth_app
+    from escale_azoth import panel as panel_mod
+    from escale_azoth import providers
+
+    session = azoth_app.Session(transport=Net())
+    session.agent.context = None
+    bridge = panel_mod.Bridge()
+    panel_mod.wire(session, bridge)
+    panel = panel_mod.AzothPanel(session=session, bridge_=bridge)
+    panel.show()
+    # the pieces of an answer make one label that grows; the whole text replaces it
+    bridge.emit_event("delta", text="Two ")
+    bridge.emit_event("delta", text="nodes")
+    assert _wait(qt, lambda: panel._writing is not None and panel._written == "Two nodes")
+    assert panel._writing.text() == "Two nodes"
+    bridge.emit_event("text", text="Two nodes feed it.")
+    assert _wait(qt, lambda: panel._writing is None)
+    assert _texts(panel, "assistant")[-1].strip().startswith("Two nodes feed it.") or \
+        "Two nodes feed it." in _texts(panel, "assistant")[-1]
+    assert ("delta", {"text": "Two "}) not in bridge.log             # pieces are not kept
+    # Stop (the button, or Esc in the field) cuts the answer under way
+    stopped = []
+    session.agent.stop = lambda: stopped.append(True)
+    panel.stop_answer()
+    assert stopped == []                                              # nothing running
+    panel.set_busy(True)
+    assert panel.send_btn.text() == "Stop" and "Esc" in panel.send_btn.toolTip()
+    panel.input.stop.emit()
+    assert stopped == [True]
+    panel.set_busy(False)
+    panel.close()
+
+
+def test_an_earlier_chat_is_taken_up_from_the_pane(qt, home):
+    from escale_azoth import app as azoth_app
+    from escale_azoth import panel as panel_mod
+
+    net = Net(
+        (200, {"stop_reason": "end_turn", "content": [{"type": "text", "text": "A box."}]}),
+        (200, {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Other."}]}))
+    session = azoth_app.Session(transport=net)
+    session.agent.context = None
+    bridge = panel_mod.Bridge()
+    panel_mod.wire(session, bridge)
+    panel = panel_mod.AzothPanel(session=session, bridge_=bridge)
+    panel.show()
+    panel.send("What is box1?")
+    assert _wait(qt, lambda: not panel.busy)
+    panel.new_chat()
+    panel.send("Something else")
+    assert _wait(qt, lambda: not panel.busy)
+
+    panel.fill_chats()
+    labels = [a.text() for a in panel.chats_menu.actions() if a.text()]
+    assert any("Something else" in t for t in labels) and any("What is box1?" in t for t in labels)
+    assert "Open the chats folder" in labels
+    where = next(r["where"] for r in session.chats.rows() if r["title"] == "What is box1?")
+    panel.resume_chat(where)
+    assert _wait(qt, lambda: any("taken up again" in t for t in _texts(panel, "note")))
+    from PySide6.QtWidgets import QLabel
+
+    def shown(name):                 # the lines still in the pane (not the ones cleared)
+        return [w.text() for w in panel.findChildren(QLabel)
+                if w.objectName() == name and not w.isHidden()]
+
+    assert shown("user") == ["What is box1?"]
+    assert len(shown("assistant")) == 1 and "A box." in shown("assistant")[0]
+    assert session.chat["title"] == "What is box1?"
+    panel.resume_chat("2026-01/nothing.json")                          # said, not thrown
+    assert "could not be opened" in _texts(panel, "error")[-1]
+    panel.close()
+
+
 def test_settings_open_as_a_window_and_a_failure_is_said(qt, home, monkeypatch):
     from escale_azoth import app as azoth_app
     from escale_azoth import panel as panel_mod

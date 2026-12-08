@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import chats as chats_mod
 from . import docs, pipeline, providers, scene, settings as settings_mod, tools
 from .agent import Agent, Context
 from .gate import Gate
@@ -51,9 +52,10 @@ networks. Chop: channels. A node type belongs to one context, and the same \
 name can be two different operators in two contexts: say which one you mean.
 
 ## Changing the scene
-- Changes go through tools: houdini_set_parms, houdini_create_node, \
-houdini_connect, houdini_set_flags, and houdini_run_python for anything else or \
-for several steps at once (one approval, one undo step).
+- Changes go through tools. One change: houdini_set_parms, houdini_create_node, \
+houdini_connect or houdini_set_flags. **More than one change for one request: \
+houdini_build**, with all the steps together - the artist approves once and \
+one Ctrl+Z takes it all back. houdini_run_python for what these cannot do.
 - When changes are asked first, each one is shown to the artist with Apply and \
 Skip. Propose what was asked for, not a pile of guesses. An answer starting \
 with NOT APPLIED means it did not happen: never describe it as done.
@@ -147,10 +149,21 @@ class Session:
                              "approve", True))
         self.registry = tools.build_registry()
         self.ctx = Context(self.settings, self.memory, self.gate, run_main, "panel")
+        self.forward = on_event or (lambda kind, **data: None)   # the pane, when there is one
         self.agent = Agent(self.registry, self.make_conversation, self.system_prompt,
-                           self.ctx, context=self.header, on_event=on_event,
+                           self.ctx, context=self.header, on_event=self.on_event,
                            max_rounds=self.settings.get("max_rounds", 24))
         self.door = None
+        # the chats, kept to be taken up again (chats.py)
+        kept = self.settings.get("chats") or {}
+        self.chats = chats_mod.Chats(settings_mod.config_dir() / "chats",
+                                     kept.get("archive_days") or chats_mod.ARCHIVE_DAYS)
+        self._cards: list = []               # (the line kept, the change it stands for)
+        self.chat = self._new_record()
+        try:
+            self.chats.archive()             # those left alone for two weeks are packed
+        except Exception:
+            pass
 
     # -- the model ---------------------------------------------------------------
 
@@ -164,6 +177,71 @@ class Session:
                    "model_search": bool(web.get("model_search")) and not resolved["local"]}
         return providers.conversation(resolved, self.registry.specs(), options,
                                       self.transport)
+
+    # -- the chat, kept ------------------------------------------------------------
+
+    def _new_record(self) -> dict:
+        resolved = settings_mod.resolve(self.settings)
+        self._cards = []
+        return self.chats.new(provider=resolved.get("id", ""), model=resolved.get("model", ""))
+
+    def keeps_chats(self) -> bool:
+        return (self.settings.get("chats") or {}).get("keep", True) is not False
+
+    def record(self, kind: str, data) -> None:
+        """Keep one line of what the pane shows, for the chat's file."""
+        line = chats_mod.plain_event(kind, data)
+        if line is None:
+            return
+        self.chat["events"].append([line[0], line[1]])
+        if kind == "proposal":
+            self._cards.append((line[1], data))
+        if kind == "user" and not self.chat.get("title"):
+            self.chat["title"] = chats_mod.title_of(data.get("text", ""))
+
+    def on_event(self, kind: str, **data) -> None:
+        """What the loop says: kept, then shown."""
+        self.record(kind, data)
+        self.forward(kind, **data)
+
+    def save_chat(self) -> None:
+        """Write the chat as it stands (called after every exchange)."""
+        if not self.keeps_chats():
+            return
+        try:
+            for line, proposal in self._cards:   # how each change card ended
+                line["approved"] = getattr(proposal, "approved", None)
+            conversation = self.agent.conversation
+            if conversation is not None:
+                self.chat["said"] = [[role, text] for role, text in conversation.plain()]
+            resolved = settings_mod.resolve(self.settings)
+            self.chat["provider"], self.chat["model"] = resolved.get("id", ""), \
+                resolved.get("model", "")
+            self.chats.save(self.chat)
+        except Exception:                        # never a reason to break a chat
+            pass
+
+    def ask(self, text: str) -> str:
+        """One question from the pane: kept, asked, and the chat written."""
+        self.record("user", {"text": text})
+        try:
+            return self.agent.ask(text)
+        except Exception as exc:
+            self.record("error", {"text": str(exc)})
+            raise
+        finally:
+            self.save_chat()
+
+    def resume(self, where: str) -> list:
+        """Take up a kept chat again. Returns its lines, for the pane to
+        draw. The model starts a new conversation from the words of it."""
+        self.save_chat()
+        chat = self.chats.load(where)
+        chat.setdefault("events", [])
+        self._cards = []
+        self.chat = chat
+        self.agent.resume(chat.get("said") or [])
+        return [(kind, data) for kind, data in chat["events"]]
 
     def system_prompt(self) -> str:
         parts = [soul(), RULES, self.names()]
@@ -216,7 +294,9 @@ class Session:
             self.agent.reset()
 
     def new_chat(self) -> None:
+        self.save_chat()
         self.agent.reset()
+        self.chat = self._new_record()
 
     def _save_quietly(self) -> None:
         try:
@@ -255,5 +335,5 @@ def session(run_main=None, on_event=None) -> Session:
         if run_main is not None:
             _session.ctx.run_main = run_main
         if on_event is not None:
-            _session.agent.on_event = on_event
+            _session.forward = on_event
     return _session

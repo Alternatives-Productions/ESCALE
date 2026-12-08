@@ -4,7 +4,7 @@ name: AZOTH
 icon: flame
 color: "#E0252C"        # the icon tile on the Plugins page
 description: An assistant inside Houdini that reads the scene — the node graph, what is selected, what feeds a node, the errors — and answers beside your nodes. It can propose changes (each one waits for Apply) or make them when you switch it to Act. Works with Claude, OpenAI, Infomaniak or a model on your own machine; reads Houdini's own help offline; keeps a small memory between sessions. Other applications can use the same tools through its MCP door. Houdini gets an AZOTH pane (New Pane Tab Type, ESCALE group). No page of its own.
-version: 0.5.0
+version: 0.6.0
 author: Alternatives Productions
 order: 6
 enabled: true
