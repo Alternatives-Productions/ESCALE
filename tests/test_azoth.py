@@ -49,6 +49,28 @@ def test_a_broken_settings_file_gives_the_defaults(home):
     assert settings_mod.load()["provider"] == "claude"
 
 
+def test_a_new_documentation_site_reaches_a_saved_file_once(home):
+    """A saved file replaces the list of sites whole: a site a newer AZOTH
+    adds would never arrive. It is added once, and a site the user took out
+    does not come back."""
+    import json
+
+    assert {"lucascheller.github.io", "tokeru.com"} <= set(settings_mod.DEFAULT_SITES)
+    assert settings_mod.load()["web"]["sites"] == settings_mod.DEFAULT_SITES   # no file
+    home.mkdir(parents=True)
+    old = {"web": {"sites": ["sidefx.com", "rmanwiki.pixar.com"]}}     # a file of AZOTH 0.1
+    (home / "settings.json").write_text(json.dumps(old))
+    loaded = settings_mod.load()
+    assert loaded["web"]["sites"] == ["sidefx.com", "rmanwiki.pixar.com",
+                                      "lucascheller.github.io", "tokeru.com"]
+    assert "openusd.org" not in loaded["web"]["sites"]         # taken out before: stays out
+    loaded["web"]["sites"].remove("tokeru.com")                 # the user takes one out
+    settings_mod.save(loaded)
+    again = settings_mod.load()["web"]["sites"]
+    assert "tokeru.com" not in again and "lucascheller.github.io" in again
+    assert web.allowed("lucascheller.github.io", again) and not web.allowed("tokeru.com", again)
+
+
 def test_resolve_names_what_is_missing():
     s = settings_mod.fresh()
     assert "no API key" in settings_mod.resolve(s, "claude", env={})["problem"]
@@ -503,6 +525,32 @@ def test_web_reads_only_allowed_https_sites():
         web.web_fetch({"url": "https://www.sidefx.com/"}, off)
 
 
+def test_the_maps_lead_to_the_page_of_a_source(home):
+    """The three sources are not copied: a map says which page treats a
+    subject, and the page is read on the web from an allowed site."""
+    ctx = agent_mod.Context(settings_mod.load())
+    found = docs.docs_search({"query": "quaternion orient"}, ctx)
+    assert found.startswith("azoth:sources/joy-of-vex.md") and "JoyOfVex17.html" in found
+    found = docs.docs_search({"query": "composition arcs"}, ctx)
+    assert found.startswith("azoth:sources/usd-survival-guide.md")
+    assert "pages/core/composition/arcs.html" in found
+    found = docs.docs_search({"query": "selected nodes"}, ctx)
+    assert "azoth:sources/tokeru-houdini-python.md" in found.splitlines()[0]
+    page = docs.docs_read({"doc": "azoth:sources/joy-of-vex.md"}, ctx)
+    assert page.count("https://tokeru.com/cgwiki/JoyOfVex") == 21     # the front page + 20
+    # every address of a map is on a site AZOTH may read, over https
+    import re
+
+    sites = settings_mod.DEFAULT_SITES
+    for ident, path in docs.knowledge_files(settings_mod.load()):
+        if not ident.startswith("azoth:sources/"):
+            continue
+        addresses = re.findall(r"https?://[^\s)]+", path.read_text(encoding="utf-8"))
+        assert len(addresses) >= 20, ident
+        for address in addresses:
+            assert web.check(address.rstrip(".,"), sites)
+
+
 # -- the session -------------------------------------------------------------------
 
 def test_the_starting_instructions_hold_soul_rules_and_memory(home):
@@ -511,6 +559,24 @@ def test_the_starting_instructions_hold_soul_rules_and_memory(home):
     prompt = session.system_prompt()
     assert prompt.startswith("# AZOTH") and "# How you work in Houdini" in prompt
     assert "NOT APPLIED" in prompt and "Works in Solaris most days" in prompt
+    # the studio's own character: where the work happens first, VEX or Python,
+    # what to trust for what, and never an invented name
+    for words in ("the assistant of ESCALE", "## Before you answer", "## VEX or Python",
+                  "never assume `@P` exists in a LOP wrangle", "propose to make it an HDA",
+                  "SideFX's documentation is the authority", "Never invent a VEX function"):
+        assert words in prompt, words
+    assert "Prism" not in prompt
+    # what ESCALE is, in the rules the code owns
+    for words in ("## ESCALE", "ESC_import", "ESC_write", "Save As in ESCALE",
+                  "ESCALE_ENTITY_PATH", "the project's naming convention"):
+        assert words in prompt, words
+    # the documents it ships with are listed: the three maps and what ESCALE is
+    for title in ("azoth:sources/usd-survival-guide.md - VFX USD Survival Guide",
+                  "azoth:sources/joy-of-vex.md - Joy of VEX",
+                  "azoth:sources/tokeru-houdini-python.md - Tokeru Houdini Python",
+                  "azoth:escale/what-escale-is.md - What ESCALE is"):
+        assert title in prompt, title
+    assert len(prompt) < 14000                       # sent with every chat: kept short
     assert "USER (who you work with)" in prompt
     session.set_mode("act")
     assert settings_mod.load()["mode"] == "act" and session.gate.mode == "act"
@@ -527,6 +593,8 @@ def test_a_whole_exchange_through_the_session(home):
     session.agent.context = None                        # no Houdini in this test
     assert session.agent.ask("Do we have naming notes?") == "No notes."
     result = net.sent[1]["body"]["messages"][-1]["content"][0]
-    assert result["type"] == "tool_result" and "no document to search" in result["content"]
+    # the documents it ships with are searched (the note on ESCALE speaks of naming)
+    assert result["type"] == "tool_result" and "azoth:escale/what-escale-is.md" in \
+        result["content"]
     names = [t["name"] for t in net.sent[0]["body"]["tools"]]
     assert "houdini_upstream" in names and names[-1] == "web_search"
