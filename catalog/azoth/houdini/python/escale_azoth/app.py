@@ -8,14 +8,15 @@ button, and the memory is the same whichever door it came through.
 This file also writes the model's starting instructions: AZOTH's character
 (``soul/SOUL.md``), then how it works in Houdini (below — the part that
 belongs to the code, not to the character), the documents it ships with,
-and its memory as it is when the chat starts.
+the naming rules of the project the scene is in (``pipeline.py``), and its
+memory as it is when the chat starts.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from . import docs, providers, scene, settings as settings_mod, tools
+from . import docs, pipeline, providers, scene, settings as settings_mod, tools
 from .agent import Agent, Context
 from .gate import Gate
 from .memory import Memory
@@ -100,9 +101,12 @@ bring in an asset's or a shot's USD package. Check that they exist here \
 that the file gets its place and its name. Do not write a scene or a publish \
 to a path of your own making.
 - Every name follows the project's naming convention, which a project may \
-change. Never give the name of an asset, a shot, a file or a folder from \
-memory: take it from the scene, or say that it follows the project's \
-convention. The note "What ESCALE is" among your documents has the rest.
+change. Its patterns are given below as they were when this chat started. \
+Never give the name of an asset, a shot, a file or a folder from memory: \
+build it from those patterns, read a whole chapter with escale_convention \
+(textures, publishes, renders, statuses, folders) and check a name with \
+escale_check_name. If the scene moved to another project since, ask \
+escale_convention again. The note "What ESCALE is" has the general picture.
 
 ## Memory
 - You keep two small notebooks between sessions (below). Use the memory tool \
@@ -155,7 +159,7 @@ class Session:
                                       self.transport)
 
     def system_prompt(self) -> str:
-        parts = [soul(), RULES]
+        parts = [soul(), RULES, self.names()]
         listed = docs.knowledge_list(self.settings)
         if listed:
             parts.append("# Documents you can read (docs_read)\n"
@@ -163,6 +167,18 @@ class Session:
         parts.append("# Your notebooks, as they were when this chat started\n\n"
                      + self.memory.block())
         return "\n\n".join(parts)
+
+    def names(self) -> str:
+        """The naming rules of the project the scene is in, in short — read
+        from ESCALE when it can be reached (``pipeline.py``)."""
+        try:
+            place = self.ctx.run_main(scene.pipeline_place)
+        except Exception:                        # no Houdini here
+            place = {}
+        try:
+            return pipeline.block(place)
+        except Exception:                        # never a reason not to start a chat
+            return ""
 
     def header(self) -> str:
         mode = self.settings.get("mode", "ask")

@@ -6,10 +6,12 @@ folder of its preferences (``~/houdini21.0/packages`` on Linux,
 **On** writes ``escale_azoth.json`` there; switching it **Off** removes it.
 Nothing else is ever written into Houdini's own folders.
 
-The package file tells Houdini two things:
+The package file tells Houdini three things:
 
 - ``ESCALE_AZOTH`` — this plugin's ``houdini/`` folder (the Python that
   runs inside Houdini);
+- ``ESCALE_AZOTH_ESCALE`` — where ESCALE's own code is, so that AZOTH can
+  ask it for the project's naming convention (it works without);
 - one more folder on ``HOUDINI_PATH``: two generated files in ESCALE's
   cache — ``python_panels/azoth.pypanel`` (the AZOTH pane, found in any
   pane's *New Pane Tab Type* menu) and ``MainMenuCommon.xml`` (an **AZOTH**
@@ -164,10 +166,21 @@ def write_generated(folder: Path | None = None) -> Path:
     return folder
 
 
-def package_data(houdini_dir: Path | None = None, generated: Path | None = None) -> dict:
+def escale_root() -> Path:
+    """The folder that holds the ``escale`` package ESCALE is running from."""
+    import escale
+
+    return Path(escale.__file__).resolve().parent.parent
+
+
+def package_data(houdini_dir: Path | None = None, generated: Path | None = None,
+                 escale_dir: Path | None = None) -> dict:
     """What goes in ``escale_azoth.json``."""
     return {"_comment": MARKER, "env": [
         {"ESCALE_AZOTH": Path(houdini_dir or plugin_houdini_dir()).as_posix()},
+        # where ESCALE's own code is: AZOTH asks it for the project's naming
+        # convention when it can (escale_azoth/pipeline.py) - it works without
+        {"ESCALE_AZOTH_ESCALE": Path(escale_dir or escale_root()).as_posix()},
         {"HOUDINI_PATH": {"value": Path(generated or generated_dir()).as_posix(),
                           "method": "append"}}]}
 

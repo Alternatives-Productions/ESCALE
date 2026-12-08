@@ -154,6 +154,12 @@ def save(settings: dict) -> Path:
     """Write the settings, readable by their owner only. The file is written
     beside its place first, then swapped in, so a crash never leaves half
     a file."""
+    web = settings.get("web")
+    if isinstance(web, dict):
+        # whoever saves has been shown every default site of this version:
+        # written here, not left to each caller, or a site taken out in the
+        # settings window would come back at the next start
+        web["sites_offered"] = list(DEFAULT_SITES)
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
