@@ -444,6 +444,54 @@ def test_the_artist_writes_the_notebooks_in_the_settings_window(qt, home, monkey
     assert session.memory.read("user") == ["Lookdev, Karma.", "Short answers, in French."]
 
 
+def test_the_projects_notebook_and_another_machines_notes_in_settings(qt, home, tmp_path,
+                                                                      monkeypatch):
+    from escale_azoth import app as azoth_app
+    from escale_azoth import panel as panel_mod
+
+    session = azoth_app.Session()
+    dialog = panel_mod.SettingsDialog(session)
+    assert list(dialog.notebooks) == ["user", "memory"]              # no project here
+    session.memory.project_folder = tmp_path / "ADEPT" / "00_pipeline" / "azoth"
+    dialog = panel_mod.SettingsDialog(session)
+    assert list(dialog.notebooks) == ["user", "memory", "project"]
+    assert "a convention of this project" in dialog.notebooks["project"].placeholderText()
+    dialog.notebooks["project"].setPlainText("ADP_char_hero has two UV sets")
+    dialog.notebooks["user"].setPlainText("Lookdev artist")
+    dialog.accept()
+    assert (tmp_path / "ADEPT" / "00_pipeline" / "azoth" / "PROJECT.md").read_text() == \
+        "ADP_char_hero has two UV sets\n"
+
+    # notes of another machine: shown one by one, the ticked ones kept, nothing replaced
+    other = tmp_path / "other_machine"
+    other.mkdir()
+    (other / "USER.md").write_text("Lookdev artist\n§\nAlso animates on Fridays\n")
+    (other / "MEMORY.md").write_text("Karma: half resolution previews\n")
+    dialog = panel_mod.SettingsDialog(session)
+    seen = []
+
+    def choose(found):
+        seen.extend(found)
+        return [found[0]]
+
+    result = dialog.bring_in(other, choose=choose)
+    assert seen == [("memory", "Karma: half resolution previews"),
+                    ("user", "Also animates on Fridays")]
+    assert result["added"] == [("memory", "Karma: half resolution previews")]
+    assert dialog.notebooks["memory"].toPlainText() == "Karma: half resolution previews"
+    assert session.memory.read("user") == ["Lookdev artist"]
+    merge = panel_mod.MergeDialog(seen)
+    assert [t.text() for t, _k, _e in merge.ticks] == [
+        "What AZOTH learned:  Karma: half resolution previews",
+        "About you:  Also animates on Fridays"]
+    merge.ticks[0][0].setChecked(False)
+    assert merge.kept() == [("user", "Also animates on Fridays")]
+    said = []
+    monkeypatch.setattr(panel_mod.QtWidgets.QMessageBox, "information",
+                        staticmethod(lambda *a: said.append(a[-1])))
+    assert dialog.bring_in(tmp_path / "nothing_there") is None and "Nothing new" in said[0]
+
+
 def test_settings_window_saves_what_was_typed(qt, home):
     from escale_azoth import app as azoth_app
     from escale_azoth import panel as panel_mod

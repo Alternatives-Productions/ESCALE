@@ -7,7 +7,10 @@ Two positions, chosen in the panel:
 - **act**: a change to the scene is applied at once.
 
 A change to AZOTH's memory has its own rule (asked unless the user turned
-that off): acting freely in a scene is not a licence to rewrite notes.
+that off): acting freely in a scene is not a licence to rewrite notes. A
+change to a **project's** notebook is always asked: that notebook is read
+by everyone who works on the project, and no setting of one artist decides
+for the others.
 
 The gate is the same for the chat panel and for an outside application
 coming through the MCP door: with nobody in front of Houdini to press
@@ -34,7 +37,7 @@ class Proposal:
         self.title = title               # "Set 2 parameters on /obj/geo1/scatter1"
         self.lines = list(lines)         # "npts: 1000 -> 5000"
         self.code = code                 # Python about to be run, when any
-        self.kind = kind                 # scene | memory
+        self.kind = kind                 # scene | memory | project_memory
         self.source = source             # panel | mcp
         self.approved = None             # None while waiting
         self.reason = ""
@@ -62,6 +65,8 @@ class Gate:
         return "act" if self._mode() == "act" else "ask"
 
     def needs_asking(self, proposal: Proposal) -> bool:
+        if proposal.kind == "project_memory":
+            return True                      # shared with the team: always shown first
         if proposal.kind == "memory":
             return bool(self._approve_memory())
         return self.mode != "act"

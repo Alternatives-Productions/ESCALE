@@ -502,6 +502,134 @@ def test_memory_tool_goes_through_the_gate(tmp_path):
     assert failed and "No entry contains" in text
 
 
+def test_a_personal_notebook_refuses_paths_and_the_projects_names():
+    from escale_azoth import memory as memory_mod
+
+    refused = memory_mod.forbidden
+    for text in ("The rig is in /jobs/ADEPT/rigs", r"Scenes live on D:\\work\\shots",
+                 r"Textures on \\\\server\\share\\tex", "see ~/notes/houdini.txt",
+                 "Cache to /srv/cache/renders"):
+        assert "file path" in refused(text), text
+    # what is not a file path stays allowed: node paths, a context, a fraction
+    for text in ("Prefers /obj networks tidy", "In /stage, sublayer first",
+                 "Uses 1/2 resolution previews", "Likes and/or lists", "VEX over VOPs"):
+        assert refused(text) == "", text
+    names = ["ADEPT", "ADP", "ADP_char_hero", "sq0010"]
+    assert "names this project (ADEPT)" in refused("On Adept we render in Karma", names)
+    assert "names this project (ADP)" in refused("ADP assets use 4K maps", names)
+    assert refused("Adapt the ramp, not the points", names) == ""        # a word, not the code
+    assert "names this project (sq0010)" in refused("sq0010 is the hard one", names)
+    assert "target 'project'" in refused("ADP_char_hero has two UV sets", names)
+    looks = lambda word: word.startswith("XYZ_")                         # noqa: E731
+    assert "an asset or a shot (XYZ_prop_gun)" in refused("XYZ_prop_gun is heavy", (), looks)
+    assert refused("attrib_wrangle is fine", (), looks) == ""
+
+
+def test_the_projects_notebook_is_kept_with_the_project(tmp_path):
+    from escale_azoth import memory as memory_mod
+
+    memory = Memory(tmp_path / "mine")
+    assert not memory.has_project() and memory.read("project") == []
+    with pytest.raises(MemoryProblem, match="in no ESCALE project"):
+        memory.plan("add", "project", "Hero has two UV sets")
+    assert "PROJECT" not in memory.block() and "PROJECT is for" not in memory_mod.guide()
+
+    memory.project_folder = tmp_path / "ADEPT" / "00_pipeline" / "azoth"
+    plan = memory.plan("add", "project", "ADP_char_hero has two UV sets: use uv2 for masks")
+    memory.write("project", plan["entries"])
+    kept = tmp_path / "ADEPT" / "00_pipeline" / "azoth" / "PROJECT.md"
+    assert kept.read_text() == "ADP_char_hero has two UV sets: use uv2 for masks\n"
+    assert not (tmp_path / "mine" / "PROJECT.md").exists()          # never in the artist's folder
+    block = memory.block()
+    assert "PROJECT (this project's notes, shared with everyone" in block
+    assert "ADP_char_hero has two UV sets" in block
+    assert "PROJECT is for: a convention of this project" in memory_mod.guide(True)
+    # another artist's machine reads the same file
+    other = Memory(tmp_path / "theirs", project_folder=kept.parent)
+    assert other.read("project") == ["ADP_char_hero has two UV sets: use uv2 for masks"]
+    # the starting set never writes in a project
+    assert all(target != "project" for target, _entry in other.start())
+
+
+def test_the_memory_tool_sends_project_facts_to_the_project(tmp_path, monkeypatch):
+    from escale_azoth import pipeline
+
+    notes = tmp_path / "ADEPT" / "00_pipeline" / "azoth"
+    place = {"file": "", "project": str(tmp_path / "ADEPT"), "name": "ADEPT", "abbr": "ADP",
+             "entity": "ADP_char_hero", "sequence": ""}
+    monkeypatch.setattr(pipeline, "_place", lambda ctx: place)
+    monkeypatch.setattr(pipeline, "notes_folder", lambda p, env=None: notes)
+    monkeypatch.setattr(pipeline, "project_names",
+                        lambda p, env=None: (["ADEPT", "ADP", "ADP_char_hero"], None))
+    memory = Memory(tmp_path / "mine")
+    free = agent_mod.Context({}, memory, Gate(approve_memory=lambda: False))
+    registry = tools.build_registry()
+    # a personal notebook refuses a path and this project's names, and says where it goes
+    text, failed = registry.run("memory", {"action": "add", "target": "memory",
+                                           "content": "ADP_char_hero needs uv2"}, free)
+    assert failed and "NOT SAVED" in text and "target 'project'" in text
+    text, failed = registry.run("memory", {"action": "add", "target": "user",
+                                           "content": "Caches go to /srv/cache/me"}, free)
+    assert failed and "file path" in text and memory.read("user") == []
+    text, failed = registry.run("memory", {"action": "add", "target": "user",
+                                           "content": "Lookdev artist, prefers short answers"},
+                                free)
+    assert not failed and text.startswith("Saved (")
+    # the project's notebook: always shown first, even with asking switched off
+    text, failed = registry.run("memory", {"action": "add", "target": "project",
+                                           "content": "ADP_char_hero needs uv2"}, free)
+    assert text.startswith("NOT SAVED.") and "Nobody can approve" in text
+    shown = []
+
+    def present(proposal):
+        shown.append(proposal)
+        threading.Thread(target=lambda: free.gate.resolve(proposal.id, True)).start()
+
+    free.gate.present = present
+    text, failed = registry.run("memory", {"action": "add", "target": "project",
+                                           "content": "ADP_char_hero needs uv2"}, free)
+    assert not failed and text.startswith("Saved (the project's notebook)")
+    assert shown[0].kind == "project_memory" and "read by the whole team" in shown[0].title
+    assert (notes / "PROJECT.md").read_text() == "ADP_char_hero needs uv2\n"
+    # a path is refused there too (it belongs to one machine)
+    text, failed = registry.run("memory", {"action": "add", "target": "project",
+                                           "content": "Renders in D:/renders/ADP"}, free)
+    assert failed and "file path" in text
+
+    # someone else wrote in the project's notebook while the card waited: nothing is lost
+    def slow(proposal):
+        (notes / "PROJECT.md").write_text("ADP_char_hero needs uv2\n§\nSomeone else's note\n")
+        threading.Thread(target=lambda: free.gate.resolve(proposal.id, True)).start()
+
+    free.gate.present = slow
+    registry.run("memory", {"action": "add", "target": "project",
+                            "content": "Shots are 24 fps"}, free)
+    assert memory.read("project") == ["ADP_char_hero needs uv2", "Someone else's note",
+                                      "Shots are 24 fps"]
+
+
+def test_notes_of_another_machine_are_brought_in_not_over(tmp_path):
+    mine = Memory(tmp_path / "mine")
+    mine.write("user", ["Lookdev artist", "Short answers"])
+    mine.write("memory", ["Solaris: sublayer the look"])
+    theirs = tmp_path / "copy_of_the_other"
+    theirs.mkdir()
+    (theirs / "USER.md").write_text("short answers\n§\nWorks on a laptop too\n")
+    (theirs / "MEMORY.md").write_text("Karma: half resolution previews\n")
+    found = mine.incoming(theirs)
+    assert found == [("memory", "Karma: half resolution previews"),
+                     ("user", "Works on a laptop too")]              # the same note is not new
+    result = mine.take([found[1]])                                   # the artist keeps one
+    assert result == {"added": [("user", "Works on a laptop too")], "left": []}
+    assert mine.read("user") == ["Lookdev artist", "Short answers", "Works on a laptop too"]
+    assert mine.read("memory") == ["Solaris: sublayer the look"]     # nothing replaced
+    assert mine.incoming(theirs) == [("memory", "Karma: half resolution previews")]
+    full = Memory(tmp_path / "full", {"memory": 20})
+    assert full.take([("memory", "x" * 40)])["left"] == [("memory", "x" * 40,
+                                                          "the notebook is full")]
+    assert mine.incoming(tmp_path / "nowhere") == []
+
+
 def test_every_tool_has_a_description_and_a_schema():
     registry = tools.build_registry()
     names = [t.name for t in registry.tools()]

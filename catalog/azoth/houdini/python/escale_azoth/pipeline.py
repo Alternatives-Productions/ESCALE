@@ -131,6 +131,81 @@ def document(place: dict | None = None, env=None) -> tuple:
     return found, doc, "project" if project is not None else "protocol"
 
 
+# -- the project's notebook, and the project's names ---------------------------------------
+
+CONFIG_FILE = "project_config.yaml"      # what marks a project's pipeline folder
+NOTES_DIR = "azoth"                      # the project's notebook lives in <pipeline>/azoth
+
+
+def _pipeline_without_escale(place: dict) -> Path | None:
+    """The project's pipeline folder found by looking only: the folder,
+    right under the project's root, that holds the project's settings file.
+    The root is ``$ESCALE_PROJECT``, else looked for above the scene file."""
+    candidates = []
+    root = str((place or {}).get("project") or "")
+    if root:
+        candidates.append(Path(root))
+    scene = str((place or {}).get("file") or "")
+    if scene and Path(scene).is_absolute():
+        candidates += list(Path(scene).parents)[:12]
+    for folder in candidates:
+        try:
+            for child in sorted(folder.iterdir()):
+                if child.is_dir() and (child / CONFIG_FILE).is_file():
+                    return child
+        except OSError:
+            continue
+    return None
+
+
+def notes_folder(place: dict | None, env=None) -> Path | None:
+    """Where the notebook of the scene's project is kept —
+    ``<pipeline>/azoth`` — or ``None`` when the scene is in no project. The
+    pipeline folder is asked to ESCALE (a project may have renamed it), and
+    found by looking when ESCALE cannot be reached."""
+    try:
+        _found, project = project_of(place, env)
+    except Exception:
+        project = None
+    pipeline_dir = getattr(project, "pipeline_dir", None) if project is not None else None
+    if pipeline_dir is None:
+        pipeline_dir = _pipeline_without_escale(place or {})
+    return Path(pipeline_dir) / NOTES_DIR if pipeline_dir is not None else None
+
+
+def project_names(place: dict | None, env=None) -> tuple:
+    """``(names, looks_like)`` — what the scene's project is called (its
+    name, its abbreviation, the asset or shot of the scene, its sequence),
+    and a function saying whether a word is written like one of its assets
+    or shots (``None`` without ESCALE): what a personal notebook refuses."""
+    place = place or {}
+    names = [str(place.get(key) or "") for key in ("name", "abbr", "entity", "sequence")]
+    looks_like = None
+    try:
+        _found, project = project_of(place, env)
+    except Exception:
+        project = None
+    if project is not None:
+        names += [str(getattr(project, "name", "") or ""),
+                  str(getattr(project, "abbreviation", "") or "")]
+        convention = getattr(project, "convention", None)
+        if convention is not None:
+            def looks_like(word: str) -> bool:
+                if convention.is_asset_name(word):
+                    return True
+                try:
+                    convention.parse_shot(word)
+                    return True
+                except Exception:
+                    return False
+    seen, unique = set(), []
+    for name in names:
+        if name and name not in seen:
+            seen.add(name)
+            unique.append(name)
+    return unique, looks_like
+
+
 def note_text() -> str:
     """THE PROTOCOL's own rules, as shipped with AZOTH."""
     try:

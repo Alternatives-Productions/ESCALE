@@ -23,7 +23,7 @@ from .providers import _ssl_context
 
 PAGE_MAX = 15000             # characters handed over at once
 DOWNLOAD_MAX = 3_000_000     # bytes read from the site
-AGENT = "escale-azoth/0.6 (documentation reader)"
+AGENT = "escale-azoth/0.7 (documentation reader)"
 _SKIP = {"script", "style", "noscript", "svg", "nav", "header", "footer", "form",
          "button", "iframe", "head"}
 _BLOCK = {"p", "div", "section", "article", "li", "tr", "br", "table", "ul", "ol",

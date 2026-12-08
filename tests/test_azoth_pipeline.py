@@ -212,6 +212,35 @@ def test_escales_code_is_found_through_the_folder_escale_gave(monkeypatch, tmp_p
     assert os.path.isdir(os.path.join(env["ESCALE_AZOTH_ESCALE"], "escale"))
 
 
+def test_the_projects_notebook_and_names_are_found(project, scene, tmp_path, no_escale_later=None):
+    """Where the project's notes are kept (its pipeline folder, whatever it
+    is called) and what a personal notebook must refuse."""
+    assert pipeline.notes_folder(scene) == project.pipeline_dir / "azoth"
+    assert pipeline.notes_folder({"file": "untitled.hip", "project": str(project.root)}) == \
+        project.pipeline_dir / "azoth"
+    loose = tmp_path / "elsewhere" / "test.hip"
+    loose.parent.mkdir()
+    loose.write_text("x")
+    assert pipeline.notes_folder({"file": str(loose), "project": ""}) is None
+    place = dict(scene, name="ADEPT", abbr="ADP", entity="ADP_char_hero", sequence="")
+    names, looks_like = pipeline.project_names(place)
+    assert names == ["ADEPT", "ADP", "ADP_char_hero"]
+    assert looks_like("ADP_prop_gun") and looks_like("sq0010_sh0020")
+    assert not looks_like("attrib_wrangle")
+
+
+def test_the_projects_notebook_is_found_without_escale(no_escale, project, scene):
+    """Houdini on a machine without ESCALE's code: the pipeline folder is
+    the one, under the project's root, that holds the project's settings."""
+    assert pipeline.core() is None
+    assert pipeline.notes_folder(scene) == project.pipeline_dir / "azoth"
+    assert pipeline.notes_folder({"file": "", "project": str(project.root)}) == \
+        project.pipeline_dir / "azoth"
+    assert pipeline.notes_folder({"file": "", "project": ""}) is None
+    names, looks_like = pipeline.project_names({"name": "ADEPT", "abbr": "ADP"})
+    assert names == ["ADEPT", "ADP"] and looks_like is None
+
+
 # -- AZOTH without ESCALE --------------------------------------------------------------------
 
 def test_without_escale_azoth_says_so_and_gives_the_protocol(no_escale, scene):

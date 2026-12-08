@@ -117,6 +117,11 @@ for what will still be true next time: how this artist likes things done, a \
 convention, a trap you fell into. Not the task of the day, and never the name \
 of a shot, an asset or a client, nor a file path.
 - They are small on purpose: when one is full, merge or replace entries.
+- MEMORY and USER follow the artist from project to project: a file path, or \
+the name of this project, of an asset, a shot or a client, is refused there. \
+What is about one project goes in PROJECT, the notebook kept with the \
+project (when the scene is in one): everyone on the project reads it, and a \
+change to it is always shown to the artist first.
 - The artist can write in them too (AZOTH's settings, Memory). What they \
 wrote there is theirs: follow it, and do not rewrite it without a reason.
 
@@ -250,7 +255,8 @@ class Session:
             parts.append("# Documents you can read (docs_read)\n"
                          + "\n".join(f"- {line}" for line in listed))
         parts.append("# Your notebooks, as they were when this chat started\n"
-                     + memory_mod.guide() + "\n\n" + self.memory.block())
+                     + memory_mod.guide(self.memory.has_project()) + "\n\n"
+                     + self.memory.block())
         return "\n\n".join(parts)
 
     def names(self) -> str:
@@ -260,6 +266,10 @@ class Session:
             place = self.ctx.run_main(scene.pipeline_place)
         except Exception:                        # no Houdini here
             place = {}
+        try:                                     # the notebook of that project, if any
+            self.memory.project_folder = pipeline.notes_folder(place)
+        except Exception:
+            self.memory.project_folder = None
         try:
             return pipeline.block(place)
         except Exception:                        # never a reason not to start a chat
