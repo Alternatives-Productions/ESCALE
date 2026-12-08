@@ -28,6 +28,7 @@ except ImportError:                     # outside Houdini
         from PySide2 import QtCore, QtGui, QtWidgets
 
 from . import NAME, app, providers
+from . import memory as memory_mod
 from . import settings as settings_mod
 
 Qt = QtCore.Qt
@@ -716,13 +717,35 @@ class SettingsDialog(QtWidgets.QDialog):
         self.approve = QtWidgets.QCheckBox("Ask me before AZOTH changes its memory")
         self.approve.setChecked(bool(memory.get("approve", True)))
         form.addRow(self.approve)
-        form.addRow("", _label(
-            "AZOTH keeps two small notebooks between sessions: what it learned, and what "
-            "it knows about you. They are plain text files you can read and edit.", "hint"))
+        form.addRow(_label(
+            "AZOTH keeps two small notebooks between sessions. Write in them yourself, or "
+            "let AZOTH note things as you work. A change here applies from the next chat.",
+            "hint"))
+        self.notebooks, self.counts = {}, {}
+        for target in ("user", "memory"):
+            box = QtWidgets.QPlainTextEdit(self.session.memory.text(target))
+            box.setPlaceholderText(memory_mod.hint(target))
+            box.setFixedHeight(px(118))
+            count = _label("", "hint")
+            box.textChanged.connect(lambda t=target: self._count(t))
+            self.notebooks[target], self.counts[target] = box, count
+            form.addRow(memory_mod.ASK[target], box)
+            form.addRow("", count)
+            self._count(target)
         folder = QtWidgets.QPushButton("Open the memory folder")
         folder.clicked.connect(self._open_memory)
         form.addRow("", folder)
         return page
+
+    def _count(self, target: str) -> None:
+        """How full a notebook is, as it is typed."""
+        memory = self.session.memory
+        size, limit = memory.size(self.notebooks[target].toPlainText()), memory.limits[target]
+        label = self.counts[target]
+        label.setText(f"{size} / {limit} characters" + ("  -  too long" if size > limit else ""))
+        label.setObjectName("error" if size > limit else "hint")
+        label.style().unpolish(label)
+        label.style().polish(label)
 
     def _door_tab(self, px):
         page, form = self._form(px)
@@ -858,6 +881,21 @@ class SettingsDialog(QtWidgets.QDialog):
             self.command.setText(door.command())
 
     def accept(self) -> None:
+        # the notebooks first: one that is too long keeps the window open
+        try:
+            for target, box in self.notebooks.items():
+                if self.session.memory.size(box.toPlainText()) > \
+                        self.session.memory.limits[target]:
+                    raise memory_mod.MemoryProblem(
+                        f"{memory_mod.ASK[target]} is too long: shorten or merge notes.")
+            for target, box in self.notebooks.items():
+                self.session.memory.set_text(target, box.toPlainText())
+        except memory_mod.MemoryProblem as exc:
+            QtWidgets.QMessageBox.warning(self, NAME, str(exc))
+            return
+        except OSError as exc:
+            QtWidgets.QMessageBox.warning(self, NAME, f"The notebooks were not saved: {exc}")
+            return
         self._keep_provider()
         s = self.session.settings
         before = (s.get("provider"), dict(s.get("providers", {}).get(s.get("provider"), {})))

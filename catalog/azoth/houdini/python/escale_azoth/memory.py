@@ -10,11 +10,23 @@ by a line holding only ``§``. Each notebook has a size limit (2200 and 1375
 characters): when it is full, AZOTH must merge or drop entries before it
 can add one — a memory that stays small stays useful.
 
+**The template.** What each notebook is for is written once, in `TEMPLATE`:
+those lines tell AZOTH what is worth keeping, and are shown, greyed, where
+the artist writes in the notebooks themselves (AZOTH's settings › Memory).
+A notebook also **starts** with a few entries shipped with AZOTH
+(``soul/memory/``): `Memory.start` gives them once — an entry that was
+rewritten or removed never comes back, and one added to the starting set
+later reaches everybody once (``starter.json`` remembers what was given).
+
+The artist writes in the notebooks too (`text` / `set_text`): there, two
+entries are simply two paragraphs, an empty line between them.
+
 No Houdini and no Qt here.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -23,6 +35,41 @@ FILES = {"memory": "MEMORY.md", "user": "USER.md"}
 TITLES = {"memory": "MEMORY (your own notes)", "user": "USER (who you work with)"}
 LIMITS = {"memory": 2200, "user": 1375}
 _SPLIT = re.compile(r"\r?\n§\r?\n")
+STARTER = "starter.json"             # in the notebooks' folder: the starting entries given
+# What each notebook is for: said to AZOTH, and shown to the artist as hints.
+TEMPLATE = {
+    "user": (
+        # worded for both readers: the model (about the artist) and the artist
+        "the department, and the work done most in Houdini",
+        "the softwares and the renderer in use",
+        "how answers are liked: short or explained, in which language",
+        "what must always be asked before it is done",
+    ),
+    "memory": (
+        "a convention of the team that ESCALE does not hold",
+        "a trap of a tool or of a setup, and the way around it",
+        "a way of building something that worked here",
+    ),
+}
+ASK = {"user": "About you", "memory": "What AZOTH learned"}
+
+
+def starter_dir() -> Path:
+    """The starting set shipped with AZOTH."""
+    return Path(__file__).resolve().parent / "soul" / "memory"
+
+
+def guide() -> str:
+    """What each notebook is for, in the words given to the model."""
+    return ("USER is for: " + "; ".join(TEMPLATE["user"]) + ".\n"
+            "MEMORY is for: " + "; ".join(TEMPLATE["memory"]) + ".")
+
+
+def hint(target: str) -> str:
+    """The greyed lines shown where the artist writes in a notebook."""
+    target = "user" if str(target).lower() == "user" else "memory"
+    lead = "One note per paragraph, an empty line between two notes. For example:\n"
+    return lead + "\n".join(f"- {line}" for line in TEMPLATE[target])
 
 
 class MemoryProblem(Exception):
@@ -121,6 +168,84 @@ class Memory:
                 "Replace or remove entries first (merge what belongs together).")
         return {"entries": after, "preview": preview, "size": size, "limit": limit,
                 "same": False, "target": target}
+
+    # -- the starting set ---------------------------------------------------------
+
+    def _given(self) -> list:
+        try:
+            read = json.loads((self.folder / STARTER).read_text(encoding="utf-8"))
+            return [str(x) for x in read] if isinstance(read, list) else []
+        except (OSError, ValueError):
+            return []
+
+    def start(self, source=None) -> list:
+        """Give the notebooks their starting entries (``soul/memory``) —
+        each **once**: what was given is remembered, so an entry rewritten
+        or removed since does not come back. Returns what was added,
+        ``[(target, entry)]``. An entry that does not fit is not forced in."""
+        source = starter_dir() if source is None else Path(source)
+        given = self._given()
+        seen = set(given)
+        added = []
+        for target, filename in FILES.items():
+            try:
+                fresh = parse_entries((source / filename).read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            entries = self.read(target)
+            changed = False
+            for entry in fresh:
+                key = f"{target}:{norm(entry)}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                given.append(key)
+                if any(norm(old) == norm(entry) for old in entries):
+                    continue
+                if len(join_entries(entries + [entry])) > self.limits[target]:
+                    continue
+                entries.append(entry)
+                added.append((target, entry))
+                changed = True
+            if changed:
+                self.write(target, entries)
+        if len(given) != len(self._given()):
+            try:
+                self.folder.mkdir(parents=True, exist_ok=True)
+                (self.folder / STARTER).write_text(json.dumps(given, indent=1) + "\n",
+                                                   encoding="utf-8")
+            except OSError:
+                pass
+        return added
+
+    # -- written by the artist ----------------------------------------------------------
+
+    def text(self, target: str) -> str:
+        """A notebook as the artist edits it: one note per paragraph."""
+        return "\n\n".join(re.sub(r"\n\s*\n+", "\n", entry) for entry in self.read(target))
+
+    def set_text(self, target: str, text: str) -> list:
+        """Replace a notebook by what the artist wrote (paragraphs apart by
+        an empty line). Raises :class:`MemoryProblem` when it is too long."""
+        target = self._target(target)
+        entries = [part.strip().replace(SEP, "\n")
+                   for part in re.split(r"\r?\n\s*\r?\n", str(text or "")) if part.strip()]
+        kept = []
+        for entry in entries:                       # the same note twice is kept once
+            if not any(norm(entry) == norm(old) for old in kept):
+                kept.append(entry)
+        size, limit = len(join_entries(kept)), self.limits[target]
+        if size > limit:
+            raise MemoryProblem(f"{ASK[target]}: {size} characters, the notebook holds "
+                                f"{limit}. Shorten or merge notes.")
+        if kept != self.read(target):
+            self.write(target, kept)
+        return kept
+
+    def size(self, text: str) -> int:
+        """How many characters *text* (as the artist writes it) would take."""
+        parts = [p.strip() for p in re.split(r"\r?\n\s*\r?\n", str(text or "")) if p.strip()]
+        return len(join_entries(parts))
 
     def block(self) -> str:
         """Both notebooks as the model reads them at the start of a session."""

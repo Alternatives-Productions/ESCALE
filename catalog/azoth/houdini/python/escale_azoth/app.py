@@ -19,6 +19,7 @@ from pathlib import Path
 from . import docs, pipeline, providers, scene, settings as settings_mod, tools
 from .agent import Agent, Context
 from .gate import Gate
+from . import memory as memory_mod
 from .memory import Memory
 
 SOUL_FILE = Path(__file__).resolve().parent / "soul" / "SOUL.md"
@@ -114,6 +115,8 @@ for what will still be true next time: how this artist likes things done, a \
 convention, a trap you fell into. Not the task of the day, and never the name \
 of a shot, an asset or a client, nor a file path.
 - They are small on purpose: when one is full, merge or replace entries.
+- The artist can write in them too (AZOTH's settings, Memory). What they \
+wrote there is theirs: follow it, and do not rewrite it without a reason.
 
 ## Replies
 - The panel is narrow: the answer first, short paragraphs, code in fenced \
@@ -135,6 +138,10 @@ class Session:
         self.transport = transport
         self.memory = Memory(settings_mod.config_dir() / "memories",
                              self.settings.get("memory"))
+        try:
+            self.memory.start()          # the starting entries, each given once
+        except Exception:                # never a reason not to open AZOTH
+            pass
         self.gate = Gate(mode=lambda: self.settings.get("mode", "ask"),
                          approve_memory=lambda: self.settings.get("memory", {}).get(
                              "approve", True))
@@ -164,8 +171,8 @@ class Session:
         if listed:
             parts.append("# Documents you can read (docs_read)\n"
                          + "\n".join(f"- {line}" for line in listed))
-        parts.append("# Your notebooks, as they were when this chat started\n\n"
-                     + self.memory.block())
+        parts.append("# Your notebooks, as they were when this chat started\n"
+                     + memory_mod.guide() + "\n\n" + self.memory.block())
         return "\n\n".join(parts)
 
     def names(self) -> str:
