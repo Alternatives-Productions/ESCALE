@@ -258,6 +258,10 @@ class Node:
 class _Undos:
     def __init__(self):
         self.done = []
+        self.undone = []
+
+    def performUndo(self):                                 # noqa: N802
+        self.undone.append(self.done.pop())
 
     def group(self, label):
         undos = self
@@ -432,6 +436,61 @@ def test_set_parms_in_act_mode_is_one_named_undo_step(hou):
     assert hou.undos.done == ["AZOTH: Set 3 parameters on /obj/geo1/scatter1"]
     run("houdini_set_parms", {"path": "/obj/geo1/box1", "values": {"size": [3, 3, 3]}})
     assert hou.node("/obj/geo1/box1").parmTuple("size").eval() == (3.0, 3.0, 3.0)
+
+
+def test_a_build_is_one_card_and_one_undo_step(hou):
+    """Several changes handed together: the artist approves once, and one
+    Ctrl+Z takes it all back (a later step uses the node an earlier makes)."""
+    ctx = ctx_for("ask")
+    shown = []
+
+    def present(proposal):
+        shown.append(proposal)
+        threading.Thread(target=lambda: ctx.gate.resolve(proposal.id, True)).start()
+
+    ctx.gate.present = present
+    text, failed = run("houdini_build", {"title": "Scatter on a box", "steps": [
+        {"do": "create_node", "parent": "/obj/geo1", "type": "box", "name": "base"},
+        {"do": "create_node", "parent": "/obj/geo1", "type": "scatter", "name": "pts",
+         "input": "/obj/geo1/base", "values": {"npts": 300}, "display": True},
+        {"do": "set_parms", "path": "/obj/geo1/pts", "values": {"seed": 4}},
+        {"do": "set_flags", "path": "/obj/geo1/base", "comment": "the ground"},
+    ]}, ctx)
+    assert not failed and text.startswith("Applied: Scatter on a box (4 steps, one undo step).")
+    assert "New nodes: /obj/geo1/base, /obj/geo1/pts." in text
+    assert len(shown) == 1 and shown[0].title == "Scatter on a box"          # one card
+    assert shown[0].lines[0] == "1. create box named base in /obj/geo1"
+    assert "2. create scatter named pts in /obj/geo1, wired after /obj/geo1/base" in shown[0].lines
+    assert "     npts = 300" in shown[0].lines and "3. set on /obj/geo1/pts" in shown[0].lines
+    assert hou.undos.done == ["AZOTH: Scatter on a box"]                     # one undo step
+    pts = hou.node("/obj/geo1/pts")
+    assert pts.parm("npts").value == 300 and pts.parm("seed").value == 4.0
+    assert pts.inputs()[0].path() == "/obj/geo1/base" and pts.display
+
+
+def test_a_build_that_fails_is_taken_back_whole(hou):
+    text, failed = run("houdini_build", {"title": "Two then a mistake", "steps": [
+        {"do": "create_node", "parent": "/obj/geo1", "type": "box", "name": "a"},
+        {"do": "set_parms", "path": "/obj/geo1/a", "values": {"nope": 1}},
+        {"do": "create_node", "parent": "/obj/geo1", "type": "box", "name": "never"},
+    ]})
+    assert not failed and text.startswith("NOT APPLIED. step 2 (set_parms) failed")
+    assert "taken back" in text and "no parameter 'nope'" in text
+    assert hou.undos.done == [] and hou.undos.undone == ["AZOTH: Two then a mistake"]
+    assert hou.node("/obj/geo1/never") is None                 # the third step never ran
+    # what a build is made of is checked before anyone is asked
+    for bad, why in (({"title": "x", "steps": []}, "steps is required"),
+                     ({"title": "x", "steps": [{"do": "delete", "path": "/obj"}]},
+                      "'do' must be one of"),
+                     ({"title": "x", "steps": ["box"]}, "is not an object")):
+        text, failed = run("houdini_build", bad)
+        assert failed and why in text
+    refused = ctx_for("ask")
+    refused.gate.present = lambda p: threading.Thread(
+        target=lambda: refused.gate.resolve(p.id, False)).start()
+    text, _ = run("houdini_build", {"title": "No", "steps": [
+        {"do": "create_node", "parent": "/obj/geo1", "type": "box", "name": "skipped"}]}, refused)
+    assert text.startswith("NOT APPLIED") and hou.node("/obj/geo1/skipped") is None
 
 
 def test_a_wrong_parameter_name_is_caught_before_asking(hou):

@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import threading
 
+from .providers import Stopped
+
 RESULT_MAX = 24000           # characters of one tool answer handed to the model
 STOPPED = "Stopped by the user."
 
@@ -124,13 +126,22 @@ class Agent:
         self.cancel = threading.Event()
         self.conversation = None
         self._system_text = None
+        self._carry: list = []               # the words of a chat taken up again
 
     # -- the conversation ----------------------------------------------------
+
+    def resume(self, said) -> None:
+        """Take up a chat again from its words: a new conversation with
+        the model, which starts knowing what was said (not what the tools
+        had read then - the scene has moved on, it looks again)."""
+        self.reset()
+        self._carry = [(str(role), str(text)) for role, text in (said or []) if text]
 
     def reset(self) -> None:
         """Start a new chat: the model forgets this one (not its memory)."""
         self.conversation = None
         self._system_text = None
+        self._carry = []
 
     def switch(self, make_conversation) -> None:
         """Change model in the middle of a chat: the words said so far are
@@ -146,6 +157,9 @@ class Agent:
     def _ensure(self) -> None:
         if self.conversation is None:
             self.conversation = self.make_conversation()
+            if self._carry:
+                self.conversation.load_plain(self._carry)
+                self._carry = []
         if self._system_text is None:            # fixed for the whole chat
             self._system_text = self.system() if callable(self.system) else str(self.system)
 
@@ -156,6 +170,7 @@ class Agent:
         Returns everything the model wrote."""
         self.cancel.clear()
         self._ensure()
+        self.conversation.ready()                # a Stop pressed earlier is forgotten
         header = ""
         if self.context is not None:
             try:
@@ -168,7 +183,21 @@ class Agent:
             if self.cancel.is_set():
                 self.on_event("note", text=STOPPED)
                 break
-            reply = self.conversation.send(self._system_text)
+            try:
+                # each piece of the answer is shown as it is written ("delta");
+                # the whole text follows once ("text") and replaces the pieces
+                reply = self.conversation.send(
+                    self._system_text,
+                    on_delta=lambda piece: self.on_event("delta", text=piece))
+            except Stopped as cut:
+                # Stop pressed while the answer was being written: what had
+                # arrived is kept, shown, and left in the conversation
+                if cut.text.strip():
+                    said.append(cut.text)
+                    self.on_event("text", text=cut.text)
+                self.conversation.interrupted(cut.text)
+                self.on_event("note", text=STOPPED)
+                break
             if reply.note:
                 self.on_event("note", text=reply.note)
             if reply.text:
@@ -203,7 +232,15 @@ class Agent:
         return "\n\n".join(said)
 
     def stop(self) -> None:
-        """Ask the loop to stop: it does after the call under way."""
+        """Stop now: the answer being written is cut at once (the
+        connection is closed), a tool under way finishes, nothing more is
+        asked."""
         self.cancel.set()
+        conversation = self.conversation
+        if conversation is not None:
+            try:
+                conversation.abort()
+            except Exception:
+                pass
         if self.ctx.gate is not None:
             self.ctx.gate.cancel_all()

@@ -9,6 +9,12 @@ Each change goes the same way:
 3. it is **applied** (on Houdini's thread) inside one undo step named
    ``AZOTH: …`` — Ctrl+Z takes back the whole change.
 
+`build` does several changes as **one**: one card, one undo step (a small
+network made of three nodes is one Ctrl+Z). An undo group cannot stay open
+while Houdini waits for the model between two tool calls, so "one undo step
+per message" is done the other way round: the model hands the steps
+together.
+
 A refused change is an answer too: the model is told it was not applied.
 """
 
@@ -247,6 +253,144 @@ def set_flags(args: dict, ctx) -> str:
             _try(lambda: node.setGenericFlag(hou.nodeFlag.DisplayComment, bool(comment)))
 
     return _through_gate(ctx, proposal, apply)
+
+
+# -- several steps as one change --------------------------------------------------------
+
+STEPS = ("create_node", "set_parms", "connect", "set_flags")
+
+
+def _step_lines(number: int, step: dict) -> list:
+    """What one step of a build will do, in a line or two (nothing is
+    checked against the scene here: a step may lean on a node an earlier
+    step creates)."""
+    do = str(step.get("do") or "")
+    if do == "create_node":
+        name = f" named {step['name']}" if step.get("name") else ""
+        line = f"{number}. create {step.get('type')}{name} in {step.get('parent')}"
+        if step.get("input"):
+            line += f", wired after {step['input']}"
+        extra = [f"     {k} = {v!r}" for k, v in (step.get("values") or {}).items()]
+        if step.get("display"):
+            extra.append("     display flag on it")
+        return [line] + extra
+    if do == "set_parms":
+        lines = [f"{number}. set on {step.get('path')}"]
+        lines += [f"     {k} = {v!r}" for k, v in (step.get("values") or {}).items()]
+        lines += [f"     {k}: expression  {e}"
+                  for k, e in (step.get("expressions") or {}).items()]
+        return lines
+    if do == "connect":
+        source = step.get("source") or "nothing"
+        return [f"{number}. wire {source} into input {int(step.get('input') or 0)} "
+                f"of {step.get('path')}"]
+    if do == "set_flags":
+        flags = [f"{k} {'on' if step[k] else 'off'}" for k in _FLAGS
+                 if step.get(k) is not None]
+        if step.get("comment") is not None:
+            flags.append(f"comment: {step['comment']}")
+        return [f"{number}. on {step.get('path')}: " + ", ".join(flags)]
+    raise ValueError(f"Step {number}: 'do' must be one of {', '.join(STEPS)} (got {do!r}).")
+
+
+def _do_step(step: dict) -> str:
+    """Apply one step, on Houdini's thread, inside the build's undo group."""
+    hou = _hou()
+    do = step["do"]
+    if do == "create_node":
+        parent = node_at(step.get("parent"))
+        kind, name = str(step.get("type") or ""), str(step.get("name") or "")
+        category = _try(lambda: parent.childTypeCategory())
+        if category is not None and kind not in category.nodeTypes():
+            raise ValueError(f"No {category.name()} operator named {kind!r}."
+                             + _close(kind, category.nodeTypes(), "names"))
+        node = parent.createNode(kind, node_name=name) if name else parent.createNode(kind)
+        if step.get("input"):
+            node.setInput(0, node_at(step["input"]))
+        _try(lambda: node.moveToGoodPosition())
+        if step.get("values"):
+            _set_values(node, dict(step["values"]), {})
+        if step.get("display"):
+            for method in ("setDisplayFlag", "setRenderFlag"):
+                fn = getattr(node, method, None)
+                if fn is not None:
+                    _try(lambda f=fn: f(True))
+        return node.path()
+    if do == "set_parms":
+        _set_values(node_at(step.get("path")), dict(step.get("values") or {}),
+                    dict(step.get("expressions") or {}), step.get("language") or "hscript")
+        return ""
+    if do == "connect":
+        source = str(step.get("source") or "")
+        node_at(step.get("path")).setInput(
+            int(step.get("input") or 0), node_at(source) if source else None,
+            int(step.get("output") or 0))
+        return ""
+    node = node_at(step.get("path"))                         # set_flags
+    for key in _FLAGS:
+        if step.get(key) is not None:
+            getattr(node, _FLAGS[key])(bool(step[key]))
+    if step.get("comment") is not None:
+        node.setComment(str(step["comment"]))
+        _try(lambda: node.setGenericFlag(hou.nodeFlag.DisplayComment, bool(step["comment"])))
+    return ""
+
+
+def build(args: dict, ctx) -> str:
+    """Several changes as **one**: one card to approve, one undo step.
+
+    The steps run in order, each as its own tool would (create a node, set
+    parameters, wire, set flags); a later step may name a node an earlier
+    one creates. If a step fails, everything the build did is taken back:
+    the scene is as it was, and the model is told which step failed."""
+    steps = args.get("steps")
+    title = str(args.get("title") or "").strip()[:100]
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("steps is required: a list of {do: create_node | set_parms | "
+                         "connect | set_flags, …}.")
+    if len(steps) > 60:
+        raise ValueError("Too many steps for one build (60 at most): use houdini_run_python.")
+    lines = []
+    for number, step in enumerate(steps, 1):
+        if not isinstance(step, dict):
+            raise ValueError(f"Step {number} is not an object.")
+        lines += _step_lines(number, step)
+    count = len(steps)
+    proposal = Proposal(title or f"Build: {count} step{'s' if count != 1 else ''}", lines,
+                        source=ctx.source)
+    if ctx.gate is None:
+        return f"{NOT_APPLIED} No gate: changes are not allowed here."
+    approved, reason = ctx.gate.request(proposal)
+    if not approved:
+        return f"{NOT_APPLIED} {reason}".strip()
+
+    def run():
+        hou = _hou()
+        made, failed = [], ""
+        with hou.undos.group(f"AZOTH: {proposal.title}"[:120]):
+            for number, step in enumerate(steps, 1):
+                try:
+                    path = _do_step(step)
+                except Exception as exc:
+                    failed = f"step {number} ({step.get('do')}) failed - " \
+                             f"{type(exc).__name__}: {exc}"
+                    break
+                if path:
+                    made.append(path)
+        if failed:
+            # the group is closed: one undo takes back what the build did
+            _try(lambda: hou.undos.performUndo())
+            return False, failed
+        return True, made
+
+    done, result = ctx.run_main(run)
+    if not done:
+        return (f"{NOT_APPLIED} {result}. Everything this build had done was taken back: "
+                "the scene is as it was.")
+    text = f"Applied: {proposal.title} ({count} step{'s' if count != 1 else ''}, one undo step)."
+    if result:
+        text += " New nodes: " + ", ".join(result) + "."
+    return text
 
 
 # -- Python ------------------------------------------------------------------------

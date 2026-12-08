@@ -79,6 +79,9 @@ def defaults() -> dict:
                 "sites_offered": list(DEFAULT_SITES)},
         "docs_dirs": [],                    # the user's own folders of notes
         "memory": {"memory_limit": 2200, "user_limit": 1375, "approve": True},
+        # the chats are kept on this machine, to take one up again; one left
+        # alone for archive_days is packed into a zip
+        "chats": {"keep": True, "archive_days": 14},
         "mcp": {"port": 8910, "token": ""},
         "max_rounds": 24,
     }

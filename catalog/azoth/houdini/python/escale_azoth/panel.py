@@ -57,7 +57,10 @@ _DOING = {
     "houdini_create_node": ("Creating a node in", "parent"),
     "houdini_connect": ("Wiring", "path"),
     "houdini_set_flags": ("Setting flags on", "path"),
+    "houdini_build": ("Building:", "title"),
     "houdini_run_python": ("Python:", "title"),
+    "escale_convention": ("Reading the project's rules", "chapter"),
+    "escale_check_name": ("Checking the name", "name"),
 }
 
 
@@ -130,6 +133,8 @@ def stylesheet(scale: float = 1.0) -> str:
         background: {RED_HOVER}; }}
     #azoth QPushButton#seg {{ border-radius: 0; padding: {px(5)}px {px(9)}px; color: {MUTE}; }}
     #azoth QPushButton#seg:checked {{ background: {LINE}; color: {INK}; }}
+    #azoth QPushButton#stop {{ border: 1px solid {RED}; color: {INK}; font-weight: 600; }}
+    #azoth QPushButton#stop:hover {{ background: {RED}; color: white; }}
     #azoth QPushButton#model {{ text-align: left; padding-right: {px(22)}px; }}
     #azothSettings QTabWidget::pane {{ border: 1px solid {LINE}; border-radius: {px(6)}px; }}
     #azothSettings QTabBar::tab {{ background: {BG}; color: {MUTE};
@@ -172,7 +177,8 @@ class Bridge(QtCore.QObject):
         box["done"].set()
 
     def _deliver(self, kind: str, data) -> None:
-        self.log.append((kind, data))
+        if kind != "delta":                  # the pieces of an answer are not kept:
+            self.log.append((kind, data))    # the whole text follows them
         for listener in list(self.listeners):
             try:
                 listener(kind, data)
@@ -207,8 +213,13 @@ def wire(session, bridge_: Bridge) -> None:
     """Plug a session into a bridge: Houdini calls, events and changes to
     approve all go through it from now on."""
     session.ctx.run_main = bridge_.run_main
-    session.agent.on_event = bridge_.emit_event
-    session.gate.present = bridge_.present
+    session.forward = bridge_.emit_event         # the session keeps each line, then shows it
+
+    def present(proposal) -> None:               # a change card: kept in the chat too
+        session.record("proposal", proposal)
+        bridge_.present(proposal)
+
+    session.gate.present = present
 
 
 def bridge() -> Bridge:
@@ -245,10 +256,15 @@ class _Input(QtWidgets.QPlainTextEdit):
 
     send = QtCore.Signal()
 
+    stop = QtCore.Signal()
+
     def keyPressEvent(self, event):          # noqa: N802 - Qt's name
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) \
                 and not event.modifiers() & Qt.ShiftModifier:
             self.send.emit()
+            return
+        if event.key() == Qt.Key_Escape:     # Esc stops the answer being written
+            self.stop.emit()
             return
         super().keyPressEvent(event)
 
@@ -305,6 +321,20 @@ class Card(QtWidgets.QFrame):
         self.state.setText("Applied" if approved else "Skipped")
         self.state.style().unpolish(self.state)
         self.state.style().polish(self.state)
+
+
+def chat_label(row: dict) -> str:
+    """A chat in the Chats menu: when it was last used, then how it began."""
+    from datetime import datetime
+
+    when = ""
+    try:
+        stamp = datetime.fromisoformat(row.get("updated") or row.get("created") or "")
+        when = stamp.strftime("%H:%M") if stamp.date() == datetime.now().date() \
+            else stamp.strftime("%d %b")
+    except ValueError:
+        pass
+    return f"{when}   {row.get('title') or 'chat'}".strip()
 
 
 def top_window(widget=None):
@@ -482,6 +512,8 @@ class AzothPanel(QtWidgets.QWidget):
         self.setStyleSheet(stylesheet(self.scale))
         self.busy = False
         self._working = None
+        self._writing = None                  # the label of the answer being written
+        self._written = ""
         self._build()
         for kind, data in list(self.bridge.log):     # a panel opened again: redraw
             self._show(kind, data)
@@ -542,8 +574,15 @@ class AzothPanel(QtWidgets.QWidget):
         row.addLayout(seg)
         self.ask_btn.clicked.connect(lambda: self.set_mode("ask"))
         self.act_btn.clicked.connect(lambda: self.set_mode("act"))
+        self.chats_btn = QtWidgets.QPushButton("Chats")
+        self.chats_btn.setObjectName("model")
+        self.chats_btn.setToolTip("Take up an earlier chat again")
+        self.chats_menu = QtWidgets.QMenu(self.chats_btn)
+        self.chats_menu.aboutToShow.connect(self.fill_chats)
+        self.chats_btn.setMenu(self.chats_menu)
+        row.addWidget(self.chats_btn)
         self.new_btn = QtWidgets.QPushButton("New")
-        self.new_btn.setToolTip("Start a new chat (the memory is kept)")
+        self.new_btn.setToolTip("Start a new chat (this one is kept, the memory too)")
         self.new_btn.clicked.connect(self.new_chat)
         row.addWidget(self.new_btn)
         self.settings_btn = QtWidgets.QPushButton("Settings")
@@ -580,6 +619,7 @@ class AzothPanel(QtWidgets.QWidget):
         self.input.setPlaceholderText("Ask AZOTH...   (Enter sends, Shift+Enter: new line)")
         self.input.setFixedHeight(px(64))
         self.input.send.connect(self.send)
+        self.input.stop.connect(self.stop_answer)
         line.addWidget(self.input, 1)
         self.send_btn = QtWidgets.QPushButton("Send")
         self.send_btn.setObjectName("primary")
@@ -607,7 +647,21 @@ class AzothPanel(QtWidgets.QWidget):
             self.empty.hide()
         if kind == "user":
             self._add(_label(data["text"], "user"))
+        elif kind == "delta":
+            # the answer as it is being written: one label that grows
+            if self._writing is None:
+                self._writing = _label("", "assistant")
+                self._written = ""
+                self._add(self._writing)
+            self._written += str(data.get("text") or "")
+            self._writing.setText(self._written)
+            QtCore.QTimer.singleShot(0, self._to_bottom)
         elif kind == "text":
+            # the whole text: it takes the place of the pieces shown so far
+            if self._writing is not None:
+                self._writing.hide()
+                self._writing.deleteLater()
+                self._writing = None
             self._add(_label(data["text"], "assistant", markdown=True))
         elif kind == "note":
             self._add(_label(data["text"], "note"))
@@ -622,9 +676,15 @@ class AzothPanel(QtWidgets.QWidget):
                                  "toolFailed"))
         elif kind == "proposal":
             self._add(Card(data, self.session.gate, self.scale))
+        elif kind == "change":
+            # a change card of a chat taken up again: what it was, how it ended
+            ended = {True: "applied", False: "skipped"}.get(data.get("approved"), "not answered")
+            self._add(_label(f"Change ({ended}): {data.get('title', '')}", "tool"))
         elif kind == "cleared":
             self._clear()
         elif kind == "done":
+            if self._writing is not None:     # an answer cut before its whole text came
+                self._writing = None
             self.set_busy(False)
 
     def _clear(self) -> None:
@@ -635,14 +695,16 @@ class AzothPanel(QtWidgets.QWidget):
                 widget.hide()
                 widget.deleteLater()
         self.empty = None
+        self._writing = None
 
     def set_busy(self, busy: bool) -> None:
         self.busy = busy
         self.send_btn.setText("Stop" if busy else "Send")
-        self.send_btn.setObjectName("" if busy else "primary")
+        self.send_btn.setToolTip("Cut the answer now (Esc)" if busy else "Send (Enter)")
+        self.send_btn.setObjectName("stop" if busy else "primary")
         self.send_btn.style().unpolish(self.send_btn)
         self.send_btn.style().polish(self.send_btn)
-        for widget in (self.new_btn, self.settings_btn, self.model_btn):
+        for widget in (self.new_btn, self.settings_btn, self.model_btn, self.chats_btn):
             widget.setEnabled(not busy)
         if busy and self._working is None:
             self._working = _label("AZOTH is working...", "note")
@@ -718,11 +780,17 @@ class AzothPanel(QtWidgets.QWidget):
 
     def send_or_stop(self) -> None:
         if self.busy:
-            self.session.agent.stop()
-            self.send_btn.setEnabled(False)
-            QtCore.QTimer.singleShot(1500, lambda: self.send_btn.setEnabled(True))
+            self.stop_answer()
         else:
             self.send()
+
+    def stop_answer(self) -> None:
+        """The Stop button (and Esc): cut the answer being written, now."""
+        if not self.busy:
+            return
+        self.session.agent.stop()
+        self.send_btn.setEnabled(False)
+        QtCore.QTimer.singleShot(1500, lambda: self.send_btn.setEnabled(True))
 
     def send(self, text: str | None = None) -> None:
         if self.busy:
@@ -739,7 +807,7 @@ class AzothPanel(QtWidgets.QWidget):
     def _work(self, text: str) -> None:
         """On the worker thread: the whole exchange with the model."""
         try:
-            self.session.agent.ask(text)
+            self.session.ask(text)               # asked, and the chat written to its file
         except providers.ProviderError as exc:
             self.bridge.emit_event("error", text=str(exc))
         except Exception as exc:                 # said in the panel, never thrown at Houdini
@@ -752,6 +820,67 @@ class AzothPanel(QtWidgets.QWidget):
         del self.bridge.log[:]
         self.bridge.emit_event("cleared")
         del self.bridge.log[:]
+
+    # -- earlier chats ------------------------------------------------------------------
+
+    CHATS_SHOWN = 14                         # recent chats listed; the rest are in the folder
+
+    def fill_chats(self) -> None:
+        """The Chats menu, filled when it opens: the recent ones, then
+        those packed away, then the folder."""
+        menu = self.chats_menu
+        menu.clear()
+        try:
+            rows = self.session.chats.rows()
+        except Exception:
+            rows = []
+        current = self.session.chat.get("id")
+        recent = [r for r in rows if not r["archived"]]
+        packed = [r for r in rows if r["archived"]]
+        if not rows:
+            menu.addAction("No earlier chat yet").setEnabled(False)
+        for row in recent[:self.CHATS_SHOWN]:
+            action = menu.addAction(chat_label(row))
+            action.setCheckable(True)
+            action.setChecked(row["id"] == current)
+            action.triggered.connect(lambda _=False, w=row["where"]: self.resume_chat(w))
+        if packed:
+            sub = menu.addMenu(f"Packed away ({len(packed)})")
+            for row in packed[:40]:
+                sub.addAction(chat_label(row)).triggered.connect(
+                    lambda _=False, w=row["where"]: self.resume_chat(w))
+        menu.addSeparator()
+        menu.addAction("Open the chats folder").triggered.connect(self.open_chats_folder)
+        if not self.session.keeps_chats():
+            menu.addAction("Chats are not kept (see Settings, Memory)").setEnabled(False)
+
+    def resume_chat(self, where: str) -> None:
+        """Take up an earlier chat: its lines come back in the pane, and
+        AZOTH goes on from the words of it."""
+        if self.busy:
+            return
+        try:
+            events = self.session.resume(where)
+        except Exception as exc:
+            self._show("error", {"text": f"That chat could not be opened - "
+                                         f"{type(exc).__name__}: {exc}"})
+            return
+        del self.bridge.log[:]
+        self._clear()
+        for kind, data in events:
+            self.bridge.log.append((kind, data))
+            self._show(kind, data)
+        self.bridge.emit_event(
+            "note", text="This chat is taken up again. AZOTH has what was said, not what "
+                         "its tools had read then: it will look at the scene again.")
+
+    def open_chats_folder(self) -> None:
+        folder = self.session.chats.folder
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder)))
+        except Exception as exc:
+            self._show("error", {"text": f"The chats folder could not be opened: {exc}"})
 
     def open_settings(self) -> None:
         """Open the settings as a window of Houdini's own (not a child of
@@ -980,6 +1109,15 @@ class SettingsDialog(QtWidgets.QDialog):
         folder = QtWidgets.QPushButton("Open the memory folder")
         folder.clicked.connect(self._open_memory)
         form.addRow("", folder)
+        kept = self.session.settings.get("chats") or {}
+        self.keep_chats = QtWidgets.QCheckBox(
+            "Keep my chats on this machine, to take one up again")
+        self.keep_chats.setChecked(kept.get("keep", True) is not False)
+        form.addRow(self.keep_chats)
+        form.addRow("", _label(
+            f"One small file per chat, in your own settings folder (never in a scene or a "
+            f"project). A chat left alone for {int(kept.get('archive_days') or 14)} days is "
+            "packed into a zip; it can still be taken up again.", "hint"))
         return page
 
     def _count(self, target: str) -> None:
@@ -1156,6 +1294,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s["docs_dirs"] = [line.strip() for line in self.folders.toPlainText().splitlines()
                           if line.strip()]
         s.setdefault("memory", {})["approve"] = self.approve.isChecked()
+        s.setdefault("chats", {})["keep"] = self.keep_chats.isChecked()
         s.setdefault("mcp", {})["port"] = self.port.value()
         try:
             self.session.save()

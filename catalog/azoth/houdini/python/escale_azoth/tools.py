@@ -227,6 +227,23 @@ def build_registry() -> Registry:
               "bypass": {"type": "boolean"}, "template": {"type": "boolean"},
               "comment": {"type": "string"}},
              required=("path",), changes=True),
+        Tool("houdini_build",
+             "Several changes as ONE: one card for the artist to approve, one undo step. "
+             "Use it whenever a request takes more than one change (create a node, set it, "
+             "wire it...). 'steps' run in order; each is {do: create_node | set_parms | "
+             "connect | set_flags} with the same fields as the tool of that name. A later "
+             "step may use a node an earlier step creates: give the new node a 'name' and "
+             "write its path. If a step fails, the whole build is taken back.",
+             actions.build,
+             {"title": {"type": "string",
+                        "description": "A few words saying what is built, shown to the artist."},
+              "steps": {"type": "array", "items": {"type": "object"},
+                        "description": "[{do: 'create_node', parent, type, name, input, "
+                                       "values, display} | {do: 'set_parms', path, values, "
+                                       "expressions} | {do: 'connect', path, source, input, "
+                                       "output} | {do: 'set_flags', path, display, render, "
+                                       "bypass, template, comment}]"}},
+             required=("title", "steps"), changes=True),
         Tool("houdini_run_python",
              "Run Python in Houdini (the hou module is there). For what the other tools do "
              "not cover, and for a change of several steps: it is shown to the artist as one "
