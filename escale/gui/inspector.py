@@ -144,7 +144,7 @@ class Inspector(QWidget):
         self._open_btn.clicked.connect(self._open)
         al.addWidget(self._open_btn)
         pub = btn("Publish", "box")
-        pub.setToolTip("Publish the latest version of this task to the Publishes tab")
+        pub.setToolTip("Publish the latest version of this task to the Export tab")
         pub.clicked.connect(self.publish_requested.emit)
         al.addWidget(pub)
         save = btn("Save version", "save", primary=True)

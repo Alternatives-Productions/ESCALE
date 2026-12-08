@@ -71,7 +71,7 @@ def test_the_web_page_is_one_file_that_loads_nothing(project, tmp_path):
     text = page.read_text(encoding="utf-8")
     assert text.startswith("<!DOCTYPE html>")
     assert "<title>Naming convention — ADEPT</title>" in text
-    assert "THE PROTOCOL, adapted" in text and "changed: Published file" in text
+    assert "THE PROTOCOL, adapted" in text and "changed: Exported file" in text
     assert "usdModeling-ADP_char_spaceMarine_v003.usd" in text
     assert 'id="changing"' in text and "Changing the convention" in text
     assert "Names are chosen once" in text and "ESCALE › Settings › Project" in text
@@ -485,15 +485,17 @@ def test_the_version_and_the_render_are_changed_from_their_dialogs(win):
 
 # -- files take the convention's name once in the pipeline -------------------------------------
 
-def test_the_tab_is_called_publishes(win):
+def test_the_tab_is_called_export(win):
+    """Like the folder it shows (``export``). It read *Publishes* for one
+    version (0.5.4) and went back: one word for the tab and the folder."""
     from qtpy.QtWidgets import QPushButton
 
     from escale.gui import main_window
 
-    assert [t[2] for t in main_window.CORE_TABS] == ["Production", "Publishes", "Media"]
-    assert main_window._TITLES["export"] == "Publishes"
+    assert [t[2] for t in main_window.CORE_TABS] == ["Production", "Export", "Media"]
+    assert main_window._TITLES["export"] == "Export"
     shown = [b.text() for b in win._tabs.findChildren(QPushButton)]
-    assert "Publishes" in shown and "Export" not in shown
+    assert "Export" in shown and "Publishes" not in shown
 
 
 def test_the_publish_dialog_shows_the_name_a_file_gets(win):
