@@ -1,4 +1,4 @@
-"""The naming convention as a web page — one file, nothing to install.
+"""THE PROTOCOL of a project (naming, statuses, folders) as a web page — one file, nothing to install.
 
 :func:`render` turns the document made by ``convention_doc.build`` into a
 single HTML page: its style and its few lines of script are inside it, and
@@ -119,6 +119,17 @@ background:var(--panel);border-radius:0 10px 10px 0;margin:18px 0;word-break:bre
 .path::before{content:"On disk";display:block;font:600 11px var(--sans);
 letter-spacing:.12em;text-transform:uppercase;color:var(--faint);margin-bottom:4px}
 .note{color:var(--mute);font-size:14px;border-left:3px solid var(--line2);padding-left:14px}
+.tree{margin:18px 0;padding:14px 18px;border:1px solid var(--line);border-radius:12px;
+background:var(--panel)}
+.tree .cap{font-weight:700;margin-bottom:8px}
+.tree>div:not(.cap){display:grid;grid-template-columns:minmax(0,22em) minmax(0,1fr);gap:18px;
+padding:3px 0;align-items:baseline}
+.tree .mono{overflow-wrap:anywhere}
+.tree small{color:var(--mute);font-size:13.5px}
+.tree .d1 .mono{padding-left:1.4em}.tree .d2 .mono{padding-left:2.8em}
+.tree .d3 .mono{padding-left:4.2em}.tree .d4 .mono{padding-left:5.6em}
+nav .part{margin:16px 0 4px 10px;font-size:11px;font-weight:700;letter-spacing:.12em;
+text-transform:uppercase;color:var(--faint)}
 .change{background:var(--panel);border:1px solid var(--line2);border-top:3px solid var(--accent);
 border-radius:12px;padding:24px 26px;margin-top:18px}
 .change .lead{font-size:16px;color:var(--ink);margin:0 0 18px}
@@ -204,6 +215,13 @@ def _block(kind: str, value) -> str:
         return f'<p class="note">{_inline(value)}</p>'
     if kind == "path":
         return f'<div class="path">{html.escape(value)}</div>'
+    if kind == "tree":
+        rows = "".join(
+            f'<div class="d{min(int(depth), 4)}"><span class="mono">{html.escape(name)}</span>'
+            f"<small>{_inline(what)}</small></div>" for depth, name, what in value["rows"])
+        caption = f'<div class="cap">{html.escape(value["caption"])}</div>' \
+            if value.get("caption") else ""
+        return f'<div class="tree">{caption}{rows}</div>'
     if kind == "list":
         return "<ul>" + "".join(f"<li>{_inline(item)}</li>" for item in value) + "</ul>"
     if kind == "examples":
@@ -255,6 +273,7 @@ def render(doc: dict, version: str = "", today: str = "") -> str:
     name = project or "THE PROTOCOL"
     protocol = doc.get("protocol", True)
     eyebrow, lead = doc["eyebrow"], doc["lead"]
+    title = doc.get("title") or convention_doc.TITLE
 
     chips = []
     if project:
@@ -277,7 +296,11 @@ def render(doc: dict, version: str = "", today: str = "") -> str:
         '<section id="glance"><h2>At a glance</h2><div class="tablewrap">'
         '<table class="glance"><thead><tr><th>Thing</th><th>Pattern</th><th>Example</th>'
         f"</tr></thead><tbody>{glance_rows}</tbody></table></div></section>")
+    part = None
     for number, chapter in enumerate(doc["chapters"], 1):
+        if chapter.get("part") and chapter.get("part") != part:
+            part = chapter["part"]             # the list of chapters, grouped by part
+            nav.append(f'<div class="part">{html.escape(part)}</div>')
         nav.append(f'<a href="#{_attr(chapter["id"])}">{html.escape(chapter["title"])}</a>')
         body = "".join(_block(kind, value) for kind, value in chapter["blocks"])
         sections.append(
@@ -303,20 +326,20 @@ def render(doc: dict, version: str = "", today: str = "") -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Naming convention — {html.escape(name)}</title>
+<title>{html.escape(title)} — {html.escape(name)}</title>
 <style>{CSS}</style>
 </head>
 <body>
 <div class="wrap">
 <nav>
 <div class="brand"><b>ESCALE</b> · THE PROTOCOL</div>
-<div class="proj">Naming convention<small>{html.escape(name)}</small></div>
+<div class="proj">{html.escape(title)}<small>{html.escape(name)}</small></div>
 {''.join(nav)}
 <div class="legend">{legend}</div>
 </nav>
 <main>
 <div class="eyebrow">{html.escape(eyebrow)}</div>
-<h1>Naming convention</h1>
+<h1>{html.escape(title)}</h1>
 <p class="lead">{html.escape(lead)}</p>
 <div class="chips">{''.join(chips)}</div>
 {''.join(sections)}

@@ -179,7 +179,8 @@ class MainWindow(QMainWindow):
         # of Settings, where few artists would look for it)
         self.naming_btn = IconButton("book")
         self.naming_btn.setToolTip(
-            "Naming convention — how everything is named in this project")
+            "Naming convention — how everything is named, tracked and filed in this "
+            "project")
         self.naming_btn.clicked.connect(lambda *_: self.show_naming())
         tb.addWidget(self.naming_btn)
         self.help_btn = IconButton("keyboard")

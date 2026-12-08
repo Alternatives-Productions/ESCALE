@@ -25,7 +25,7 @@ from __future__ import annotations
 import html
 import re
 
-from qtpy.QtCore import QPoint, QUrl, Qt
+from qtpy.QtCore import QEvent, QPoint, QUrl, Qt
 from qtpy.QtGui import QDesktopServices
 from qtpy.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                             QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
@@ -197,9 +197,47 @@ class ConventionSection(QWidget):
         super().resizeEvent(event)
         self._fit_height()
 
+    def event(self, event) -> bool:               # noqa: A003 - Qt's name
+        """A line of the page changed after it was laid out (a long name
+        that folds once its row has its width): the height the page needs
+        changed with it. Worked out again here, or the rows of the card
+        under it are squeezed until their second line is cut."""
+        done = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._fit_height()
+        return done
+
+    def _needed_height(self) -> int:
+        """The height the page needs at its width — counted the way the
+        layout really lays its lines out. Qt's own total asks every line
+        for its height at the page's full width; a paragraph kept to a
+        readable width (`PROSE_W`) is narrower than that and takes more
+        lines, so the total came out too short and the cards, which can
+        shrink, paid the difference: their rows were cut."""
+        lay = self._lay
+        margins = lay.contentsMargins()
+        width = self.width() - margins.left() - margins.right()
+        total, lines = margins.top() + margins.bottom(), 0
+        for index in range(lay.count()):
+            item = lay.itemAt(index)
+            if item.spacerItem() is not None:
+                total += item.sizeHint().height()
+                continue
+            if item.isEmpty():
+                continue
+            if item.hasHeightForWidth():
+                fits = max(item.minimumSize().width(),
+                           min(width, item.maximumSize().width()))
+                total += max(item.heightForWidth(fits), item.minimumSize().height())
+            else:
+                total += item.sizeHint().height()
+            lines += 1
+        total += lay.spacing() * max(0, lines - 1)
+        return max(total, lay.totalHeightForWidth(self.width()))
+
     def _fit_height(self) -> None:
         if self._lay.hasHeightForWidth() and self.width() > 0:
-            needed = self._lay.totalHeightForWidth(self.width())
+            needed = self._needed_height()
             if needed != self.minimumHeight():
                 self.setMinimumHeight(needed)
 
@@ -210,6 +248,18 @@ class ConventionSection(QWidget):
         return ([("glance", "At a glance")]
                 + [(c["id"], c["title"]) for c in self.doc["chapters"]]
                 + [("changing", self.doc["editing"]["title"])])
+
+    def parts(self) -> dict:
+        """``{chapter id: part}`` for the first chapter of each part of THE
+        PROTOCOL (naming, statuses, folders): where a list of the chapters
+        starts a new group."""
+        out, last = {}, None
+        for chapter in self.doc["chapters"]:
+            part = chapter.get("part")
+            if part and part != last:
+                out[chapter["id"]] = part
+                last = part
+        return out
 
     def build(self) -> None:
         doc = convention_doc.build(self.project)
@@ -432,7 +482,38 @@ class ConventionSection(QWidget):
             if value.get("caption") == "Categories":       # the one table that is edited
                 return self._categories_card(value)
             return self._table(value)
+        if kind == "tree":
+            return self._tree(value)
         return None
+
+    TREE_INDENT = 18                # one level of a folder tree, in pixels
+    TREE_NAMES = 300                # the room the names take, before what they are
+
+    def _tree(self, tree: dict) -> QFrame:
+        """A folder tree: each folder or file on its line, pushed in by its
+        depth, with what it is beside it."""
+        card, lay = _card()
+        lay.setSpacing(8)
+        if tree.get("caption"):
+            caption = label(tree["caption"])
+            caption.setStyleSheet("font-weight: 700;")
+            lay.addWidget(caption)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(22)
+        grid.setVerticalSpacing(5)
+        for row, (depth, name, what) in enumerate(tree["rows"]):
+            host = QWidget()
+            inner = QHBoxLayout(host)
+            inner.setContentsMargins(self.TREE_INDENT * int(depth), 0, 0, 0)
+            inner.setSpacing(0)
+            inner.addWidget(Name(str(name), theme.FS_MD, theme.INK, 400))
+            host.setFixedWidth(self.TREE_NAMES)
+            grid.addWidget(host, row, 0, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(_text(str(what), theme.MUTE, theme.FS_SM), row, 1)
+            grid.setRowMinimumHeight(row, _line(theme.FS_MD))
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        return card
 
     def _table(self, table: dict) -> QFrame:
         card, lay = _card()

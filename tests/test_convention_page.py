@@ -25,7 +25,10 @@ def test_the_reference_is_the_protocol_and_follows_the_project(project):
     assert doc["protocol"] and doc["changed"] == [] and doc["project"] == "ADEPT"
     assert [c["title"] for c in doc["chapters"]] == [
         "General rules", "Assets", "Shots", "Scene files", "Versions", "Publishes",
-        "Textures", "Materials", "HDAs", "Renders and media"]
+        "Textures", "Materials", "HDAs", "Renders and media",
+        # the rest of THE PROTOCOL, from the code too (tests/test_protocol_doc.py)
+        "Software files", "Task statuses", "Project root", "Asset folder", "Shot folder"]
+    assert doc["title"] == "Naming, statuses and folders"
     rules = doc["rules"]
     assert rules["asset"]["pattern"] == "XXX_category_assetName[_LODGeo]"
     assert rules["asset"]["example"] == "ADP_char_spaceMarine"
@@ -70,7 +73,7 @@ def test_the_web_page_is_one_file_that_loads_nothing(project, tmp_path):
     page = convention_html.write(project, tmp_path / "out" / "convention.html")
     text = page.read_text(encoding="utf-8")
     assert text.startswith("<!DOCTYPE html>")
-    assert "<title>Naming convention — ADEPT</title>" in text
+    assert "<title>Naming, statuses and folders — ADEPT</title>" in text
     assert "THE PROTOCOL, adapted" in text and "changed: Exported file" in text
     assert "usdModeling-ADP_char_spaceMarine_v003.usd" in text
     assert 'id="changing"' in text and "Changing the convention" in text
@@ -81,7 +84,8 @@ def test_the_web_page_is_one_file_that_loads_nothing(project, tmp_path):
     for section in ("glance", "general", "assets", "shots", "scenes", "versions",
                     "publishes", "textures", "materials", "hdas", "renders"):
         assert f'id="{section}"' in text and f'href="#{section}"' in text
-    assert text.count("<section") == text.count("</section>") == 12
+    # at a glance + the 15 chapters + changing the convention
+    assert text.count("<section") == text.count("</section>") == 17
     # what a project types is shown as text, never as markup
     project.name = '<script>alert("x")</script>'
     assert "<script>alert" not in convention_html.render(convention_doc.build(project))
