@@ -145,6 +145,46 @@ def test_the_notebooks_start_with_a_set_given_once(tmp_path):
     assert len(added[1]) < 400 and memory_mod.starter_dir().name == "memory"
 
 
+def test_a_studios_private_starting_set_takes_the_place_of_the_shipped_one(tmp_path, home):
+    """The shipped starting set is public and stays neutral. A studio keeps
+    its own in a folder outside the plugin and points AZOTH at it."""
+    from escale_azoth import memory as memory_mod
+
+    shipped = memory_mod.shipped_starter()
+    assert memory_mod.starter_dir({}, {}) == shipped
+    private = tmp_path / "studio" / "starter"
+    private.mkdir(parents=True)
+    (private / "USER.md").write_text("Ask their department.\n")
+    (private / "MEMORY.md").write_text("Scenes are in metres.\n§\nPreviews in Karma.\n")
+    (private / "README.md").write_text("# not a notebook")
+    # one machine: the setting; a whole studio: the variable, which comes first
+    assert memory_mod.starter_dir({"memory": {"starter": str(private)}}, {}) == private
+    assert memory_mod.starter_dir({}, {"ESCALE_AZOTH_STARTER": str(private)}) == private
+    assert memory_mod.starter_dir({"memory": {"starter": str(tmp_path / "gone")}}, {}) == shipped
+    # a session starts from the private set, not from the shipped one
+    saved = settings_mod.load()
+    saved["memory"]["starter"] = str(private)
+    settings_mod.save(saved)
+    session = app.Session()
+    assert session.memory.read("memory") == ["Scenes are in metres.", "Previews in Karma."]
+    assert session.memory.read("user") == ["Ask their department."]
+    assert "I do not know this artist yet" not in session.system_prompt()
+    # written further, and tried: "give it again" adds what is missing, removes nothing
+    session.memory.write("memory", ["Previews in Karma.", "My own note"])
+    (private / "MEMORY.md").write_text(
+        "Scenes are in metres.\n§\nPreviews in Karma.\n§\nFinals in RenderMan.\n")
+    assert app.Session().memory.read("memory") == [
+        "Previews in Karma.", "My own note", "Finals in RenderMan."]      # the new one, once
+    added = session.memory.start(private, again=True)
+    assert added == [("memory", "Scenes are in metres.")]                  # the removed one back
+    assert session.memory.read("memory") == [
+        "Previews in Karma.", "My own note", "Finals in RenderMan.", "Scenes are in metres."]
+    assert session.memory.start(private) == []
+    # the copy that ships stays what it was: one neutral entry, nothing of a studio
+    assert (shipped / "MEMORY.md").read_text().strip() == ""
+    assert "I do not know this artist yet" in (shipped / "USER.md").read_text()
+
+
 def test_the_artist_writes_in_the_notebooks(tmp_path):
     from escale_azoth import memory as memory_mod
 

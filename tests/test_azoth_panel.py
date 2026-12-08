@@ -492,6 +492,31 @@ def test_the_projects_notebook_and_another_machines_notes_in_settings(qt, home, 
     assert dialog.bring_in(tmp_path / "nothing_there") is None and "Nothing new" in said[0]
 
 
+def test_the_starting_set_is_chosen_and_tried_from_settings(qt, home, tmp_path):
+    from escale_azoth import app as azoth_app
+    from escale_azoth import panel as panel_mod
+    from escale_azoth import settings as settings_mod
+
+    private = tmp_path / "studio_starter"
+    private.mkdir()
+    (private / "USER.md").write_text("")
+    (private / "MEMORY.md").write_text("Scenes are in metres.\n")
+    session = azoth_app.Session()
+    dialog = panel_mod.SettingsDialog(session)
+    assert dialog.starter.text() == "" and "shipped with AZOTH" in dialog.starter.placeholderText()
+    dialog.starter.setText(str(private))
+    assert dialog.give_again() == [("memory", "Scenes are in metres.")]
+    assert dialog.notebooks["memory"].toPlainText() == "Scenes are in metres."
+    assert "your own starting set" in dialog.counts["user"].text()
+    dialog.accept()
+    assert settings_mod.load()["memory"]["starter"] == str(private)
+    # a folder that is not there: the shipped set is used, and it says so
+    dialog = panel_mod.SettingsDialog(azoth_app.Session())
+    dialog.starter.setText(str(tmp_path / "nowhere"))
+    dialog.give_again()
+    assert "your folder was not found" in dialog.counts["user"].text()
+
+
 def test_settings_window_saves_what_was_typed(qt, home):
     from escale_azoth import app as azoth_app
     from escale_azoth import panel as panel_mod
