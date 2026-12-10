@@ -380,6 +380,7 @@ class PluginsPage(ListKeys, QWidget):
             return
         core_plugins.set_enabled(self.win.user_settings, pid, True)
         core_user.save(self.win.user_settings)
+        core_plugins.forget_modules(pid)         # the new files, not the ones in memory
         self.win.mount_plugins()
         self.win.render()
         self.win.toast(f"{offer.name} {offer.version} installed")

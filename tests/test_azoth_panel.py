@@ -57,21 +57,32 @@ def test_package_is_written_in_every_pref_folder_and_removed(tmp_path):
     menu = (generated / "PaneTabTypeMenu.xml").read_text()
     assert "<menuDocument>" in menu and '<subMenu id="escale_panes">' in menu
     assert "<label>ESCALE</label>" in menu and '<actionItem id="pythonpanel::azoth">' in menu
-    # AZOTH adds nothing to Houdini's menu bar (only ESCALE's menu stays there)
-    assert not (generated / "MainMenuCommon.xml").exists()
     import xml.dom.minidom
 
-    xml.dom.minidom.parseString(panel)                  # both are well-formed
+    xml.dom.minidom.parseString(panel)                  # all three are well-formed
     xml.dom.minidom.parseString(menu)
-    # the menu file an older AZOTH wrote is taken away; someone else's is left
+    # in the menu bar: one line, AZOTH, inside the ESCALE menu — the menu the
+    # Houdini plugin makes, named the same here so the line joins it (and has
+    # a menu to sit in when that plugin is off). No AZOTH menu of its own.
+    bar = (generated / "MainMenuCommon.xml").read_text()
+    tree = xml.dom.minidom.parseString(bar)
+    menus = tree.getElementsByTagName("subMenu")
+    assert [m.getAttribute("id") for m in menus] == ["escale_menu"]
+    assert menus[0].getElementsByTagName("label")[0].firstChild.data == "ESCALE"
+    items = menus[0].getElementsByTagName("scriptItem")
+    assert [i.getAttribute("id") for i in items] == ["escale_azoth_open"]
+    assert items[0].getElementsByTagName("label")[0].firstChild.data == "AZOTH"
+    assert "open_in_houdini()" in bar and "azoth_menu" not in bar
+    # the same menu as the Houdini plugin's, spelled in both (neither needs the other)
+    theirs = (PLUGIN.parent / "houdini" / "houdini_package.py").read_text()
+    assert f'<subMenu id="{package.ESCALE_MENU}">' in theirs
+    assert f'MENU_LABEL = "{package.ESCALE_LABEL}"' in theirs
+    # the whole AZOTH menu an older plugin left in that folder is written over
     old = generated / "MainMenuCommon.xml"
-    old.write_text(f"<!-- {package.MARKER} --><mainMenu/>")
+    old.write_text(f'<!-- {package.MARKER} --><mainMenu><menuBar><subMenu id="azoth_menu"/>'
+                   "</menuBar></mainMenu>")
     package.write_generated(generated)
-    assert not old.exists()
-    old.write_text("<mainMenu/>")
-    package.write_generated(generated)
-    assert old.exists()
-    old.unlink()
+    assert "azoth_menu" not in old.read_text() and "escale_azoth_open" in old.read_text()
     assert package.installed(parent=prefs, env={}) == written
     assert len(package.uninstall(parent=prefs, env={})) == 2
     assert package.installed(parent=prefs, env={}) == []
@@ -552,3 +563,46 @@ def test_settings_window_saves_what_was_typed(qt, home):
     finally:
         dialog._toggle_door()
     assert session.door is None and dialog.command.text() == ""
+
+
+def test_a_look_changes_without_touching_the_style_object(qt):
+    """The settings window could not open in Houdini: "Internal C++ object
+    (QProxyStyle) already deleted". The pane asked a widget for its style
+    object to draw it again — inside Houdini that object is Houdini's, and
+    Python can be left holding a dead one. `restyle` never asks for it."""
+    import inspect
+
+    from escale_azoth import panel as panel_mod
+    from qtpy import QtGui, QtWidgets
+
+    source = inspect.getsource(panel_mod)
+    assert ".style()" not in source.replace("widget.style()", "")     # only named in the note
+    host = QtWidgets.QWidget()
+    host.setStyleSheet("QLabel#hint { background: #00ff00; } QLabel#error { background: #ff0000; }")
+    lay = QtWidgets.QVBoxLayout(host)
+    label = QtWidgets.QLabel("12 / 10 characters")
+    label.setObjectName("hint")
+    lay.addWidget(label)
+    host.resize(200, 60)
+    host.show()
+    QtWidgets.QApplication.processEvents()
+
+    def colour():
+        image = label.grab().toImage()
+        return QtGui.QColor(image.pixel(2, 2)).name()
+
+    assert colour() == "#00ff00"
+    label.setObjectName("error")
+    panel_mod.restyle(label)                          # the look follows the new name
+    QtWidgets.QApplication.processEvents()
+    assert colour() == "#ff0000"
+    host.close()
+
+
+def test_the_windows_say_which_plugin_is_running(qt, home):
+    """A copy of the plugin in Houdini that is not the one last downloaded
+    looked like fixes that had gone away: the version is on screen."""
+    import escale_azoth
+
+    manifest = (PLUGIN / "plugin.yaml").read_text()
+    assert f"version: {escale_azoth.VERSION}" in manifest and escale_azoth.VERSION != "unknown"

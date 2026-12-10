@@ -94,6 +94,12 @@ project, asset or shot, department, task, version. The same values are in the \
 scene's $ESCALE_ variables (ESCALE_PROJECT, ESCALE_ENTITY, ESCALE_ENTITY_PATH, \
 ESCALE_DEPARTMENT, ESCALE_TASK, ESCALE_VERSION). No such line: the scene is in \
 no project, or Houdini was not opened from ESCALE.
+- In a path an artist types, the short variables are the ones to use: \
+$ESC_PROJECT (the project's folder), $ESC_ASSET (the folder of the open \
+asset, empty in a shot's scene), $ESC_SHOT (the folder of the open shot, \
+empty in an asset's scene), $ESC_PROJECT_LOCAL (the local project's folder, \
+empty when the project has none) and $OCIO (the colour configuration in use). \
+Prefer them to an absolute path: the scene then opens on every machine.
 - When ESCALE's Houdini plugin is on, Houdini has an ESCALE menu (Where am I?, \
 Save As in ESCALE, Save Version - Minor Up / Major Up, Copy Render Output \
 Path) and the ESCALE nodes, in SOPs and in LOPs: ESC_import reads a publish, \
