@@ -422,7 +422,10 @@ def test_no_placeholder_picture_in_the_details_panel(app, win, tmp_path):
     image.fill(QColor("#336699"))
     image.save(str(fake.with_name("real.png")))
     assert readable(fake.with_name("real.png"))
-    os.utime(fake.with_name("real.png"), None)
+    # the newer of the two, for sure: written in the same instant, the two
+    # files could carry the same time and either one be taken as the newest
+    later = fake.stat().st_mtime + 5
+    os.utime(fake.with_name("real.png"), (later, later))
     win.render()
     _pump(app)
     assert win.inspector.findChildren(ThumbWidget)           # a real one: shown
