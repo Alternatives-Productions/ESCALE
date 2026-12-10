@@ -316,3 +316,152 @@ def test_the_thumbnail_and_the_scroll_bar_do_not_chase_each_other(app, tmp_path)
         window.resize(1300, height)
         _pump(app, 3)
     window.close()
+
+
+# -- a narrow window (a small screen, a display scaled to 200 %) -----------
+
+def _narrow(app, win, width=1168, height=620, side=320, panel=350):
+    """The window of a 2560-wide screen scaled to 200 %, its two side
+    panels a little wider than they start."""
+    win.sidebar.setFixedWidth(side)
+    widgets.right_panels().set_width(panel)
+    win.resize(width, height)
+    _pump(app)
+
+
+def _with_a_department(win):
+    asset = win.pvm.assets[0]
+    asset.entity.create_department("modeling")
+    asset.invalidate()
+    win.select_entity(asset)
+    return asset
+
+
+def test_a_table_too_wide_for_the_page_scrolls_sideways(app, win):
+    """The departments table was cut at the panel on its right — Modified
+    by and Date out of reach, no bar to get to them."""
+    from qtpy.QtCore import QPoint
+    from qtpy.QtWidgets import QLabel
+
+    from escale.gui import browser
+
+    _with_a_department(win)
+    _narrow(app, win)
+    scroll = win.browser.scroll
+    table = scroll.widget().findChild(browser.FileTable)
+    side = scroll.horizontalScrollBar()
+    assert table.width() > scroll.viewport().width()        # it cannot fit…
+    assert side.isVisible() and side.maximum() > 0          # …so it scrolls
+    # every column is there, at a width it can be read at
+    titles = {lab.text(): lab for lab in table.findChildren(QLabel)
+              if lab.property("cls") == "sec-title"}
+    assert set(titles) == {"NAME", "STATUS", "VERSIONS", "MODIFIED BY", "DATE"}
+    assert all(lab.isVisible() for lab in titles.values())
+    assert titles["NAME"].width() >= browser.NAME_LEAST
+    assert titles["MODIFIED BY"].width() >= browser.USER_MIN
+    # scrolled to the end, the last column is inside the view
+    side.setValue(side.maximum())
+    _pump(app)
+    date = titles["DATE"]
+    right = date.mapTo(scroll.viewport(), QPoint(date.width(), 0)).x()
+    assert 0 < right <= scroll.viewport().width()
+
+
+def test_at_its_usual_size_the_table_does_not_scroll_sideways(app, win):
+    _with_a_department(win)
+    win.resize(*theme.WINDOW_SIZE)
+    _pump(app)
+    scroll = win.browser.scroll
+    assert scroll.horizontalScrollBar().maximum() == 0
+    assert scroll.widget().width() == scroll.viewport().width()
+
+
+def test_no_main_page_is_cut_in_a_narrow_window(app, win):
+    """Every page's main column: what is wider than the view has a bar."""
+    _with_a_department(win)
+    win.user_settings["plugin_sources"] = []         # the Plugins page reads no store
+    for page in ("production", "export", "media", "plugins", "settings"):
+        win.set_page(page)
+        _narrow(app, win)
+        # Production's page is the browser and its panel side by side
+        scroll = (win.browser if page == "production" else win.pages[page]).scroll
+        content = scroll.widget()
+        if content.width() > scroll.viewport().width():
+            assert scroll.horizontalScrollBar().isVisible(), page
+            assert scroll.horizontalScrollBar().maximum() > 0, page
+
+
+def test_a_page_scrolled_sideways_stays_there(app, win):
+    """Selecting a line redraws the page, the arrows bring the selected
+    line in view: neither sends a page scrolled sideways back."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+
+    asset = _with_a_department(win)
+    asset.entity.create_department("rigging")
+    asset.invalidate()
+    win.render()
+    _narrow(app, win)
+    side = win.browser.scroll.horizontalScrollBar()
+    side.setValue(side.maximum())
+    _pump(app)
+    there = side.value()
+    assert there > 0
+    win._set_sel({"type": "dept", "dept": "modeling"})       # a click on the line
+    _pump(app)
+    assert side.value() == there
+    win.browser.setFocus()
+    QTest.keyClick(win.browser, Qt.Key.Key_Down)
+    _pump(app)
+    assert side.value() == there
+
+
+def test_a_redrawn_page_keeps_its_sideways_scroll(app):
+    from qtpy.QtWidgets import QLabel
+
+    def content():
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        wide = QLabel("a line that cannot be narrower")
+        wide.setMinimumWidth(900)
+        lay.addWidget(wide)
+        return w
+
+    scroll = widgets.page_scroll()
+    scroll.resize(300, 200)
+    widgets.swap_widget(scroll, content(), key="a")
+    scroll.show()
+    _pump(app)
+    side = scroll.horizontalScrollBar()
+    assert side.maximum() > 0
+    side.setValue(240)
+    widgets.swap_widget(scroll, content(), key="a")          # the same view, redrawn
+    _pump(app)
+    assert side.value() == 240
+    widgets.swap_widget(scroll, content(), key="b")          # another view: from the left
+    _pump(app)
+    assert side.value() == 0
+    scroll.close()
+
+
+def test_a_long_file_name_folds_in_the_media_panel(app, win):
+    """A playblast's name has no space: as the panel's title it pushed the
+    panel's content past the edge of the window."""
+    asset = _with_a_department(win)
+    from qtpy.QtWidgets import QLabel, QScrollArea
+
+    name = "ADP_char_aVeryLongAssetNameThatDoesNotFit_lookdev_main_v0004"
+    folder = asset.entity.playblasts_path()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.mp4").write_bytes(b"0")
+    asset.invalidate()
+    win.set_page("media")
+    _narrow(app, win)
+    page = win.pages["media"]
+    titles = [lab for lab in page.findChildren(QLabel)
+              if lab.property("cls") == "insp-title-mono" and lab.isVisible()]
+    assert [lab.toolTip() for lab in titles] == [name]       # the panel shows it
+    for scroll in page.findChildren(QScrollArea):
+        if scroll is page.scroll or not scroll.isVisible() or scroll.widget() is None:
+            continue
+        assert scroll.widget().width() <= scroll.viewport().width()
