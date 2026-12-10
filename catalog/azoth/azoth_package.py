@@ -12,12 +12,15 @@ The package file tells Houdini three things:
   runs inside Houdini);
 - ``ESCALE_AZOTH_ESCALE`` — where ESCALE's own code is, so that AZOTH can
   ask it for the project's naming convention (it works without);
-- one more folder on ``HOUDINI_PATH``: two generated files in ESCALE's
-  cache — ``python_panels/azoth.pypanel`` (the AZOTH pane) and
+- one more folder on ``HOUDINI_PATH``: three generated files in ESCALE's
+  cache — ``python_panels/azoth.pypanel`` (the AZOTH pane),
   ``PaneTabTypeMenu.xml``, which files that pane under an **ESCALE** group
-  of any pane's *New Pane Tab Type* menu. AZOTH adds nothing to Houdini's
-  menu bar (it had a menu of its own until plugin 0.4: only ESCALE's menu
-  stays there).
+  of any pane's *New Pane Tab Type* menu, and ``MainMenuCommon.xml``, which
+  adds one line, **AZOTH**, to the **ESCALE** menu of the menu bar. AZOTH
+  has no menu of its own there (it had one until plugin 0.4). The ESCALE
+  menu is the Houdini plugin's: AZOTH names the same menu, so its line
+  joins that menu when both plugins are on, and makes an ESCALE menu with
+  that one line when AZOTH is on alone.
 
 Both paths are written in full: Houdini silently drops a package path that
 leans on a variable defined elsewhere.
@@ -43,9 +46,13 @@ PACKAGE_NAME = "escale_azoth.json"
 MARKER = "written by ESCALE (AZOTH plugin) - switch the plugin off to remove"
 PANEL_FILE = "azoth.pypanel"
 PANE_MENU_FILE = "PaneTabTypeMenu.xml"
-OLD_MENU_FILE = "MainMenuCommon.xml"     # AZOTH's own menu, until plugin 0.4: removed
+MENU_FILE = "MainMenuCommon.xml"         # one line in the ESCALE menu of the menu bar
 PANEL_NAME = "azoth"
 PANE_GROUP = "escale_panes"              # the ESCALE group of New Pane Tab Type
+# the ESCALE menu of the menu bar, as the Houdini plugin names it (the two
+# plugins do not need each other: the same id and label are spelled here)
+ESCALE_MENU = "escale_menu"
+ESCALE_LABEL = "ESCALE"
 _PREF_RE = re.compile(r"^houdini(\d+)\.(\d+)$")
 
 # the few lines every door into AZOTH starts with: find its code
@@ -90,6 +97,36 @@ def pane_menu_xml() -> str:
         "      </actionItem>",
         "    </subMenu>",
         "  </menu>", "</menuDocument>", ""])
+
+
+def menu_xml() -> str:
+    """The menu file: one line, **AZOTH**, in the **ESCALE** menu of the menu
+    bar — it opens the pane. Houdini's documented way to add to a menu that
+    another file defines: name the same menu again and put the new line
+    inside. The menu is described whole (label, place before Help), so the
+    line also has a menu to sit in when the Houdini plugin is off."""
+    script = _FIND + '''try:
+    from escale_azoth import panel as _azoth_panel
+    _azoth_panel.open_in_houdini()
+except Exception as _exc:
+    print("AZOTH: not available - %s: %s" % (type(_exc).__name__, _exc))
+'''
+    return "\n".join([
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f"<!-- {MARKER} -->",
+        "<mainMenu>", "  <menuBar>",
+        f'    <subMenu id="{ESCALE_MENU}">',
+        f"      <label>{ESCALE_LABEL}</label>",
+        "      <insertBefore>help_menu</insertBefore>",
+        '      <separatorItem id="escale_azoth_separator"/>',
+        '      <scriptItem id="escale_azoth_open">',
+        "        <label>AZOTH</label>",
+        "        <scriptCode><![CDATA[",
+        script.rstrip("\n"),
+        "]]></scriptCode>",
+        "      </scriptItem>",
+        "    </subMenu>",
+        "  </menuBar>", "</mainMenu>", ""])
 
 
 def plugin_houdini_dir() -> Path:
@@ -143,12 +180,9 @@ def write_generated(folder: Path | None = None) -> Path:
     folder = generated_dir() if folder is None else Path(folder)
     _write(folder / "python_panels" / PANEL_FILE, panel_xml())
     _write(folder / PANE_MENU_FILE, pane_menu_xml())
-    old = folder / OLD_MENU_FILE            # the AZOTH menu of the menu bar: gone
-    try:
-        if old.is_file() and MARKER in old.read_text(encoding="utf-8", errors="replace"):
-            old.unlink()
-    except OSError:
-        pass
+    # this folder is AZOTH's own: the menu file an older AZOTH left there
+    # (a whole AZOTH menu in the menu bar, until plugin 0.4) is written over
+    _write(folder / MENU_FILE, menu_xml())
     return folder
 
 

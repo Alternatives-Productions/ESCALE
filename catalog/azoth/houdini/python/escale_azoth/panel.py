@@ -27,7 +27,7 @@ except ImportError:                     # outside Houdini
     except ImportError:
         from PySide2 import QtCore, QtGui, QtWidgets
 
-from . import NAME, app, providers
+from . import NAME, VERSION, app, providers
 from . import memory as memory_mod
 from . import settings as settings_mod
 
@@ -319,8 +319,7 @@ class Card(QtWidgets.QFrame):
         self.skip.hide()
         self.state.setObjectName("done" if approved else "skipped")
         self.state.setText("Applied" if approved else "Skipped")
-        self.state.style().unpolish(self.state)
-        self.state.style().polish(self.state)
+        restyle(self.state)
 
 
 def chat_label(row: dict) -> str:
@@ -335,6 +334,19 @@ def chat_label(row: dict) -> str:
     except ValueError:
         pass
     return f"{when}   {row.get('title') or 'chat'}".strip()
+
+
+def restyle(widget) -> None:
+    """Draw *widget* again with the look of its new name (a stylesheet picks
+    a look by name: ``#error``, ``#stop``…). Done by handing the widget its
+    own stylesheet again — never through ``widget.style()``: inside Houdini
+    that is Houdini's own style object, and Python can be left holding one
+    that Houdini has already thrown away ("Internal C++ object
+    (QProxyStyle) already deleted" — the settings window could not open)."""
+    try:
+        widget.setStyleSheet(widget.styleSheet())
+    except RuntimeError:                     # the widget itself is gone
+        pass
 
 
 def top_window(widget=None):
@@ -705,8 +717,7 @@ class AzothPanel(QtWidgets.QWidget):
         self.send_btn.setText("Stop" if busy else "Send")
         self.send_btn.setToolTip("Cut the answer now (Esc)" if busy else "Send (Enter)")
         self.send_btn.setObjectName("stop" if busy else "primary")
-        self.send_btn.style().unpolish(self.send_btn)
-        self.send_btn.style().polish(self.send_btn)
+        restyle(self.send_btn)
         for widget in (self.new_btn, self.settings_btn, self.model_btn, self.chats_btn):
             widget.setEnabled(not busy)
         if busy and self._working is None:
@@ -987,7 +998,7 @@ class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, session, parent=None):
         super().__init__(parent)
         self.setObjectName("azothSettings")
-        self.setWindowTitle(f"{NAME} - settings")
+        self.setWindowTitle(f"{NAME} {VERSION} - settings")
         self.session = session
         self.scale = ui_scale()
         self.setStyleSheet(stylesheet(self.scale))
@@ -1245,8 +1256,7 @@ class SettingsDialog(QtWidgets.QDialog):
         label = self.counts[target]
         label.setText(f"{size} / {limit} characters" + ("  -  too long" if size > limit else ""))
         label.setObjectName("error" if size > limit else "hint")
-        label.style().unpolish(label)
-        label.style().polish(label)
+        restyle(label)
 
     def _door_tab(self, px):
         page, form = self._form(px)

@@ -21,5 +21,28 @@ install, no ESCALE code — it also runs in a Houdini opened by hand.
 - ``soul/``     — AZOTH's character and the documents it ships with.
 """
 
-VERSION = "0.1.0"
 NAME = "AZOTH"
+
+
+def _plugin_version() -> str:
+    """The version of the plugin this code belongs to, read from the
+    ``plugin.yaml`` four folders up (one plain line: no YAML reader needed).
+    Shown in the pane's windows — the copy Houdini runs is not always the
+    one last downloaded, and a version on screen settles it."""
+    import os
+    import re
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    manifest = os.path.join(here, "..", "..", "..", "plugin.yaml")
+    try:
+        with open(manifest, encoding="utf-8") as handle:
+            for line in handle:
+                found = re.match(r"\s*version\s*:\s*['\"]?([0-9][^'\"\s#]*)", line)
+                if found:
+                    return found.group(1)
+    except OSError:
+        pass
+    return "unknown"
+
+
+VERSION = _plugin_version()

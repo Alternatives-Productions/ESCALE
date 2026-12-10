@@ -237,6 +237,17 @@ def set_enabled(settings: dict, plugin_id: str, on: bool) -> dict:
 
 # -- loading --------------------------------------------------------------
 
+def forget_modules(plugin_id: str) -> None:
+    """Drop what Python kept of a plugin's own files (``from . import
+    helper``), so the next `load_module` reads them from disk again. Called
+    after a plugin is installed or updated: without it ``plugin.py`` was the
+    new one and its helpers the old ones until ESCALE was restarted — an
+    updated AZOTH went on writing the old Houdini files."""
+    prefix = f"escale_plugin_{plugin_id}."
+    for name in [n for n in sys.modules if n.startswith(prefix)]:
+        sys.modules.pop(name, None)
+
+
 def load_module(info: PluginInfo) -> ModuleType:
     """Import ``plugin.py`` for *info* and check it exposes ``create_page``
     and/or ``activate``.

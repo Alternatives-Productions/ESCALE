@@ -245,3 +245,27 @@ def test_load_module_refuses_broken_manifest(tmp_path, monkeypatch):
     (found,) = plugins.discover([tmp_path])
     with pytest.raises(PluginError):
         plugins.load_module(found)
+
+
+def test_an_updated_plugin_reads_its_helper_files_again(tmp_path):
+    """After an update, plugin.py was the new one and what it imports from
+    its own folder the old one (Python keeps a file it has read) until
+    ESCALE was restarted."""
+    import sys
+
+    from escale.core import plugins as core_plugins
+
+    folder = tmp_path / "demo"
+    folder.mkdir()
+    (folder / "plugin.yaml").write_text("id: demo\nname: Demo\nversion: 0.1.0\n")
+    (folder / "helper.py").write_text("WORD = 'old'\n")
+    (folder / "plugin.py").write_text(
+        "from . import helper\n\ndef activate(window):\n    return helper.WORD\n")
+    info = next(p for p in core_plugins.discover([tmp_path]) if p.id == "demo")
+    assert core_plugins.load_module(info).activate(None) == "old"
+    (folder / "helper.py").write_text("WORD = 'new, and longer'\n")
+    assert core_plugins.load_module(info).activate(None) == "old"      # the file kept in memory
+    core_plugins.forget_modules("demo")
+    assert core_plugins.load_module(info).activate(None) == "new, and longer"
+    core_plugins.forget_modules("demo")
+    sys.modules.pop("escale_plugin_demo", None)
