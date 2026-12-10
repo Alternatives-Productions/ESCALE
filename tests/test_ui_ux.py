@@ -729,3 +729,40 @@ def test_a_variable_says_its_name_in_a_software(app, win):
     page.render()
     _pump(app)
     assert "$ESCALE_FPS" in {t.text() for t in page.findChildren(widgets.Tag)}
+
+
+def test_a_software_the_system_starts_gets_the_variables(app, win, monkeypatch):
+    """Maya, Nuke, Blender… have no plugin of their own: the system starts
+    them, and they inherit ESCALE's environment — the scene's variables are
+    put there just before."""
+    import os
+
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    hero = win.pvm.assets[0].entity
+    scene = save_version(hero, "modeling", "main", ".ma")
+    os.environ["ESC_SHOT"] = "/a/shot/left/from/the/last/scene"
+    win._hand_over_environment(str(scene))
+    assert os.environ["ESC_PROJECT"] == win.pvm.project.root.as_posix()
+    assert os.environ["ESC_ASSET"] == hero.path.as_posix()
+    assert "ESC_SHOT" not in os.environ                      # an asset's scene: wiped
+    assert os.environ["ESCALE_TASK"] == "main"
+    # a file that is no software's is left alone
+    before = dict(os.environ)
+    note = scene.with_name("notes.txt")
+    note.write_text("x")
+    win._hand_over_environment(str(note))
+    assert os.environ == before
+
+
+def test_export_offers_no_import_that_does_nothing(app, win):
+    """Import only showed a message (ESCALE has no software to import
+    into): the button and the menu entry are gone."""
+    from qtpy.QtWidgets import QPushButton
+
+    win.select_entity(win.pvm.assets[0])
+    win.set_page("export")
+    _pump(app)
+    page = win.export_page
+    assert "Open" in {b.text() for b in page.findChildren(QPushButton)}   # the card is there
+    assert "Import" not in {b.text() for b in page.findChildren(QPushButton)}
+    assert not hasattr(page, "import_requested") and not hasattr(win, "import_product")

@@ -397,11 +397,13 @@ def test_the_search_field_of_production_filters_what_is_in_view(app, win):
     assert box.text() == "" and win.browser.query == ""
 
 
-def test_the_frame_padding_of_the_project_is_what_houdini_writes(tmp_path):
-    # Settings > General > Frame padding reached nothing but a variable: the
-    # Houdini plugin always wrote four digits
+def test_houdini_writes_frames_on_its_own_four_digits(tmp_path):
+    # how many digits a frame takes is the software's business: ESCALE has
+    # no frame padding setting (it had one for a while: issue #36)
     import sys
 
+    from escale.core import variables
+    from escale.core.config import Config
     from escale.core.plugin_store import repo_catalog
 
     sys.path.insert(0, str(repo_catalog() / "houdini" / "houdini" / "python"))
@@ -409,13 +411,11 @@ def test_the_frame_padding_of_the_project_is_what_houdini_writes(tmp_path):
 
     project = Project.create(tmp_path / "PAD", "Pad", "PAD")
     shot = Shot.create(project, 10, 10)
-    assert library.frame_token(shot) == "$F4"
     assert library.write_name(shot, "bgeoFX", "bgeo.sc", frames=True).endswith(".$F4.bgeo.sc")
-    assert library.render_output(shot, "beauty")["name"].endswith(".$F4.exr")
-    project.config["frame_padding"] = 5
-    assert library.frame_token(shot) == "$F5"
-    assert library.write_name(shot, "bgeoFX", "bgeo.sc", frames=True).endswith(".$F5.bgeo.sc")
     assert library.write_name(shot, "usdFX", "usd", frames=True).endswith("_usdFX.usd")
-    assert library.render_output(shot, "beauty")["name"].endswith(".$F5.exr")
-    project.config["frame_padding"] = "many"           # a file edited by hand
-    assert library.frame_token(shot) == "$F4"
+    assert library.render_output(shot, "beauty")["name"].endswith(".$F4.exr")
+    project.config["frame_padding"] = 5                # an older project's file: ignored
+    assert library.render_output(shot, "beauty")["name"].endswith(".$F4.exr")
+    assert "frame_padding" not in Config.get_default_config()
+    assert "FRAME_PADDING" not in variables.collect(project)
+

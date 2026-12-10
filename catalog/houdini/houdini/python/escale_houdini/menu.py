@@ -85,6 +85,7 @@ def where() -> list:
     lines = library.where_lines(scene_path())
     if not scene_path():
         lines = ["ESCALE - this scene has never been saved. " + library.NOT_SET]
+    lines = lines + [library.versions_line()]
     _say("\n".join(lines))
     return lines
 

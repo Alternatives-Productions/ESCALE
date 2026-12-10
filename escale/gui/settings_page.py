@@ -164,7 +164,6 @@ class SettingsPage(QWidget):
             "w": str(w), "h": str(h),
             "color": str(cfg.get("colorspace", "ACEScg")),
             "vpad": int(cfg.get("versioning", {}).get("padding", 4)),
-            "fpad": int(cfg.get("frame_padding", 4)),
             "start": str(cfg.get("start_frame", 1001)),
         }
         self._naming = {
@@ -338,11 +337,6 @@ class SettingsPage(QWidget):
         vpad.changed.connect(lambda v: self._set_pad("vpad", v))
         self._vpad_hint = label("", "faint small")
         grid.addWidget(self._pad_box("Version padding", vpad, self._vpad_hint), 1)
-        fpad = PillRow([(str(n), str(n), None) for n in (3, 4, 5, 6)],
-                       str(g["fpad"]), mono=True)
-        fpad.changed.connect(lambda v: self._set_pad("fpad", v))
-        self._fpad_hint = label("", "faint small")
-        grid.addWidget(self._pad_box("Frame padding", fpad, self._fpad_hint), 1)
         start = line_edit(text=g["start"], mono=True)
         start.textChanged.connect(lambda t: g.update(start=t))
         grid.addWidget(_field("Start frame", start), 1)
@@ -373,7 +367,6 @@ class SettingsPage(QWidget):
     def _sync_pad_hints(self) -> None:
         g = self._general
         self._vpad_hint.setText(f"v{12:0{g['vpad']}d} · old-style files only (work files and publishes are v01.001)")
-        self._fpad_hint.setText(f"frame.{1:0{g['fpad']}d}.exr")
 
     def _wrap(self, lay) -> QWidget:
         host = QWidget()

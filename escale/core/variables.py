@@ -77,9 +77,19 @@ def builtin_project_variables(project) -> list[Variable]:
                  "Prefix used in every asset name"),
         Variable("PROJECT_ROOT", str(project.root), "project", "Root folder on disk",
                  editable=False),
+        Variable("ESC_PROJECT", str(project.root), "project",
+                 "The project's folder on THIS machine — type $ESC_PROJECT/... in a "
+                 "path and it works on every computer, in every software",
+                 editable=False),
+        Variable("ESC_PROJECT_LOCAL", _local_root(project), "project",
+                 "The local project's folder — empty as long as the project has "
+                 "no local copy", editable=False),
         Variable("ESCALE_PROJECT", str(project.root), "project",
-                 "Project root on THIS machine — paths stored as $ESCALE_PROJECT/... "
-                 "work on every computer (DERIVE graphs)", editable=False),
+                 "The same folder as $ESC_PROJECT, under the name the paths already "
+                 "stored in scenes and DERIVE graphs use", editable=False),
+        Variable("OCIO", _ocio(project), "project",
+                 "The colour configuration in use (Settings > Project > Colour) — "
+                 "empty when each software keeps its own", editable=False),
         Variable("FPS", str(cfg.get("fps", 24)), "project", "Frame rate"),
         Variable("RES_W", str(w), "project", "Output width"),
         Variable("RES_H", str(h), "project", "Output height"),
@@ -88,9 +98,34 @@ def builtin_project_variables(project) -> list[Variable]:
         Variable("START_FRAME", str(cfg.get("start_frame", 1001)), "project",
                  "Default first frame for shots"),
         Variable("VERSION_PADDING", str(pad), "project", "Digits in version numbers"),
-        Variable("FRAME_PADDING", str(cfg.get("frame_padding", 4)), "project",
-                 "Digits in frame numbers"),
     ]
+
+
+def _local_root(project) -> str:
+    from escale.core import context as core_context
+
+    return core_context.local_root(project)
+
+
+def _ocio(project) -> str:
+    """The colour configuration the project sends to a software (its file,
+    or the name of a built-in one), empty when it sends none."""
+    try:
+        from escale.core import color as core_color
+
+        return str(core_color.environment(project).get(core_color.ENV_CONFIG, ""))
+    except Exception:                 # colour must never stop the variables
+        log.debug("colour configuration not read", exc_info=True)
+        return ""
+
+
+def computer_name() -> str:
+    """The name of this computer, as its system says it."""
+    import os
+    import socket
+
+    return (os.environ.get("COMPUTERNAME") or os.environ.get("HOSTNAME")
+            or socket.gethostname() or "")
 
 
 def derived_variables(project, templates: dict | None = None) -> list[Variable]:
@@ -138,6 +173,10 @@ def context_variables(context: dict | None) -> list[Variable]:
     add("SEQ", ctx.get("seq"), "Sequence number (padded)")
     add("SHOT", ctx.get("shot"), "Shot number (padded)")
     add("SHOTNAME", ctx.get("shotname"), "Shot (shXXXX)")
+    add("ESC_ASSET", ctx.get("asset_path"),
+        "The folder of the open asset — empty in a shot's scene")
+    add("ESC_SHOT", ctx.get("shot_path"),
+        "The folder of the open shot — empty in an asset's scene")
     add("ENTITY", ctx.get("entity"), "Full entity name")
     add("ENTITY_FOLDER", ctx.get("entity_folder"), "Entity folder path")
     add("EXT", ctx.get("ext"), "File extension")
@@ -150,7 +189,9 @@ def context_variables(context: dict | None) -> list[Variable]:
 def user_variables(user_settings: dict | None) -> list[Variable]:
     """User-scope variables from the per-user settings mapping."""
     us = user_settings or {}
-    out = [Variable("USER", str(us.get("login", "")), "user", "Logged-in artist")]
+    out = [Variable("USER", str(us.get("login", "")), "user", "Logged-in artist"),
+           Variable("COMPUTERNAME", computer_name(), "user", "Name of this computer",
+                    editable=False)]
     dcc = us.get("dcc", {}) if isinstance(us.get("dcc"), dict) else {}
     labels = {
         "houdini": "HOUDINI_PATH",
@@ -297,7 +338,7 @@ ENV_PREFIX = "ESCALE_"
 # the built-in variables a software receives, as ESCALE_<KEY>. (The project's
 # name and folder are already ESCALE_PROJECT_NAME / ESCALE_PROJECT.)
 EXPORTED = ("PROJECT_ABBR", "FPS", "RES_W", "RES_H", "COLORSPACE", "START_FRAME",
-            "VERSION_PADDING", "FRAME_PADDING", "USER")
+            "VERSION_PADDING", "USER")
 
 # search paths: a created variable of that name is ADDED to the software's
 # own. The value is what stands for "the default places" in that software's
@@ -318,7 +359,11 @@ RESERVED_ENV = frozenset({
     "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME",
     "HFS", "HH", "HB", "HIP", "HIPNAME", "HIPFILE", "JOB",
     "MAYA_LOCATION", "NUKE_TEMP_DIR",
+    "COMPUTERNAME", "HOSTNAME",
 })
+
+# the short names set by ESCALE under their own name (core/context.py)
+SHORT_ENV = ("ESC_PROJECT", "ESC_PROJECT_LOCAL", "ESC_ASSET", "ESC_SHOT")
 
 
 # the scene's context, as core/context.py names it in a software
@@ -334,7 +379,7 @@ def env_state(key: str) -> str:
     key = str(key)
     if key in PATH_LISTS:
         return "added"
-    if key in RESERVED_ENV or key.startswith(ENV_PREFIX):
+    if key in RESERVED_ENV or key.startswith(ENV_PREFIX) or key.startswith("ESC_"):
         return "reserved"
     return "sent"
 
@@ -349,6 +394,8 @@ def env_name(var: Variable) -> tuple[str, str]:
         return ("" if state == "reserved" else var.key), state
     if var.scope in ("project", "user") and var.key in EXPORTED:
         return ENV_PREFIX + var.key, "builtin"
+    if var.key in SHORT_ENV or (var.key == "OCIO" and var.scope == "project"):
+        return var.key, "builtin"            # under its own name
     if var.key in ("PROJECT_ROOT", "ESCALE_PROJECT"):
         return ENV_PREFIX + "PROJECT", "builtin"
     if var.key == "PROJECT" and var.scope == "project":
@@ -403,6 +450,14 @@ def environment(project=None, user_settings: dict | None = None, base=None) -> d
         var = table.get(key)
         if var is not None and var.scope in ("project", "user") and var.value not in (None, ""):
             out[ENV_PREFIX + key] = str(var.value)
+    if project is not None:
+        # the project's folder under its short name — and the local one,
+        # empty until a project has one (the asset's and the shot's come
+        # with the scene: core/context.py)
+        from pathlib import Path
+
+        out["ESC_PROJECT"] = Path(project.root).as_posix()
+        out["ESC_PROJECT_LOCAL"] = _local_root(project)
     created = []                              # the user's, then the project's (which wins)
     if user_settings:
         created += custom_variables(user_settings.get("variables"), "user")

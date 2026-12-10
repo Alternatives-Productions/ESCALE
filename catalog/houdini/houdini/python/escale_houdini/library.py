@@ -428,25 +428,20 @@ def task_ok(entity, task: str) -> bool:
     return convention.of(entity).valid_name(task)[0]
 
 
-def frame_token(entity) -> str:
-    """Houdini's frame token on the digits the project asks for (*Settings >
-    Project > General > Frame padding*): ``$F4`` unless the project says
-    otherwise. Reading the frames back never depends on it: the digits are
-    read from the files themselves (`_sequence_of`)."""
-    project = getattr(entity, "project", entity)
-    try:
-        digits = int((getattr(project, "config", None) or {}).get("frame_padding", 4))
-    except (TypeError, ValueError):
-        digits = 4
-    return f"$F{digits}" if 1 <= digits <= 9 else "$F4"
+# Houdini's frame token in the names ESCALE proposes. Four digits, always:
+# how many digits a frame takes is the software's own business (change the
+# token in the node's path for another count), not a setting of ESCALE.
+# Reading the frames back never depends on it: the digits are read from the
+# files themselves (`_sequence_of`).
+FRAME_TOKEN = "$F4"
 
 
 def write_name(entity, product: str, ext: str, frames: bool = False) -> str:
     """The working file name of a write: ``<entity>_<product>.<ext>``, with
-    Houdini's frame token (``$F4``, or the project's frame padding) before
+    Houdini's frame token (``$F4``) before
     the extension when there is one file per frame. The publish gives it
     its version."""
-    frame = f".{frame_token(entity)}" if frames and ext in PER_FRAME else ""
+    frame = f".{FRAME_TOKEN}" if frames and ext in PER_FRAME else ""
     return f"{export_stem(entity, product)}{frame}.{ext}"
 
 
@@ -462,7 +457,7 @@ def render_output(entity, identifier: str, render_type: str = "",
                   extension: str = "exr") -> dict:
     """Where the next render of *identifier* goes and what its frames are
     called, by the project's naming convention — with Houdini's frame token
-    (``$F4``, or the project's frame padding) as the frame. ``{"version", "folder", "name", "path"}``; nothing is made."""
+    (``$F4``) as the frame. ``{"version", "folder", "name", "path"}``; nothing is made."""
     from escale.core import media
     from escale.core.exceptions import EscaleError
 
@@ -470,7 +465,7 @@ def render_output(entity, identifier: str, render_type: str = "",
         raise LibraryError("This needs ESCALE 0.5.3 or later")
     try:
         return media.render_output(entity, identifier, render_type, extension,
-                                   frame=frame_token(entity))
+                                   frame=FRAME_TOKEN)
     except EscaleError as exc:
         raise LibraryError(str(exc)) from exc
 
@@ -585,6 +580,31 @@ def where_lines(scene_path="") -> list[str]:
         lines.append(f"  Version     {here['version'] or '- (not a versioned scene name)'}")
     lines.append(f"  Scene       {name}")
     return lines
+
+
+def versions_line() -> str:
+    """Which ESCALE and which Houdini plugin this Houdini is running — the
+    last line of *Where am I?*. The plugin Houdini runs is a copy made when
+    it was downloaded: when something looks unchanged after an update, this
+    line says whether the update reached Houdini."""
+    import re
+
+    try:
+        import escale
+        app = str(getattr(escale, "__version__", "") or "unknown")
+    except Exception:
+        app = "unknown"
+    plugin = "unknown"
+    try:
+        manifest = Path(__file__).resolve().parents[3] / "plugin.yaml"
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            found = re.match(r"\s*version\s*:\s*['\"]?([0-9][^'\"\s#]*)", line)
+            if found:
+                plugin = found.group(1)
+                break
+    except OSError:
+        pass
+    return f"  Running     ESCALE {app} - Houdini plugin {plugin}"
 
 
 def departments_for(entity) -> list:
