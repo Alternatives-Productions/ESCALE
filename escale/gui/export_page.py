@@ -37,6 +37,7 @@ from escale.gui.widgets import (
     fold,
     right_panels,
     Avatar,
+    breakable,
     btn,
     ChipRow,
     clear_layout,
@@ -57,6 +58,7 @@ from escale.gui.widgets import (
     PathBar,
     PathLine,
     PublishedTag,
+    page_scroll,
     swap_widget,
     Tag,
     UserCell,
@@ -241,9 +243,7 @@ class ExportPage(ListKeys, QWidget):
         ch.setContentsMargins(0, 0, 0, 0)
         self.pathbar.add_right(self._chips_host)
         main.addWidget(self.pathbar)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll = page_scroll()
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)      # the page takes the keys
         main.addWidget(self.scroll, 1)
         # the page's own actions, in view: nothing lives only in a right-click
@@ -693,8 +693,9 @@ class ExportPage(ListKeys, QWidget):
         head.setSpacing(4)
         head.addWidget(label("TEXTURE SETS" if product.textures else "PUBLISHED PRODUCT",
                              "insp-kind"))
-        t = label(product.name, "insp-title-mono")
+        t = label(breakable(product.name), "insp-title-mono")   # a long name folds
         t.setWordWrap(True)
+        t.setToolTip(product.name)
         head.addWidget(t)
         tags = QHBoxLayout()
         tags.setSpacing(8)

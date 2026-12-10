@@ -12,7 +12,6 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -33,6 +32,7 @@ from escale.gui.widgets import (
     clear_layout,
     label,
     PathBar,
+    page_scroll,
     swap_widget,
 )
 
@@ -145,9 +145,7 @@ class SettingsPage(QWidget):
         self._nav.setContentsMargins(12, 14, 12, 14)
         self._nav.setSpacing(14)
         body.addWidget(nav_host)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll = page_scroll()
         self.scroll.verticalScrollBar().valueChanged.connect(self._spy)
         body.addWidget(self.scroll, 1)
         lay.addLayout(body, 1)

@@ -21,6 +21,7 @@ from qtpy.QtWidgets import (
     QLayout,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -507,19 +508,33 @@ def swap_widget(scroll, widget: QWidget, key=None) -> None:
     jumping back to the top each time lost the user's place. *key* names the
     view; a different key (another folder level, another asset) starts at
     the top."""
-    bar = scroll.verticalScrollBar()
-    keep = bar.value() if getattr(scroll, "_swap_key", _UNSET) == key else 0
+    same = getattr(scroll, "_swap_key", _UNSET) == key
+    bars = (scroll.verticalScrollBar(), scroll.horizontalScrollBar())
+    keeps = [bar.value() if same else 0 for bar in bars]
     scroll._swap_key = key
     old = scroll.takeWidget()
     if old is not None:
         old.setParent(None)
         old.deleteLater()
     scroll.setWidget(widget)
-    if keep:
-        # the new content is not laid out yet: hold the range open so the
-        # value sticks; Qt clamps it when the real height is known
-        bar.setMaximum(max(bar.maximum(), keep))
-        bar.setValue(keep)
+    for bar, keep in zip(bars, keeps):
+        if keep:
+            # the new content is not laid out yet: hold the range open so the
+            # value sticks; Qt clamps it when the real size is known
+            bar.setMaximum(max(bar.maximum(), keep))
+            bar.setValue(keep)
+
+
+def page_scroll() -> QScrollArea:
+    """The scroll area of a page's main column. Its content takes the width
+    there is; what cannot be made that narrow — a table down to the columns
+    it never folds, a row of fields — is reached with a bar at the bottom
+    instead of being cut at the panel beside it (a small window, a display
+    scaled to 200 %). The side panels do not use it: what they hold wraps."""
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    return scroll
 
 
 def clear_layout(layout) -> None:
@@ -1837,7 +1852,12 @@ class ListKeys:
 
         def bring() -> None:
             try:
+                # up and down only: Qt would also centre a row wider than
+                # the view, and a page scrolled sideways jumped at each key
+                side = scroll.horizontalScrollBar()
+                x = side.value()
                 scroll.ensureWidgetVisible(row, 0, 24)
+                side.setValue(x)
             except RuntimeError:           # rebuilt meanwhile
                 pass
 

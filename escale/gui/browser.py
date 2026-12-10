@@ -26,7 +26,6 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
-    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -62,6 +61,7 @@ from escale.gui.widgets import (
     fmt_bytes,
     label,
     mark_selected,
+    page_scroll,
     rel_time,
     status_menu,
     swap_widget,
@@ -90,11 +90,14 @@ def _global_pos(event):
 
 
 # ---------------------------------------------------------------------------
-# Tables (list views): (title, fixed width or -1 = stretch, min table width)
+# Tables (list views): (title, fixed width or -1 = stretch)
 # ---------------------------------------------------------------------------
 
-# scene files — Date/Size fold first, then Modified by (the handoff's
-# container queries). Files carry no status: their task does.
+# A table always has all its columns, each at a width it can be read at.
+# When the page is narrower than that (a small window, a display scaled to
+# 200 %), the page scrolls sideways (`widgets.page_scroll`): a column is
+# never hidden, never cut at the panel beside the table.
+# scene files. Files carry no status: their task does.
 # dates carry the hour: several versions land on the same day
 DATE_FMT = "%Y-%m-%d %H:%M"   # the exact date: tooltips and the details panel
 DATE_W = 108            # the Date column ("3 months ago"), header and rows alike
@@ -107,14 +110,15 @@ def _when(date) -> QLabel:
     if isinstance(date, datetime) or date is None:
         return when_label(date, "dim")
     return label(str(date), "dim")
-_COLS = [("Version", 72, 0), ("Modified by", -1, 520),
-         ("Date", DATE_W, 760), ("Size", 70, 760)]
+_COLS = [("Version", 72), ("Modified by", -1), ("Date", DATE_W), ("Size", 70)]
 NAME_MIN = 160          # the name column can be dragged wider, never narrower
+NAME_LEAST = 120        # what the name column keeps, left alone, before the page scrolls sideways
+USER_MIN = 84           # the least of Modified by (a face and a short login), title and rows alike
 # departments and tasks
 VERSIONS_W = 150        # "12 · latest v01.012"
 STATUS_W = 158          # the longest status ("Waiting For Approval") and its arrow
-_FOLDER_COLS = [("Status", STATUS_W, 520), ("Versions", VERSIONS_W, 0), ("Modified by", -1, 520),
-                ("Date", DATE_W, 760)]
+_FOLDER_COLS = [("Status", STATUS_W), ("Versions", VERSIONS_W), ("Modified by", -1),
+                ("Date", DATE_W)]
 
 
 class FileRow(DragOut, HoverMore, QFrame):
@@ -163,7 +167,7 @@ class FileRow(DragOut, HoverMore, QFrame):
         self._name_host = host
         lay.addWidget(host, 22)
 
-        self._cols: list[QWidget] = []
+        self._cols: list[QWidget] = []     # the cells, one under each column of the table
         if tree:
             # under Status a file has no status of its own: the place holds
             # its LATEST tag, which leaves the name its whole column
@@ -185,6 +189,7 @@ class FileRow(DragOut, HoverMore, QFrame):
         self._cols.append(ver)
 
         userw = UserCell(user)
+        userw.setMinimumWidth(USER_MIN)
         lay.addWidget(userw, 11)
         self._cols.append(userw)
 
@@ -201,10 +206,6 @@ class FileRow(DragOut, HoverMore, QFrame):
             self._cols.append(size)
         self.add_more(lay, "Open, save a version, the plugins' actions, open the folder")
         self._sync()
-
-    def set_columns_visible(self, flags: list[bool]) -> None:
-        for widget, on in zip(self._cols, flags):
-            widget.setVisible(on)
 
     def set_name_width(self, px: int) -> None:
         self._name_host.setMinimumWidth(px)
@@ -329,7 +330,7 @@ class GroupRow(HoverMore, QFrame):
         self._name_host = host
         lay.addWidget(host, 22)
 
-        self._cols: list[QWidget] = []
+        self._cols: list[QWidget] = []     # the cells, one under each column of the table
         if tree:
             blank = QWidget()
             blank.setFixedWidth(STATUS_W)
@@ -344,6 +345,7 @@ class GroupRow(HoverMore, QFrame):
         self._cols.append(ver)
 
         userw = UserCell(user)
+        userw.setMinimumWidth(USER_MIN)
         lay.addWidget(userw, 11)
         self._cols.append(userw)
 
@@ -360,10 +362,6 @@ class GroupRow(HoverMore, QFrame):
             self._cols.append(size)
         self.add_more(lay, "Save a version, the plugins' actions, open the folder")
         self._sync()
-
-    def set_columns_visible(self, flags: list[bool]) -> None:
-        for widget, on in zip(self._cols, flags):
-            widget.setVisible(on)
 
     def set_name_width(self, px: int) -> None:
         self._name_host.setMinimumWidth(px)
@@ -405,14 +403,15 @@ class GroupRow(HoverMore, QFrame):
 
 
 class FileTable(QFrame):
-    """Rounded table with a header, responsive column hiding and a draggable
-    name column (the grip after NAME; ``name_resized`` reports the width)."""
+    """Rounded table with a header and a draggable name column (the grip
+    after NAME; ``name_resized`` reports the width). It is never narrower
+    than its columns: NAME at NAME_LEAST (or where it was dragged), the
+    others at their own width — a page too narrow for it scrolls sideways."""
 
     name_resized = Signal(int)
 
     def __init__(self, cols=_COLS, name_width: int | None = None, parent=None):
         super().__init__(parent)
-        self._cols = cols
         self._name_width = name_width
         self.setStyleSheet(
             f"FileTable {{ background: {theme.PANEL}; border: 1px solid {theme.LINE};"
@@ -421,7 +420,6 @@ class FileTable(QFrame):
         self._lay.setContentsMargins(0, 0, 0, 0)
         self._lay.setSpacing(0)
         self.rows: list[FileRow] = []
-        self._header_cols: list[QWidget] = []
 
         head = QWidget()
         head.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -433,25 +431,25 @@ class FileTable(QFrame):
         hl.setContentsMargins(16, 0, 16, 0)
         hl.setSpacing(12)
         name_h = label("NAME", "sec-title")
+        name_h.setMinimumWidth(name_width or NAME_LEAST)
         self._name_head = name_h
         hl.addWidget(name_h, 22)
         self._grip = ColumnGrip(name_width or NAME_MIN, NAME_MIN)
         self._grip.resized.connect(self._on_name_resized)
         hl.addWidget(self._grip)
-        for text, width, _min in cols:
+        for text, width in cols:
             col = label(text.upper(), "sec-title")
             if width > 0:
                 col.setFixedWidth(width)
             else:
                 col.setSizePolicy(QSizePolicy.Policy.Expanding,
                                   QSizePolicy.Policy.Preferred)
+                col.setMinimumWidth(USER_MIN)        # as the cells under it
                 hl.addWidget(col, 11)
-                self._header_cols.append(col)
                 continue
             if text == "Size":
                 col.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             hl.addWidget(col)
-            self._header_cols.append(col)
         hl.addWidget(more_spacer())          # above the rows' "…" buttons
         self._lay.addWidget(head)
 
@@ -471,19 +469,8 @@ class FileTable(QFrame):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if self._name_width:
-            self._name_head.setMinimumWidth(self._name_width)
-        else:
+        if not self._name_width:
             self._grip.set_current(self._name_head.width())
-
-    def resizeEvent(self, event) -> None:
-        w = self.width()
-        flags = [w >= min_w for _t, _w, min_w in self._cols]
-        for row in self.rows:
-            row.set_columns_visible(flags)
-        for col, on in zip(self._header_cols, flags):
-            col.setVisible(on)
-        super().resizeEvent(event)
 
 
 class FolderLine(HoverMore, QFrame):
@@ -533,7 +520,7 @@ class FolderLine(HoverMore, QFrame):
         self._name_host = host
         lay.addWidget(host, 22)
 
-        self._cols: list[QWidget] = []
+        self._cols: list[QWidget] = []     # the cells, one under each column of the table
         stat = QWidget()
         sl = QHBoxLayout(stat)
         sl.setContentsMargins(0, 0, 0, 0)
@@ -549,6 +536,7 @@ class FolderLine(HoverMore, QFrame):
         self._cols.append(ver)
 
         userw = UserCell(user)
+        userw.setMinimumWidth(USER_MIN)
         lay.addWidget(userw, 11)
         self._cols.append(userw)
 
@@ -558,10 +546,6 @@ class FolderLine(HoverMore, QFrame):
         self._cols.append(date)
         self.add_more(lay, "Open, add a task, change the status, open the folder")
         self._sync()
-
-    def set_columns_visible(self, flags: list[bool]) -> None:
-        for widget, on in zip(self._cols, flags):
-            widget.setVisible(on)
 
     def set_name_width(self, px: int) -> None:
         self._name_host.setMinimumWidth(px)
@@ -736,9 +720,7 @@ class BrowserPage(ListKeys, QWidget):
         save.clicked.connect(self.save_requested.emit)
         self.pathbar.add_right(save)
 
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll = page_scroll()
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)     # the page takes the keys
         lay.addWidget(self.scroll, 1)
 

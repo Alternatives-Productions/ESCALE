@@ -38,7 +38,8 @@ from escale.gui import icons, theme
 from escale.gui.dialogs import Modal, line_edit
 from escale.gui.widgets import (ChipRow, ClampLabel, ElidedLabel, FlowGridLayout,
                                 IconButton, KVRow, ListKeys, PathBar, Switch, Tag, btn,
-                                clear_layout, edge, label, right_panels, swap_widget)
+                                clear_layout, edge, label, page_scroll, right_panels,
+                                swap_widget)
 
 log = logging.getLogger(__name__)
 
@@ -295,10 +296,8 @@ class PluginsPage(ListKeys, QWidget):
         self.keys_reset()                    # the cards, for the keyboard (ListKeys)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setProperty("ring", "off")      # the selected card shows the keyboard
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
+        self.scroll = page_scroll()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)      # the page takes the keys
         lay.addWidget(self.scroll, 1)
         outer.addWidget(main, 1)

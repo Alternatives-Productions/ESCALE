@@ -40,6 +40,7 @@ from escale.gui.widgets import (
     right_panels,
     edge,
     Avatar,
+    breakable,
     btn,
     ChipRow,
     clear_layout,
@@ -57,6 +58,7 @@ from escale.gui.widgets import (
     LatestTag,
     PathBar,
     PathLine,
+    page_scroll,
     swap_widget,
     Tag,
     UserCell,
@@ -290,9 +292,7 @@ class MediaPage(ListKeys, QWidget):
         ch.setContentsMargins(0, 0, 0, 0)
         self.pathbar.add_right(self._chips_host)
         main.addWidget(self.pathbar)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll = page_scroll()
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)      # the page takes the keys
         main.addWidget(self.scroll, 1)
         # the page's own actions, in view: nothing lives only in a right-click
@@ -876,8 +876,9 @@ class MediaPage(ListKeys, QWidget):
         head.setContentsMargins(18, 16 if self._thumb_wrap is not None else 22, 18, 6)
         head.setSpacing(4)
         head.addWidget(label("MEDIA IDENTIFIER", "insp-kind"))
-        t = label(ident.name, "insp-title-mono")
+        t = label(breakable(ident.name), "insp-title-mono")   # a long name folds
         t.setWordWrap(True)
+        t.setToolTip(ident.name)
         head.addWidget(t)
         tags = QHBoxLayout()
         tags.setSpacing(8)
@@ -983,8 +984,11 @@ class MediaPage(ListKeys, QWidget):
         head.setContentsMargins(18, 16 if self._thumb_wrap is not None else 22, 18, 6)
         head.setSpacing(4)
         head.addWidget(label("OTHER MEDIA", "insp-kind"))
-        t = label(item.name, "insp-title-mono")
+        # a file name has no space to fold at: it pushed the panel's
+        # content wider than the panel, cut at the window's edge
+        t = label(breakable(item.name), "insp-title-mono")
         t.setWordWrap(True)
+        t.setToolTip(item.name)
         head.addWidget(t)
         hint = label("Not under an identifier, so it has no version of its own. "
                      "Drop it on an identifier to publish it as a version.",
