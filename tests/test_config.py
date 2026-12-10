@@ -30,12 +30,11 @@ def sample_config():
         },
         "tasks": {"default": ["main", "secondary"]},
         "asset_categories": ["char", "prop", "env", "clus", "lib"],
-        "shot_increment": 10,
         "folder_hierarchy": [
             "00_pipeline", "02_preproduction",
             "03_production", "04_ressources", "05_deliverables", "06_environment",
         ],
-        "versioning": {"padding": 4, "prefix": "v"},
+        "versioning": {"padding": 4},
     }
 
 
@@ -58,7 +57,14 @@ class TestGetDefaultConfig:
     def test_has_versioning(self):
         config = Config.get_default_config()
         assert config["versioning"]["padding"] == 4
-        assert config["versioning"]["prefix"] == "v"
+
+    def test_writes_no_key_that_nothing_reads(self):
+        """A new project's file holds only what the code reads: a key
+        nothing reads looked like a setting and changed nothing."""
+        config = Config.get_default_config()
+        for gone in ("shot_increment", "dcc", "texture", "render_identifiers"):
+            assert gone not in config
+        assert config["versioning"] == {"padding": 4}
 
 
 class TestSaveAndLoad:

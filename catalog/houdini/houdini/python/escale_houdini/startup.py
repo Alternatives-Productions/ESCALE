@@ -102,9 +102,10 @@ def load_nodes(may_build: bool) -> bool:
 
 def sync_project(event_type=None) -> None:
     """Put the open scene's **context** in the environment: the project
-    (``$ESCALE_PROJECT``) and, when the scene is inside an asset or shot,
-    which one, its department and task (``$ESCALE_ENTITY``,
-    ``$ESCALE_DEPARTMENT``… — see ``escale/core/context.py``). Called at
+    (``$ESC_PROJECT``) and, when the scene is inside an asset or shot,
+    its folder (``$ESC_ASSET`` or ``$ESC_SHOT``), which one it is, its
+    department and task (``$ESCALE_ENTITY``, ``$ESCALE_DEPARTMENT``… —
+    see ``escale/core/context.py``). Called at
     start-up and after every scene load, so a scene opened by hand has the
     same context as one opened from ESCALE."""
     import hou
@@ -137,8 +138,12 @@ def sync_project(event_type=None) -> None:
     values.update(_pipeline_variables(root))
     load_hda_dirs(root)
     changed = []
+    short = getattr(core_context, "SHORT_VARIABLES", ())
     for name, value in values.items():
-        if (hou.getenv(name) or "") != value:
+        current = hou.getenv(name)
+        # a short name ($ESC_SHOT…) is set even when empty: typed in a
+        # path, it must read as nothing, not as an unknown variable
+        if (current or "") != value or (current is None and name in short):
             hou.putenv(name, value)
             os.environ[name] = value
             changed.append(name)

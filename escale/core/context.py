@@ -11,10 +11,25 @@ database: no state file, nothing to keep in step) and :func:`environment`
 spells it as environment variables every DCC plugin hands to the software
 it starts:
 
+The four an artist types in a path — short, the same in every software:
+
+======================  ================================================
+``ESC_PROJECT``         ``/mnt/projects/ADEPT`` — the project's folder
+``ESC_PROJECT_LOCAL``   the local project's folder — **empty** as long as
+                        the project has none (kept for the local / master
+                        project to come)
+``ESC_ASSET``           the folder of the open asset (empty in a shot)
+``ESC_SHOT``            the folder of the open shot (empty in an asset)
+======================  ================================================
+
+And what the ESCALE tools read (nodes, menus — longer names, more detail):
+
 ====================  ==================================================
 variable              example
 ====================  ==================================================
-``ESCALE_PROJECT``    ``/mnt/projects/ADEPT`` — the project folder
+``ESCALE_PROJECT``    ``/mnt/projects/ADEPT`` — the same as ``ESC_PROJECT``
+                      (the name the paths already stored in scenes and
+                      DERIVE graphs use: it stays)
 ``ESCALE_PROJECT_NAME``  ``ADEPT``
 ``ESCALE_KIND``       ``asset`` or ``shot``
 ``ESCALE_ENTITY``     ``ADP_char_spaceMarine`` — the asset's or shot's name
@@ -43,6 +58,21 @@ from escale.core.entity import Asset, Shot, is_asset
 PREFIX = "ESCALE_"
 VARIABLES = ("PROJECT", "PROJECT_NAME", "KIND", "ENTITY", "ENTITY_ID", "ENTITY_PATH",
              "CATEGORY", "SEQUENCE", "DEPARTMENT", "TASK", "VERSION")
+# the short names an artist types in a path, whole (no prefix added)
+PROJECT_VAR = "ESC_PROJECT"
+LOCAL_VAR = "ESC_PROJECT_LOCAL"
+ASSET_VAR = "ESC_ASSET"
+SHOT_VAR = "ESC_SHOT"
+SHORT_VARIABLES = (PROJECT_VAR, LOCAL_VAR, ASSET_VAR, SHOT_VAR)
+
+
+def local_root(project) -> str:
+    """The folder of the project's **local** copy, forward slashes — empty
+    when it has none. No project has one yet: the variable is there so that
+    a path written with ``$ESC_PROJECT_LOCAL`` today is right the day local
+    projects exist."""
+    root = getattr(project, "local_root", None)
+    return Path(root).as_posix() if root else ""
 
 
 @dataclass
@@ -197,11 +227,39 @@ def environment(path=None, project=None, context: Context | None = None) -> dict
             env["TASK"] = ctx.task
         if ctx.version:
             env["VERSION"] = ctx.version
-    return {PREFIX + key: value for key, value in env.items()}
+    out = {PREFIX + key: value for key, value in env.items()}
+    # the short names: always the four, empty when they do not apply — a
+    # path typed with $ESC_SHOT in an asset's scene must not keep the last
+    # shot's folder
+    entity_path = Path(ctx.entity.path).as_posix() if ctx.entity is not None else ""
+    out[PROJECT_VAR] = env["PROJECT"]
+    out[LOCAL_VAR] = local_root(ctx.project)
+    out[ASSET_VAR] = entity_path if ctx.entity is not None and ctx.kind == "asset" else ""
+    out[SHOT_VAR] = entity_path if ctx.entity is not None and ctx.kind == "shot" else ""
+    return out
 
 
 def cleared() -> dict:
     """Every context variable set to empty — to wipe the context of a scene
     before setting the next one's (a variable left from the previous scene
     would point the tools at the wrong asset)."""
-    return {PREFIX + key: "" for key in VARIABLES}
+    return {**{PREFIX + key: "" for key in VARIABLES},
+            **{name: "" for name in SHORT_VARIABLES}}
+
+
+def software_environment(path=None, project=None, user_settings: dict | None = None,
+                         base=None) -> dict:
+    """Everything a software started on *path* receives, whatever the
+    software: the variables of the Variables page (`variables.environment`
+    — the pipeline's, yours, the colour configuration's ``OCIO``) and the
+    scene's context (:func:`environment`). A DCC plugin adds what is its
+    own (Houdini: the HDA folders)."""
+    from escale.core import variables as core_variables
+
+    ctx = context_of(path, project) if path is not None else None
+    if ctx is not None and project is None:
+        project = ctx.project
+    out = dict(core_variables.environment(project, user_settings, base=base))
+    if ctx is not None or project is not None:
+        out.update(environment(project=project, context=ctx))
+    return out

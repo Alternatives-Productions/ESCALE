@@ -8,6 +8,8 @@ override any template under the ``naming_templates`` key of
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from escale.core import variables as _vars
 from escale.core.config import (
     ASSETS_DIR,
@@ -170,6 +172,13 @@ def example_context(project) -> dict:
                           f"{folder_name(project.config, 'assets')}/"
                           f"{project.config.get('asset_category_folders', {}).get('char', 'character')}/{entity}"
                           if project else f"{PRODUCTION_DIR}/{ASSETS_DIR}/character/{entity}"),
+        "asset_path": (f"{Path(project.root).as_posix()}/{folder_name(project.config, 'production')}/"
+                       f"{folder_name(project.config, 'assets')}/"
+                       f"{project.config.get('asset_category_folders', {}).get('char', 'character')}"
+                       f"/{entity}" if project else ""),
+        "shot_path": (f"{Path(project.root).as_posix()}/{folder_name(project.config, 'production')}/"
+                      f"{folder_name(project.config, 'shots')}/sq0010/sq0010_sh0020"
+                      if project else ""),
         "ext": "hip",
         "product": "usdModeling",
         "aov": "beauty",

@@ -31,6 +31,11 @@ def test_a_scene_knows_its_asset_department_and_task(tmp_path):
         "ESCALE_DEPARTMENT": "modeling",
         "ESCALE_TASK": "main",
         "ESCALE_VERSION": "v01.001",
+        # the short names, typed in a path
+        "ESC_PROJECT": project.root.as_posix(),
+        "ESC_PROJECT_LOCAL": "",                    # no local project yet
+        "ESC_ASSET": marine.path.as_posix(),
+        "ESC_SHOT": "",                             # an asset's scene: no shot
     }
     assert all("\\" not in v for v in env.values())
 
@@ -50,12 +55,16 @@ def test_a_shot_scene_and_what_is_not_in_an_entity(tmp_path):
     assert "ESCALE_DEPARTMENT" not in context.environment(shot.path)
     # in the project but in no asset or shot: the project only
     loose = project.root / "04_ressources" / "sky.hdr"
-    assert set(context.environment(loose)) == {"ESCALE_PROJECT", "ESCALE_PROJECT_NAME"}
+    assert {k for k, v in context.environment(loose).items() if v} == \
+        {"ESCALE_PROJECT", "ESCALE_PROJECT_NAME", "ESC_PROJECT"}
+    # a shot's scene: its folder under $ESC_SHOT, nothing under $ESC_ASSET
+    assert env["ESC_SHOT"] == shot.path.as_posix() and env["ESC_ASSET"] == ""
     # outside any project: nothing
     assert context.environment(tmp_path / "elsewhere.hip") == {}
     assert context.context_of(tmp_path / "elsewhere.hip") is None
     assert set(context.cleared()) >= {"ESCALE_ENTITY", "ESCALE_TASK", "ESCALE_VERSION"}
     assert set(context.cleared().values()) == {""}
+    assert set(context.cleared()) >= {"ESC_PROJECT", "ESC_PROJECT_LOCAL", "ESC_ASSET", "ESC_SHOT"}
 
 
 def test_an_asset_filed_in_sub_folders_is_found(tmp_path):
@@ -86,3 +95,24 @@ def test_a_prism_scene_has_its_context_too(tmp_path):
     assert env["ESCALE_CATEGORY"] == "LOOKDEV/Stylized"
     shot_env = context.environment(shot_task)
     assert (shot_env["ESCALE_ENTITY"], shot_env["ESCALE_SEQUENCE"]) == ("sq01-sh010", "sq01")
+
+
+def test_every_software_gets_the_same_variables(tmp_path):
+    """One place builds what a software started on a scene receives —
+    Houdini's plugin and the softwares the system starts read the same."""
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    marine = Asset.create(project, "char", "spaceMarine")
+    scene = save_version(marine, "modeling", "main", ".hip")
+    project.config["variables"] = {"STUDIO_LUTS": "$ESC_PROJECT/luts"}
+    env = context.software_environment(scene, project, {"login": "me"}, base={})
+    assert env["ESC_PROJECT"] == project.root.as_posix()
+    assert env["ESC_ASSET"] == marine.path.as_posix() and env["ESC_SHOT"] == ""
+    assert env["ESC_PROJECT_LOCAL"] == ""
+    assert env["ESCALE_ENTITY"] == "ADP_char_spaceMarine"      # what the ESCALE nodes read
+    assert env["ESCALE_FPS"] == "24" and env["ESCALE_USER"] == "me"
+    assert env["STUDIO_LUTS"] == f"{project.root}/luts"         # $ESC_PROJECT works in a value
+    assert "COMPUTERNAME" not in env                            # the system's own, not sent
+    # no scene: the project's alone
+    bare = context.software_environment(None, project, {}, base={})
+    assert bare["ESC_PROJECT"] == project.root.as_posix()
+    assert bare["ESC_ASSET"] == "" and bare["ESC_SHOT"] == ""

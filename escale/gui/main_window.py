@@ -245,7 +245,6 @@ class MainWindow(QMainWindow):
 
         self.export_page = ExportPage(self)
         self.export_page.open_requested.connect(self.open_path)
-        self.export_page.import_requested.connect(self.import_product)
         self.export_page.product_create_requested.connect(self.create_product)
         self.export_page.product_custom_requested.connect(self.create_custom_product)
         self.export_page.publish_requested.connect(self.publish)
@@ -790,7 +789,35 @@ class MainWindow(QMainWindow):
             except Exception:  # a plugin's bug must never take the app down
                 log.exception("opener %s failed on %s", plugin_label, path)
         log.debug("open in system: %s", path)
+        self._hand_over_environment(path)
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _hand_over_environment(self, path: str) -> None:
+        """Give the software the system is about to start on *path* the
+        project's variables ($ESC_PROJECT, $ESC_ASSET or $ESC_SHOT, $OCIO,
+        the Variables page — `core.context.software_environment`). A
+        software with no plugin of its own is started by the system: it
+        inherits ESCALE's own environment, so that is where they are put.
+        Only for a file of a studio software; a software already running
+        keeps the environment it was started with."""
+        import os
+
+        from escale.core import context as core_context
+        from escale.core import filetypes
+
+        try:
+            if not Path(path).is_file() or not filetypes.detect(path).known:
+                return
+            env = core_context.software_environment(
+                path, self.pvm.project, self.user_settings)
+        except Exception:      # a variable must never keep a file from opening
+            log.debug("no environment for %s", path, exc_info=True)
+            return
+        for name, value in env.items():
+            if value == "":
+                os.environ.pop(name, None)       # Windows cannot hold an empty one
+            else:
+                os.environ[name] = str(value)
 
     def play_media(self, target) -> None:
         """Open a media file in the system player — a Path, or a MediaItem
@@ -915,9 +942,6 @@ class MainWindow(QMainWindow):
         self.toast(f"Published {ident} {version.text} · {len(items)} "
                    f"item{'s' if len(items) != 1 else ''} → renders/{ident}")
         self.render()
-
-    def import_product(self, product, info) -> None:
-        self.toast_info("Import lands with the DCC plugins — open the folder for now")
 
     def set_published(self, product, info, published: bool, undo: bool = True) -> None:
         """Export page (version menu, or the inspector's bottom-right
@@ -1382,7 +1406,6 @@ class MainWindow(QMainWindow):
             pass
         cfg["colorspace"] = general["color"]
         cfg.setdefault("versioning", {})["padding"] = int(general["vpad"])
-        cfg["frame_padding"] = int(general["fpad"])
         try:
             cfg["start_frame"] = int(general["start"])
         except ValueError:
@@ -1455,7 +1478,6 @@ class MainWindow(QMainWindow):
         "FPS": ("fps",),
         "COLORSPACE": ("colorspace",),
         "START_FRAME": ("start_frame",),
-        "FRAME_PADDING": ("frame_padding",),
     }
 
     def save_variable(self, var, value: str, desc: str) -> None:
@@ -1518,7 +1540,7 @@ class MainWindow(QMainWindow):
             core_user.save(self.user_settings)
 
     # the built-in variables that are numbers
-    _NUMBERS = ("FPS", "START_FRAME", "FRAME_PADDING")
+    _NUMBERS = ("FPS", "START_FRAME")
     # the built-in user variables that are a software's place on this machine;
     # a variable the artist CREATED under any name (HDA_PATH,
     # HOUDINI_OTLSCAN_PATH…) is theirs, and is kept as a variable
@@ -1533,7 +1555,7 @@ class MainWindow(QMainWindow):
             number = int(text) if whole or "." not in text else float(text)
         except ValueError:
             raise EscaleError(f"${key} must be a {'whole ' if whole else ''}number") from None
-        if number < least or (key in ("FPS", "FRAME_PADDING") and number <= 0):
+        if number < least or (key == "FPS" and number <= 0):
             raise EscaleError(f"${key} is too small")
         return number
 

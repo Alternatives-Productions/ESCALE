@@ -533,6 +533,18 @@ def test_the_menu_file_is_written_with_the_start_up_files(tmp_path):
     package.write_startup(tmp_path / "hpath")                     # repeatable
 
 
+def test_where_am_i_ends_with_what_is_running():
+    """The plugin Houdini runs is a copy: the last line of Where am I? says
+    which ESCALE and which Houdini plugin, so an update that did not reach
+    Houdini shows."""
+    import escale
+
+    line = library.versions_line()
+    manifest = (Path(library.__file__).resolve().parents[3] / "plugin.yaml").read_text()
+    plugin = line.rsplit(" ", 1)[-1]
+    assert f"ESCALE {escale.__version__}" in line and f"version: {plugin}" in manifest
+
+
 def test_where_am_i_says_the_scene_s_place(show, tmp_path):
     project, hero, shot = show
     from escale.core.versioning import save_version

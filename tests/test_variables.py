@@ -24,6 +24,9 @@ def test_builtin_project_variables(project):
     assert got["START_FRAME"].value == "1001"
     assert got["ESCALE_PROJECT"].value == str(project.root)
     assert got["ESCALE_PROJECT"].editable is False     # this machine's root, not a setting
+    assert got["ESC_PROJECT"].value == str(project.root) and not got["ESC_PROJECT"].editable
+    assert got["ESC_PROJECT_LOCAL"].value == ""         # no local project yet
+    assert got["OCIO"].value == ""                      # a new project sends no colour config
     assert all(v.scope == "project" for v in got.values())
 
 
@@ -110,6 +113,8 @@ def test_a_software_gets_the_pipeline_variables_and_the_ones_you_create(project)
     assert env["MY_TOOLS"] == "/tools"
     assert "EMPTY" not in env and "FPS" not in env           # never a bare $FPS or $USER
     assert not any(key in env for key in ("HOUDINI_PATH", "PROJECT", "USER"))
+    assert env["ESC_PROJECT"] == project.root.as_posix() and env["ESC_PROJECT_LOCAL"] == ""
+    assert "COMPUTERNAME" not in env                         # the system has its own
 
 
 def test_a_created_variable_never_takes_over_what_the_system_needs(project):
@@ -154,4 +159,9 @@ def test_each_variable_says_its_name_in_a_software(project):
     assert name["HOUDINI_OTLSCAN_PATH"] == ("HOUDINI_OTLSCAN_PATH", "added")
     assert name["PATH"] == ("", "reserved")
     assert name["HOUDINI_PATH"] == ("", "no")                # where Houdini is installed: ESCALE's own
+    assert name["ESC_PROJECT"] == ("ESC_PROJECT", "builtin")  # the short names: as they are typed
+    assert name["ESC_PROJECT_LOCAL"] == ("ESC_PROJECT_LOCAL", "builtin")
+    assert name["OCIO"] == ("OCIO", "builtin")
+    assert name["COMPUTERNAME"] == ("", "no") and table["COMPUTERNAME"].value
+    assert variables.env_state("ESC_SHOT") == "reserved"     # not a name to create by hand
     assert table["STUDIO_LUTS"].custom and not table["FPS"].custom

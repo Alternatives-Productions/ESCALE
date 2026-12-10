@@ -174,7 +174,7 @@ class VersionRow(DragOut, HoverMore, QFrame):
         who = UserCell(info.user or "")
         who.setFixedWidth(widths["BY"])
         lay.addWidget(who)
-        self.add_more(lay, "Open folder, import, set as publish, publish again")
+        self.add_more(lay, "Open folder, set as publish, publish again")
         self.pin_more(selected)
 
     def mousePressEvent(self, event) -> None:
@@ -207,7 +207,6 @@ class VersionRow(DragOut, HoverMore, QFrame):
 
 class ExportPage(ListKeys, QWidget):
     open_requested = Signal(str)
-    import_requested = Signal(object, object)   # product, publish info
     product_create_requested = Signal(str)      # a catalog product type -> its folder
     product_custom_requested = Signal()         # the New product type dialog
     publish_requested = Signal(str)             # Publish… preset to this product
@@ -649,8 +648,6 @@ class ExportPage(ListKeys, QWidget):
         menu = self._menu()
         menu.addAction("Open folder").triggered.connect(
             lambda *_: self.open_requested.emit(str(info.path)))
-        menu.addAction("Import").triggered.connect(
-            lambda *_: self.import_requested.emit(product, info))
         menu.addSeparator()
         menu.addAction("Unset publish" if info.published else "Set as publish"
                        ).triggered.connect(
@@ -782,11 +779,8 @@ class ExportPage(ListKeys, QWidget):
             cl.addLayout(foot)
             act = QHBoxLayout()
             act.setSpacing(6)
-            imp = btn("Import", "download", sm=True)
-            imp.clicked.connect(
-                lambda _=False, pr=product, inf=info:
-                self.import_requested.emit(pr, inf))
-            act.addWidget(imp)
+            # no Import here: ESCALE on its own has no software to import
+            # into — inside Houdini, the ESC_import node does it
             openb = btn("Open", "open", sm=True)
             openb.clicked.connect(
                 lambda _=False, inf=info: self.open_requested.emit(str(inf.path)))
