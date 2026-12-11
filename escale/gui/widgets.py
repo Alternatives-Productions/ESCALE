@@ -2213,6 +2213,34 @@ class Toast(QFrame):
         if action is not None:
             action[1]()
 
+    def _fit_text(self) -> None:
+        """One line when the message fits, folded when it is long — and the
+        text always as tall as the lines it takes. The width is asked to
+        the label itself (its real font, its own margins): measured apart,
+        it came out a pixel short, the message folded in two inside a box
+        one line high and both lines were cut."""
+        lay = self.layout()
+        margins = lay.contentsMargins()
+        others = margins.left() + margins.right() + 2 * self.frameWidth() + 2
+        for widget in (self._mark, self._act, self._close):
+            if not widget.isHidden():
+                others += widget.sizeHint().width() + lay.spacing()
+        self._text.setMinimumSize(0, 0)
+        self._text.setMaximumSize(16777215, 16777215)
+        self._text.setWordWrap(False)
+        natural = self._text.sizeHint().width() + 2          # on one line
+        self._text.setWordWrap(True)
+        width = max(80, min(natural, self.maximumWidth() - others))
+        for _ in range(2):
+            self._text.setFixedWidth(width)
+            self._text.setFixedHeight(max(self._text.heightForWidth(width),
+                                          self._text.fontMetrics().height()))
+            lay.invalidate()
+            over = self.sizeHint().width() - self.maximumWidth()
+            if over <= 0 or width - over < 80:
+                break
+            width -= over                    # the box's own measure has the last word
+
     def place(self) -> None:
         """Bottom centre of the window, just above the footer bars so it
         never covers their buttons (call again when the window is resized)."""
@@ -2241,12 +2269,7 @@ class Toast(QFrame):
         parent = self.parentWidget()
         room = max(240, (parent.width() if parent is not None else 900) - 120)
         self.setMaximumWidth(min(620, room))
-        # one line when it fits, wrapped when it is long
-        needed = (QFontMetrics(self._text.font()).horizontalAdvance(text) + 110
-                  + (self._act.sizeHint().width() + 9 if self._action is not None else 0))
-        self._text.setMinimumWidth(min(needed, self.maximumWidth()) - 110
-                                   - (self._act.sizeHint().width() + 9
-                                      if self._action is not None else 0))
+        self._fit_text()
         self.adjustSize()
         self.place()
         self.show()
