@@ -221,6 +221,7 @@ class MainWindow(QMainWindow):
         self.file_actions: list[tuple] = []     # (group, label, handler(dept, task))
         self.file_menus: list[tuple] = []       # (group, label, provider(dept, task) -> entries)
         self.launchers: list[tuple] = []        # (label, handler(), detail() or None)
+        self.app_finders: dict = {}             # "houdini" -> finder() -> [(label, path)]
         # set by the application: answers True when closing the window only
         # puts it away (ESCALE stays in the system tray) - see gui/tray.py
         self.keep_on_close = None
@@ -478,6 +479,7 @@ class MainWindow(QMainWindow):
         self.file_actions = []
         self.file_menus = []
         self.launchers = []
+        self.app_finders = {}
         mounted = []
         tabs = []                # plugin pages shown as top tabs (manifest: ``tab: true``)
         for info in core_plugins.enabled(settings=self.user_settings):
@@ -531,6 +533,26 @@ class MainWindow(QMainWindow):
         self.launchers = [entry for entry in self.launchers if entry[0] != label]
         self.launchers.append((label, handler, detail))
         log.debug("launcher %s", label)
+
+    def register_app_finder(self, key: str, finder) -> None:
+        """Let a plugin say where its software is installed on this computer
+        (Settings → User → Applications shows it): ``finder()`` returns
+        ``[(label, path)]``, the one used when the field is left blank first.
+        *key* is the application's name in the settings (``houdini``)."""
+        self.app_finders[str(key)] = finder
+        log.debug("application finder for %s", key)
+
+    def found_applications(self, key: str) -> list:
+        """``[(label, path)]`` — the installs of *key* a plugin found on this
+        computer; empty when no plugin looks for it, or when it fails."""
+        finder = self.app_finders.get(key)
+        if not callable(finder):
+            return []
+        try:
+            return [(str(label), str(path)) for label, path in (finder() or [])]
+        except Exception:  # a plugin's bug must never take the app down
+            log.debug("application finder %s failed", key, exc_info=True)
+            return []
 
     def launcher_entries(self) -> list:
         """``[(label, detail, handler)]`` for the launch menu, in the order
