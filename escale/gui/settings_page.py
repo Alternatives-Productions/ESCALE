@@ -13,6 +13,7 @@ from qtpy.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -79,6 +80,10 @@ def _field(text: str, widget: QWidget, hint: str = "") -> QWidget:
     return box
 
 
+NAV_W = 208            # the left column: its longest line fits beside the scroll bar too
+NAV_KEEP = 28          # what stays in view above and below the chapter being read
+
+
 class ChapterLink(QPushButton):
     """One chapter of the naming convention, listed under its line of the
     left column: click to go there; the one being read is lit."""
@@ -123,6 +128,7 @@ class SettingsPage(QWidget):
         self.color = None                    # the colour section, when shown
         self.chapter_links: dict = {}        # chapter id -> its line in the left column
         self._chapters_box = None
+        self._lit = None                     # the chapter lit in the left column
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -142,10 +148,21 @@ class SettingsPage(QWidget):
         nav_host = QWidget()
         nav_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         edge(nav_host, "right")
-        nav_host.setFixedWidth(200)
-        self._nav = QVBoxLayout(nav_host)
+        nav_host.setFixedWidth(NAV_W)
+        host_lay = QVBoxLayout(nav_host)
+        host_lay.setContentsMargins(0, 0, 1, 0)          # the hairline stays in sight
+        # the column scrolls when the window is too short for it: with the
+        # convention's chapters listed it is taller than a small window, and
+        # a column that cannot scroll has its lines squeezed, cut in half
+        self.nav_scroll = QScrollArea()
+        self.nav_scroll.setWidgetResizable(True)
+        self.nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        column = QWidget()
+        self._nav = QVBoxLayout(column)
         self._nav.setContentsMargins(12, 14, 12, 14)
         self._nav.setSpacing(14)
+        self.nav_scroll.setWidget(column)
+        host_lay.addWidget(self.nav_scroll)
         body.addWidget(nav_host)
         self.scroll = page_scroll()
         self.scroll.verticalScrollBar().valueChanged.connect(self._spy)
@@ -236,6 +253,7 @@ class SettingsPage(QWidget):
         clear_layout(self._nav)
         self.chapter_links = {}
         self._chapters_box = None
+        self._lit = None
         for cat, title, subs in (
                 # plugins are not here: their one door is the plug button of
                 # the left panel
@@ -430,6 +448,13 @@ class SettingsPage(QWidget):
             return
         for anchor, link in self.chapter_links.items():
             link.set_on(anchor == current)
+        if current != self._lit:
+            # the chapter being read stays in view in a column that scrolls —
+            # only when it changes, so the column can still be scrolled by hand
+            self._lit = current
+            link = self.chapter_links.get(current)
+            if link is not None:
+                self.nav_scroll.ensureWidgetVisible(link, 0, NAV_KEEP)
 
     def _convention_changed(self) -> None:
         """Names changed: the lists that show them are read again."""
