@@ -21,6 +21,17 @@ import yaml
 _FILENAME = "settings.yaml"
 log = logging.getLogger(__name__)
 
+# Which Houdini is started (``houdini_product``): each one is its own
+# program in Houdini's folder and takes its own kind of license. The Houdini
+# plugin knows the program behind each (its ``houdini_app.PRODUCTS``).
+HOUDINI_PRODUCTS = (
+    ("auto", "Automatic"),
+    ("core", "Core"),
+    ("fx", "FX"),
+    ("indie", "Indie"),
+    ("apprentice", "Apprentice"),
+)
+
 
 def defaults() -> dict:
     """Fresh default user settings."""
@@ -34,10 +45,14 @@ def defaults() -> dict:
         "email": "",
         "role": "",
         "dcc": {"houdini": "", "maya": "", "nuke": "", "resolve": ""},
+        "houdini_product": "auto",         # auto | core | fx | indie | apprentice
         "preferences": {
             "default_view": "list",        # list | grid
             "open_after_save": "stay",     # stay | open
             "text_size": 14.5,             # px, 13-16
+            # closing the window: False = ESCALE quits; True = it stays in
+            # the system tray (its icon's menu: open, start a software, quit)
+            "close_to_tray": False,
             # a file on a share holding the studio's naming convention, the one
             # new projects start with; blank = kept on this computer
             "studio_convention_file": "",

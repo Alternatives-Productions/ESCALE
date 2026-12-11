@@ -33,6 +33,30 @@ _MAKE_SCENE = Path(__file__).with_name("make_scene.py")
 # executables, by preference: the plain launcher lets Houdini pick the license
 _LAUNCHERS = ("houdini", "houdinifx", "houdinicore", "hindie", "happrentice")
 
+# The Houdini to start (Settings -> User -> Applications): each product is
+# its own executable in Houdini's bin folder, and each takes its own kind of
+# license. "auto" is the plain ``houdini``: Houdini picks the license itself.
+PRODUCT_SETTING = "houdini_product"      # user setting: one of PRODUCTS
+AUTO = "auto"
+PRODUCTS = {                             # id -> (what the artist reads, executables)
+    AUTO: ("Automatic", _LAUNCHERS),
+    "core": ("Houdini Core", ("houdinicore", "hescape")),
+    "fx": ("Houdini FX", ("houdinifx", "hmaster")),
+    "indie": ("Houdini Indie", ("hindie",)),
+    "apprentice": ("Houdini Apprentice", ("happrentice",)),
+}
+
+
+def product_id(value) -> str:
+    """A product id from what the settings hold: anything unknown or empty
+    is ``auto`` (a settings file written by hand, an older ESCALE)."""
+    text = str(value or "").strip().lower()
+    return text if text in PRODUCTS else AUTO
+
+
+def product_label(value) -> str:
+    return PRODUCTS[product_id(value)][0]
+
 
 @dataclass(frozen=True)
 class Install:
@@ -60,11 +84,22 @@ class Install:
 
     @property
     def houdini(self) -> Path | None:
-        for name in _LAUNCHERS:
+        return self.launcher(AUTO)
+
+    def launcher(self, product: str = AUTO) -> Path | None:
+        """The executable that starts *product* (``core``, ``fx``…), or None
+        when this Houdini does not have it. ``auto``: the plain ``houdini``,
+        else the first one found."""
+        for name in PRODUCTS[product_id(product)][1]:
             found = self.exe(name)
             if found is not None:
                 return found
         return None
+
+    @property
+    def products(self) -> list[str]:
+        """The products this Houdini can start, ``auto`` first."""
+        return [key for key in PRODUCTS if self.launcher(key) is not None]
 
     @property
     def hython(self) -> Path | None:
@@ -289,17 +324,39 @@ def hda_files(folders) -> list[Path]:
 
 
 def open_scene(install: Install, path: Path | str, extra_args: list[str] | None = None,
-               env: dict | None = None):
+               env: dict | None = None, product: str = AUTO):
     """Launch Houdini on *path* (non-blocking). Returns the Popen. *env* adds
-    variables for that Houdini (``ESCALE_PROJECT``)."""
-    exe = install.houdini
+    variables for that Houdini (``ESCALE_PROJECT``); *product* is the Houdini
+    to start (``core``, ``fx``… — see ``PRODUCTS``)."""
+    return _start(install, [*(extra_args or []), str(path)], env, product,
+                  cwd=Path(path).parent, what=str(path))
+
+
+def start(install: Install, env: dict | None = None, product: str = AUTO,
+          cwd: Path | str | None = None):
+    """Launch Houdini with no scene (non-blocking): the same Houdini a scene
+    opened from ESCALE gets — its variables, its HDA folders, its product —
+    on an empty session. Returns the Popen."""
+    return _start(install, [], env, product, cwd=cwd, what="an empty session")
+
+
+def _start(install: Install, args: list[str], env, product: str, cwd, what: str):
+    exe = install.launcher(product)
     if exe is None:
-        raise RuntimeError(f"{install.label}: no houdini executable in {install.bin}")
-    cmd = [str(exe), *(extra_args or []), str(path)]
-    log.info("opening in %s: %s", install.label, path)
+        if product_id(product) == AUTO:
+            raise RuntimeError(f"{install.label}: no houdini executable in {install.bin}")
+        # never another product in its place: that would take a license
+        # the artist did not ask for
+        raise RuntimeError(
+            f"{install.label} has no {product_label(product)} "
+            f"({PRODUCTS[product_id(product)][1][0]}) in {install.bin} - "
+            "choose another one in Settings > User > Applications")
+    cmd = [str(exe), *args]
+    log.info("opening in %s (%s): %s", install.label, exe.name, what)
+    folder = Path(cwd) if cwd else Path.home()
     try:
         return subprocess.Popen(cmd, env={**_env(install), **(env or {})},
-                                cwd=str(Path(path).parent),
+                                cwd=str(folder if folder.is_dir() else Path.home()),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 **detached())
     except OSError as exc:
