@@ -498,3 +498,40 @@ def test_the_settings_column_scrolls_in_a_short_window(app, win):
     win.resize(1500, 940)
     _pump(app, 60)
     assert bar.maximum() == 0
+
+
+def test_a_message_is_never_cut(app):
+    """The message at the bottom of the window ("Settings saved"): its
+    width was measured apart from the label, a pixel short — the two words
+    folded on two lines inside a box one line high, both cut. Whatever the
+    text size: a short message is on one line, a long one folds, and the
+    text is always as tall as its lines."""
+    long = ("Houdini 21.0.512 has no Houdini Indie (hindie) in its bin folder - "
+            "choose another one in Settings > User > Applications")
+    try:
+        for size in (12.0, 13.5, 14.5, 16.0, 18.5):
+            theme.apply(app, size)
+            host = QWidget()
+            host.resize(1168, 640)
+            toast = widgets.Toast(host)
+            host.show()
+            for text, kind, action in (("Settings saved", "ok", None),
+                                       ("Saved", "ok", None),
+                                       ("Pick an asset or shot first", "info", None),
+                                       ("Removed ADP_char_spaceMarine", "ok",
+                                        ("Undo", lambda: None)),
+                                       (long, "error", None)):
+                toast.show_message(text, kind=kind, action=action)
+                _pump(app)
+                words = toast._text
+                one_line = words.fontMetrics().height()
+                lines = words.heightForWidth(words.width())
+                assert words.height() >= lines, (size, text)             # nothing cut
+                assert (lines > one_line * 1.5) == (text is long), (size, text)
+                assert toast.width() <= toast.maximumWidth(), (size, text)
+                assert toast.sizeHint().width() <= toast.width(), (size, text)
+                assert toast.geometry().right() < host.width() and toast.x() >= 0
+            host.close()
+            host.deleteLater()
+    finally:
+        theme.apply(app)
