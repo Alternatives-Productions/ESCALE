@@ -223,3 +223,57 @@ def test_uninstalling_the_houdini_plugin_takes_escale_out_of_houdini(app, tmp_pa
     assert not (mine / "houdini").exists() and not package.exists()
     assert window.launchers == []
     plugins.forget_modules("houdini")
+
+
+def test_settings_shows_the_houdinis_found_on_this_computer(app, tmp_path, monkeypatch):
+    """Applications -> Houdini left blank: the newest Houdini found is used,
+    and the field says which one; *Found…* lists every install to pick one."""
+    from escale.gui.main_window import MainWindow
+
+    project = Project.create(tmp_path / "SHOW", "SHOW", "SHW")
+    # no plugin looks for Houdini: the field is as it always was
+    plain = MainWindow(project, core_user.load())
+    plain.set_page("settings")
+    plain.settings_page.show_section("user", "apps")
+    _pump(app)
+    assert plain.found_applications("houdini") == [] and plain.settings_page._found_buttons == {}
+    plain.close()
+
+    mine = plugins.ensure_user_dir()
+    shutil.copytree(plugin_store.repo_catalog() / "houdini", mine / "houdini",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for version in ("20.5.278", "21.0.512"):
+        hfs = tmp_path / "installs" / f"hfs{version}"
+        (hfs / "bin").mkdir(parents=True)
+        (hfs / "bin" / "houdini").write_text("#!/bin/sh\n")
+    window = MainWindow(project, core_user.load())
+    houdini_app = window.plugin_modules["houdini"].houdini_app
+    monkeypatch.setattr(houdini_app, "default_roots",
+                        lambda: [str(tmp_path / "installs" / "hfs*")])
+    newest, older = (str(tmp_path / "installs" / f"hfs{v}") for v in ("21.0.512", "20.5.278"))
+    assert window.found_applications("houdini") == [
+        ("Houdini 21.0.512", newest), ("Houdini 20.5.278", older)]
+    window.set_page("settings")
+    page = window.settings_page
+    page.show_section("user", "apps")
+    _pump(app)
+    field = page._app_edits["houdini"]
+    assert field.text() == "" and field.placeholderText() == newest
+    assert page._found_buttons["houdini"].isEnabled() and set(page._found_buttons) == {"houdini"}
+    choices = page.found_choices(window.found_applications("houdini"))
+    assert [value for _text, value in choices] == ["", newest, older]
+    # picking the older one writes it in the field; saving keeps it
+    field.setText(choices[2][1])
+    page._save()
+    assert core_user.load()["dcc"]["houdini"] == older
+    assert window.plugin_modules["houdini"]._current(window).version == (20, 5, 278)
+    # a finder that fails, or none found, never breaks the page
+    monkeypatch.setattr(houdini_app, "default_roots", lambda: [str(tmp_path / "nothing*")])
+    page.begin()
+    page.show_section("user", "apps")
+    _pump(app)
+    assert not page._found_buttons["houdini"].isEnabled()
+    window.register_app_finder("houdini", lambda: 1 / 0)
+    assert window.found_applications("houdini") == []
+    window.close()
+    plugins.forget_modules("houdini")

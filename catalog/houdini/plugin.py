@@ -245,6 +245,14 @@ def launch(window) -> bool:
     return True
 
 
+def found_installs() -> list:
+    """``[(label, folder)]`` — every Houdini found on this computer by
+    itself (``$HFS``, then the usual places, newest first): what is used
+    when the Houdini field of Settings is left blank comes first."""
+    return [(inst.label + (" ($HFS)" if inst.source == "env" else ""), str(inst.root))
+            for inst in houdini_app.find_installs("") if inst.ok]
+
+
 def launcher_detail(window) -> str:
     """What the launch menu writes beside *Houdini*: the version, the product."""
     inst = _current(window)
@@ -315,3 +323,7 @@ def activate(window) -> None:
     if callable(register):
         register("Houdini", lambda: launch(window),
                  detail=lambda: launcher_detail(window))
+    # Settings → User → Applications shows the Houdinis found on this computer
+    register = getattr(window, "register_app_finder", None)
+    if callable(register):
+        register("houdini", found_installs)

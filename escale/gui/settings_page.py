@@ -11,6 +11,7 @@ from qtpy.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -513,6 +514,8 @@ class SettingsPage(QWidget):
     def _render_apps(self) -> None:
         sec = _section("Applications")
         sec.addWidget(label("Where each DCC lives on this machine.", "dim"))
+        self._app_edits = {}             # "houdini" -> its field
+        self._found_buttons = {}         # "houdini" -> its "Found…" button
         for key, name in (("houdini", "Houdini"), ("maya", "Maya"),
                           ("nuke", "Nuke"), ("resolve", "Resolve")):
             row = QHBoxLayout()
@@ -521,14 +524,47 @@ class SettingsPage(QWidget):
             edit.textChanged.connect(
                 lambda t, k=key: self._user["dcc"].update({k: t}))
             row.addWidget(edit, 1)
+            hint = ""
+            if key in self.win.app_finders:
+                # a plugin looks for this software itself: say what it found
+                found = self.win.found_applications(key)
+                if found:
+                    edit.setPlaceholderText(found[0][1])
+                    hint = f"left blank: {found[0][0]}, found on this computer, is used"
+                else:
+                    hint = "none found on this computer — use Browse…"
+                pick = btn("Found…", sm=True)
+                pick.setEnabled(bool(found))
+                pick.setToolTip("The installs found on this computer")
+                pick.clicked.connect(
+                    lambda _=False, e=edit, b=pick, f=found: self._pick_found(e, b, f))
+                row.addWidget(pick)
+                self._found_buttons[key] = pick
+            self._app_edits[key] = edit
             browse = btn("Browse…", sm=True)
             browse.clicked.connect(lambda _=False, k=key, e=edit: self._browse(k, e))
             row.addWidget(browse)
-            sec.addWidget(_field(name, self._wrap(row)))
+            sec.addWidget(_field(name, self._wrap(row), hint))
             if key == "houdini":
                 sec.addWidget(self._houdini_product())
         self._content.addLayout(sec)
         self._render_hda_dirs()
+
+    def found_choices(self, found: list) -> list:
+        """The lines of the *Found…* menu: ``(text, what goes in the field)``
+        — the newest by itself first (the field left blank), then each
+        install found."""
+        return [("Always the newest found (leave blank)", "")] + [
+            (f"{label}  ·  {path}", path) for label, path in found]
+
+    def _pick_found(self, edit, button, found: list) -> None:
+        """*Found…*: the installs a plugin found on this computer; the one
+        chosen is written in the field (saved with *Save changes*)."""
+        menu = QMenu(self)
+        for text, value in self.found_choices(found):
+            menu.addAction(text).triggered.connect(
+                lambda _=False, v=value: edit.setText(v))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def _houdini_product(self) -> QWidget:
         """Houdini: which one to start. Each product is its own program and
