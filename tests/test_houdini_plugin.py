@@ -235,3 +235,151 @@ def test_a_houdini_started_from_escale_gets_variables_context_and_hda_folders(
     assert env["ESCALE_PROJECT"] == project.root.as_posix()     # the folder, not the name
     assert env["HOUDINI_OTLSCAN_PATH"].split(os.pathsep) == [
         (project.pipeline_dir / "HDA").as_posix(), mine.as_posix(), "/studio/otls", "&"]
+
+
+# -- which Houdini is started (Core, FX…) and the launch menu ---------------------------
+
+def _telling_install(root, launchers, version="21.0.512"):
+    """A fake Houdini whose programs write, in ``<root>/started``, which one
+    ran, with what, and the project it was given."""
+    hfs = root / f"hfs{version}"
+    (hfs / "bin").mkdir(parents=True)
+    for name in launchers:
+        exe = hfs / "bin" / name
+        exe.write_text('#!/bin/sh\nprintf "%s|%s|%s" "$(basename "$0")" "$*" "$ESCALE_PROJECT" '
+                       f'> "{root}/started"\n')
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    return hfs
+
+
+def _started(root, proc=None, wait=10.0):
+    import time
+
+    if proc is not None:
+        proc.wait(timeout=wait)
+    end = time.time() + wait
+    while time.time() < end and not (root / "started").is_file():
+        time.sleep(0.05)
+    return (root / "started").read_text().split("|")
+
+
+def test_the_product_chosen_is_the_program_started(tmp_path):
+    hfs = _telling_install(tmp_path, ("houdini", "houdinicore", "hindie"))
+    (inst,) = hou_app.find_installs(str(hfs), extra_roots=[])
+    assert inst.products == ["auto", "core", "indie"]
+    assert inst.launcher("core").name == "houdinicore"
+    assert inst.launcher("auto").name == "houdini" and inst.houdini.name == "houdini"
+    assert inst.launcher("fx") is None
+    # what the settings may hold: anything unknown is "let Houdini choose"
+    assert [hou_app.product_id(v) for v in ("FX", " core ", "", None, "maya")] == [
+        "fx", "core", "auto", "auto", "auto"]
+    scene = tmp_path / "x.hip"
+    scene.write_text("hip")
+    assert _started(tmp_path, hou_app.open_scene(inst, scene, product="core"))[:2] == [
+        "houdinicore", str(scene)]
+    # a product this Houdini does not have is said — never another one in its
+    # place, which would take a license nobody asked for
+    with pytest.raises(RuntimeError, match="no Houdini FX"):
+        hou_app.open_scene(inst, scene, product="fx")
+    # the older name of a product is found too (hescape = Core)
+    old = _telling_install(tmp_path / "old", ("houdini", "hescape"), "17.5.460")
+    (older,) = hou_app.find_installs(str(old), extra_roots=[])
+    assert older.launcher("core").name == "hescape"
+
+
+def test_the_products_of_the_settings_page_are_the_plugins():
+    from escale.core import user_settings
+
+    assert [key for key, _text in user_settings.HOUDINI_PRODUCTS] == list(hou_app.PRODUCTS)
+    assert user_settings.defaults()["houdini_product"] == hou_app.AUTO
+
+
+def _shell(tmp_path, project, **settings):
+    """What the plugin sees of ESCALE's window, and what it said."""
+    from types import SimpleNamespace
+
+    said = []
+    window = SimpleNamespace(
+        pvm=SimpleNamespace(project=project), user_settings=dict(settings),
+        toast=lambda text, **_: said.append(text),
+        toast_error=lambda text: said.append("ERROR " + text),
+        openers={}, launchers=[])
+    window.register_opener = lambda exts, handler, label="": window.openers.update(
+        {e: handler for e in exts})
+    window.register_file_action = lambda *a, **k: None
+    window.register_file_menu = lambda *a, **k: None
+    window.register_launcher = lambda label, handler, detail=None: window.launchers.append(
+        (label, handler, detail))
+    window.said = said
+    return window
+
+
+def _houdini_plugin(tmp_path, monkeypatch):
+    monkeypatch.setenv("ESCALE_USER_CONFIG", str(tmp_path / "cfg" / "s.yaml"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))               # Houdini's preferences
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))    # ESCALE's cache
+    monkeypatch.delenv("HFS", raising=False)
+    monkeypatch.delenv("HOUDINI_USER_PREF_DIR", raising=False)
+    (tmp_path / "home").mkdir(exist_ok=True)
+    (info,) = [p for p in plugins.discover([repo_catalog()]) if p.id == "houdini"]
+    return plugins.load_module(info)
+
+
+def test_the_launch_menu_starts_the_chosen_houdini_with_the_projects_setup(
+        tmp_path, monkeypatch):
+    plugin = _houdini_plugin(tmp_path, monkeypatch)
+    hfs = _telling_install(tmp_path, ("houdini", "houdinicore"))
+    project = Project.create(tmp_path / "ADEPT", "ADEPT", "ADP")
+    window = _shell(tmp_path, project, login="me", dcc={"houdini": str(hfs)},
+                    houdini_product="core")
+    plugin.activate(window)
+    ((label, start, detail),) = window.launchers
+    assert label == "Houdini" and detail() == "21.0.512 · Core"
+    assert start() is True and window.said[-1] == "Starting Houdini 21.0.512 (Houdini Core)…"
+    exe, args, given = _started(tmp_path)
+    assert (exe, args) == ("houdinicore", "")                 # no scene: an empty session
+    assert given == project.root.as_posix()                   # ...that knows its project
+    assert "starts as Houdini Core" in plugin.status(window)
+
+    # a scene opened by a double-click starts the same product
+    (tmp_path / "started").unlink()
+    scene = tmp_path / "x.hip"
+    scene.write_text("hip")
+    assert window.openers[".hip"](scene) is True
+    assert _started(tmp_path)[:2] == ["houdinicore", str(scene)]
+
+    # a product this Houdini does not have: said in red, nothing started
+    (tmp_path / "started").unlink()
+    window.user_settings["houdini_product"] = "fx"
+    assert start() is False and window.said[-1].startswith("ERROR Houdini: ")
+    assert "no Houdini FX" in window.said[-1] and "not in this install" in plugin.status(window)
+    assert not (tmp_path / "started").exists()
+
+    # nothing chosen: the plain houdini, as before
+    window.user_settings.pop("houdini_product")
+    assert detail() == "21.0.512" and start() is True
+    assert _started(tmp_path)[0] == "houdini"
+
+
+def test_an_older_escale_without_a_launch_menu_still_gets_the_plugin(tmp_path, monkeypatch):
+    plugin = _houdini_plugin(tmp_path, monkeypatch)
+    window = _shell(tmp_path, Project.create(tmp_path / "ADEPT", "ADEPT", "ADP"))
+    del window.register_launcher
+    plugin.activate(window)
+    assert ".hip" in window.openers
+
+
+def test_switching_the_plugin_off_takes_everything_out_of_houdini(tmp_path, monkeypatch):
+    """What Houdini gets from ESCALE — the nodes, the ESCALE menu, the start-up
+    files — all hangs on ONE file in Houdini's preferences. Off: it is gone,
+    and nothing else of ESCALE is left inside Houdini's own folders."""
+    plugin = _houdini_plugin(tmp_path, monkeypatch)
+    hfs = _telling_install(tmp_path, ("houdini",))
+    window = _shell(tmp_path, Project.create(tmp_path / "ADEPT", "ADEPT", "ADP"),
+                    dcc={"houdini": str(hfs)})
+    prefs = tmp_path / "home" / "houdini21.0"
+    plugin.activate(window)
+    assert [p.relative_to(prefs).as_posix() for p in prefs.rglob("*") if p.is_file()] == [
+        "packages/escale.json"]
+    plugin.deactivate(window)
+    assert [p for p in prefs.rglob("*") if p.is_file()] == []

@@ -19,6 +19,7 @@ from qtpy.QtWidgets import (
 from escale.core import plugins as core_plugins
 from escale.core import layout as core_layout
 from escale.core import templates as core_templates
+from escale.core import user_settings as core_user
 from escale.core import variables as core_vars
 from escale.gui import theme
 from escale.gui.dialogs import PillRow, line_edit
@@ -183,6 +184,8 @@ class SettingsPage(QWidget):
             # the user's own HDA folders, added to Houdini's (the Houdini plugin)
             "houdini_hda_dirs": [str(p) for p in (us.get("houdini_hda_dirs") or [])
                                  if str(p).strip()],
+            # which Houdini to start: Core, FX... (the Houdini plugin)
+            "houdini_product": str(us.get("houdini_product", "") or "auto"),
             "preferences": dict(us.get("preferences", {})),
             # every discovered plugin resolved to its current switch, so a
             # save writes explicit values and a broken manifest keeps its state
@@ -522,8 +525,25 @@ class SettingsPage(QWidget):
             browse.clicked.connect(lambda _=False, k=key, e=edit: self._browse(k, e))
             row.addWidget(browse)
             sec.addWidget(_field(name, self._wrap(row)))
+            if key == "houdini":
+                sec.addWidget(self._houdini_product())
         self._content.addLayout(sec)
         self._render_hda_dirs()
+
+    def _houdini_product(self) -> QWidget:
+        """Houdini: which one to start. Each product is its own program and
+        takes its own license; *Automatic* lets Houdini choose."""
+        known = dict(core_user.HOUDINI_PRODUCTS)
+        value = str(self._user.get("houdini_product", "") or "auto").lower()
+        pills = PillRow([(key, text, None) for key, text in core_user.HOUDINI_PRODUCTS],
+                        value if value in known else "auto")
+        pills.changed.connect(lambda v: self._user.update(houdini_product=v))
+        self._houdini_pills = pills
+        row = QHBoxLayout()
+        row.addWidget(pills)
+        row.addStretch(1)
+        return _field("Houdini to start", self._wrap(row),
+                      "the license it takes — Automatic lets Houdini choose")
 
     def _render_hda_dirs(self) -> None:
         """Houdini: the user's own HDA folders. They are **added** to what
@@ -604,6 +624,14 @@ class SettingsPage(QWidget):
         news_row.addStretch(1)
         sec.addWidget(_field("Tell me about updates at start", self._wrap(news_row),
                              "a newer ESCALE, or a newer version of a plugin that is on"))
+        stay = Switch(bool(prefs.get("close_to_tray", False)))
+        stay.changed.connect(lambda on: prefs.update(close_to_tray=bool(on)))
+        stay_row = QHBoxLayout()
+        stay_row.addWidget(stay)
+        stay_row.addStretch(1)
+        sec.addWidget(_field("Keep ESCALE running when I close its window",
+                             self._wrap(stay_row),
+                             "its icon stays in the system tray — right-click it to quit"))
         self._content.addLayout(sec)
 
         sec = _section("Studio")
