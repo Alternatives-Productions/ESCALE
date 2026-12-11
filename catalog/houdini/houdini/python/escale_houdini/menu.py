@@ -9,6 +9,9 @@
 - **Copy Render Output Path** asks which identifier (beauty, char01…) and
   copies where the next render of the scene's asset or shot goes, named by
   the project's naming convention — to paste in a render node's output.
+- **Reload Project Colours** puts Houdini on the project's colour
+  configuration again (``color.py``) — after the choice was changed in
+  ESCALE while Houdini was open, or after the OCIO Editor changed it here.
 
 Houdini writes the scene itself, at the place ESCALE names; ESCALE then
 notes who, when and why — the same note a version saved from ESCALE gets.
@@ -85,9 +88,30 @@ def where() -> list:
     lines = library.where_lines(scene_path())
     if not scene_path():
         lines = ["ESCALE - this scene has never been saved. " + library.NOT_SET]
-    lines = lines + [library.versions_line()]
+    from . import startup
+
+    lines = lines + [text for text in (startup.colour_line(), library.versions_line()) if text]
     _say("\n".join(lines))
     return lines
+
+
+# -- colours -------------------------------------------------------------------------
+
+def reload_colours() -> str:
+    """Put Houdini on the colour configuration of the scene's project now
+    (of the project Houdini was started for, when the scene is in none)."""
+    from . import startup
+
+    note = startup.sync_colour(library.project_root_of(scene_path()), force=True)
+    if not note:
+        _say("ESCALE - no project here: Houdini's colours are left as they are")
+        return ""
+    try:
+        if hou.isUIAvailable():
+            hou.ui.setStatusMessage(f"ESCALE - {note}")
+    except Exception:
+        pass
+    return note
 
 
 # -- saving ------------------------------------------------------------------------
@@ -220,7 +244,8 @@ def render_path() -> str:
 
 def run(action: str) -> None:
     """The one door the menu file calls: ``where`` · ``save_as`` · ``minor``
-    · ``major`` · ``render_path``. Nothing here may raise into Houdini's menu."""
+    · ``major`` · ``render_path`` · ``colours``. Nothing here may raise into
+    Houdini's menu."""
     try:
         if action == "where":
             where()
@@ -230,6 +255,8 @@ def run(action: str) -> None:
             version_up(action)
         elif action == "render_path":
             render_path()
+        elif action == "colours":
+            reload_colours()
         else:
             _message(f"Unknown ESCALE menu action: {action}", error=True)
     except Exception as exc:                     # said, never thrown at the artist

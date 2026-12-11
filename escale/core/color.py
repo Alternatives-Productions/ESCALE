@@ -15,7 +15,11 @@ OpenColorIO itself defines, which those softwares read when they start:
 
 They are added to what a software receives by ``variables.environment`` — so
 every DCC plugin hands them over without knowing about colour. A software
-already open keeps its colours until it is started again.
+only reads them when it starts: one already open keeps its colours, unless
+its plugin makes it read them again — the Houdini plugin does (its
+``escale_houdini/color.py``: at start, at every scene opened, and from the
+ESCALE menu), because Houdini's own packages can otherwise have the last
+word, and a built-in configuration is a name Houdini may not take.
 
 **What can be chosen** (`choices`):
 

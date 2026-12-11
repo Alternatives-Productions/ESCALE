@@ -9,12 +9,16 @@ They do the same, safely repeatable, work:
 2. load the ESCALE nodes — a small ``.hda`` kept in ESCALE's cache folder,
    built on the spot the first time (see ``build.py``);
 3. keep ``$ESCALE_PROJECT`` pointing at the project of the open scene, so
-   the paths the Importer stores (``$ESCALE_PROJECT/...``) resolve.
+   the paths the Importer stores (``$ESCALE_PROJECT/...``) resolve;
+4. put Houdini on the project's **colour configuration** (``color.py``):
+   Houdini only reads ``$OCIO`` when it starts, so it is told to read it
+   again whenever the project asks for another one than it is on.
 
 Nothing here may stop Houdini from starting: every step is allowed to fail
 with one printed line. And because a hard crash cannot be caught, the two
 risky steps (loading and building the nodes) are first written down in a
-small file (``startup.state`` in ESCALE's cache):
+small file (``startup.state`` in ESCALE's cache; reading the colour
+configuration again is written down the same way):
 if Houdini died inside one, the next start finds the note, **skips ESCALE
 entirely** and says which step it was — Houdini opens again, and the note
 names the culprit. Delete the file (or switch the plugin off and on) to let
@@ -112,6 +116,17 @@ def sync_project(event_type=None) -> None:
 
     if event_type is not None and event_type != hou.hipFileEventType.AfterLoad:
         return
+    root, colour = _sync_variables()
+    sync_colour(root, colour)
+
+
+def _sync_variables() -> tuple:
+    """The variables part of `sync_project`. Returns the scene's project
+    folder (None outside a project) and the colour variables its project
+    asks for — None when they were not read (nothing else had to be set):
+    colour is not put with the others, `sync_colour` does it."""
+    import hou
+
     from escale.core import context as core_context
 
     from . import library
@@ -132,10 +147,18 @@ def sync_project(event_type=None) -> None:
         if project is not None:
             values = {library.VARIABLE: str(project.root).replace("\\", "/")}
     if not values:
-        return
+        return root, None
     if root is not None:                    # a scene of a project: wipe the last one's context
         values = {**core_context.cleared(), **values}
-    values.update(_pipeline_variables(root))
+    found = _pipeline_variables(root)
+    values.update(found)
+    colour = None
+    if root is not None and found:          # not read (an error): colours are left alone
+        from . import color
+
+        colour = color.asked_by(found)
+    for name in COLOUR_VARIABLES:           # never set without Houdini reading them again
+        values.pop(name, None)
     load_hda_dirs(root)
     changed = []
     short = getattr(core_context, "SHORT_VARIABLES", ())
@@ -152,6 +175,61 @@ def sync_project(event_type=None) -> None:
             hou.hscript(f"varchange {name}")
         except Exception:
             pass
+    return root, colour
+
+
+COLOUR_VARIABLES = ("OCIO", "OCIO_ACTIVE_DISPLAYS", "OCIO_ACTIVE_VIEWS")   # = color.VARIABLES
+
+
+def _colour_asked(root=None):
+    """The colour variables of the project at *root* — else of the project
+    Houdini is set on (``$ESCALE_PROJECT``: a Houdini started from ESCALE
+    with no scene). None when there is no project to ask, and when its
+    variables could not be read: Houdini's colours are then left alone."""
+    import hou
+
+    from . import color, library
+
+    project = _project_at(root or hou.getenv(library.VARIABLE) or None)
+    if project is None:
+        return None
+    found = _pipeline_variables(project.root)
+    return color.asked_by(found) if found else None
+
+
+def sync_colour(root=None, asked=None, force: bool = False) -> str:
+    """Put Houdini on the colour configuration of the scene's project
+    (``color.apply``): the three OpenColorIO variables, then Houdini reads
+    its configuration again — only when it is on another one, or when
+    *force* (the menu's *Reload Project Colours*). Outside any project
+    Houdini is left as it is. Returns the line that was said."""
+    try:
+        from . import color
+
+        if asked is None:
+            asked = _colour_asked(root)
+        if asked is None:
+            return ""
+        note = color.apply(asked, force=force, guard=_mark)
+    except Exception as exc:
+        note = f"colour configuration not set - {type(exc).__name__}: {exc}"
+    if note:
+        _state["said"].discard(note)            # each change is said, also back to an earlier one
+        _say(note)
+    return note
+
+
+def colour_line() -> str:
+    """For *Where am I?*: the configuration Houdini is on (``color.line``)."""
+    try:
+        import hou
+
+        from . import color, library
+
+        asked = _colour_asked(library.project_root_of(hou.hipFile.path()))
+        return color.line(asked) if asked is not None else ""
+    except Exception as exc:
+        return f"  Colour      not read - {type(exc).__name__}: {exc}"
 
 
 def _plugin_module(name: str):
