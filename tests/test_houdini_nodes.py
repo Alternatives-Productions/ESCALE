@@ -565,6 +565,17 @@ def test_where_am_i_says_the_scene_s_place(show, tmp_path):
     loose = project.root / "untitled.hip"
     assert "in no asset and no shot" in "\n".join(library.where_lines(loose))
     assert not library.where(loose)["set"]
+    # the same lines for a window: no columns of spaces, the first line on its own
+    said = library.where_message(lines + ["  Running     ESCALE 1 - Houdini plugin 2"])
+    head, _blank, rest = said.partition("\n\n")
+    assert head == "Where this scene is"
+    assert rest.splitlines()[0].startswith(f"Project:  {project.name}   (")
+    assert "Department:  lookdev" in rest and "Version:  v01.001" in rest
+    assert rest.splitlines()[-1] == "Running:  ESCALE 1 - Houdini plugin 2"
+    assert library.where_message(library.where_lines(outside)).startswith(
+        "You are not set in a project")
+    assert "This scene is in the project, but in no asset" in library.where_message(
+        library.where_lines(loose))
 
 
 def test_planning_a_scene_save(show):
@@ -608,6 +619,7 @@ def test_the_menu_saves_from_houdini_without_houdini(show, tmp_path, monkeypatch
         hou.hipFile.save.side_effect = save
 
         assert menu.where()[0].startswith("ESCALE - You are not set in a project")
+        hou.ui.displayMessage.assert_not_called()        # no interface (hython): no window
         assert menu.version_up("minor") is None          # not in a task yet: said, nothing saved
         assert not list(hero.path.rglob("*.hip"))
 
@@ -632,7 +644,14 @@ def test_the_menu_saves_from_houdini_without_houdini(show, tmp_path, monkeypatch
         assert [v.version.text for v in list_versions(hero, "lookdev", "main")] == [
             "v01.001", "v01.002", "v02.001"]
         menu.run("nonsense")                              # never raises into the menu
+        # Where am I? opens a window: the console is not seen when Houdini was
+        # started from ESCALE, and the menu line looked as if it did nothing
+        hou.ui.displayMessage.reset_mock()
         menu.run("where")
+        (text,), options = hou.ui.displayMessage.call_args
+        assert options == {"title": "ESCALE"} and text.startswith("Where this scene is\n\n")
+        assert f"Asset:  {hero.full_name}" in text and "Task:  main" in text
+        assert "Version:  v02.001" in text and "Running:  ESCALE " in text
 
         # Copy Render Output Path: where the next render of the scene's asset goes,
         # named by the project's naming convention

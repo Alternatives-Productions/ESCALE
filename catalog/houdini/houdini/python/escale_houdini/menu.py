@@ -1,7 +1,8 @@
 """What the **ESCALE** menu of Houdini's menu bar does. Runs inside Houdini.
 
-- **Where am I?** prints where the open scene is — project, asset or shot,
-  department, task, version: its "oz" — or that it is not set in a project.
+- **Where am I?** opens a window saying where the open scene is — project,
+  asset or shot, department, task, version: its "oz" — or that it is not
+  set in a project. The same lines go to Houdini's console.
 - **Save As in ESCALE...** saves the open scene, wherever it comes from, as
   a version of an asset's or a shot's task picked in a window.
 - **Save Version - Minor Up / Major Up** saves the open scene as the next
@@ -84,7 +85,9 @@ def _user() -> str:
 # -- Where am I? ---------------------------------------------------------------
 
 def where() -> list:
-    """Print the open scene's context in Houdini's console."""
+    """Say the open scene's context in a window — and in Houdini's console,
+    which nobody sees when Houdini was started from ESCALE and not from a
+    terminal: printing alone looked like a menu line that does nothing."""
     lines = library.where_lines(scene_path())
     if not scene_path():
         lines = ["ESCALE - this scene has never been saved. " + library.NOT_SET]
@@ -92,6 +95,8 @@ def where() -> list:
 
     lines = lines + [text for text in (startup.colour_line(), library.versions_line()) if text]
     _say("\n".join(lines))
+    if hou.isUIAvailable():
+        hou.ui.displayMessage(library.where_message(lines), title=TITLE)
     return lines
 
 
