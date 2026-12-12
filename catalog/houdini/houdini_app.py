@@ -363,7 +363,7 @@ def _start(install: Install, args: list[str], env, product: str, cwd, what: str)
     log.info("opening in %s (%s): %s", install.label, exe.name, what)
     folder = Path(cwd) if cwd else Path.home()
     try:
-        proc = subprocess.Popen(relayed, env={**_env(install), **(env or {})},
+        proc = subprocess.Popen(relayed, env={**_window_env(install), **(env or {})},
                                 cwd=str(folder if folder.is_dir() else Path.home()),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 **detached())
@@ -382,4 +382,22 @@ def _start(install: Install, args: list[str], env, product: str, cwd, what: str)
 def _env(install: Install) -> dict:
     env = dict(os.environ)
     env.setdefault("HFS", str(install.root))
+    return env
+
+
+# Houdini's own variable: "force the creation of a floating console" (Windows)
+WINDOW_CONSOLE = "HOUDINI_WINDOW_CONSOLE"
+_CONSOLE_CHOICES = (WINDOW_CONSOLE, "HOUDINI_DISABLE_CONSOLE", "HOUDINI_TEXT_CONSOLE")
+
+
+def _window_env(install: Install) -> dict:
+    """The variables of a Houdini with its interface. On Windows it is told
+    to open its own console window for what it prints (Python errors, a
+    shelf tool's messages): ESCALE starts it with its output sent nowhere,
+    and a Houdini started that way opens none — everything it said was
+    lost. Left alone when the computer already says how Houdini's console
+    should be (one of Houdini's three console variables is set)."""
+    env = _env(install)
+    if osutil.is_windows() and not any(env.get(name) for name in _CONSOLE_CHOICES):
+        env[WINDOW_CONSOLE] = "1"
     return env
