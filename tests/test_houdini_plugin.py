@@ -210,6 +210,41 @@ def test_in_a_console_houdini_is_started_through_the_helper(tmp_path, monkeypatc
     assert calls[-1][0] == [str(inst.houdini), str(scene)]
 
 
+def test_on_windows_houdini_is_told_to_open_its_own_console(tmp_path, monkeypatch):
+    """ESCALE starts Houdini with its output sent nowhere; a Houdini started
+    that way opens no console window, and what it prints is lost. Houdini's
+    own variable asks for the window — on Windows, for the Houdini with an
+    interface only, and never against what the computer already says."""
+    hfs = _fake_install(tmp_path, "21.0.512")
+    (inst,) = hou_app.find_installs(str(hfs), extra_roots=[])
+    names = ("HOUDINI_WINDOW_CONSOLE", "HOUDINI_DISABLE_CONSOLE", "HOUDINI_TEXT_CONSOLE")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    assert "HOUDINI_WINDOW_CONSOLE" not in hou_app._window_env(inst)      # Linux: nothing
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert hou_app._window_env(inst)["HOUDINI_WINDOW_CONSOLE"] == "1"
+    assert hou_app._window_env(inst)["HFS"] == str(inst.root)
+    assert "HOUDINI_WINDOW_CONSOLE" not in hou_app._env(inst)             # hython: no window
+    for name in names[1:]:                       # the computer says otherwise: left alone
+        monkeypatch.setenv(name, "1")
+        assert "HOUDINI_WINDOW_CONSOLE" not in hou_app._window_env(inst)
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HOUDINI_WINDOW_CONSOLE", "0")                     # theirs is kept
+    assert hou_app._window_env(inst)["HOUDINI_WINDOW_CONSOLE"] == "0"
+    # and it is what the Houdini that is started gets
+    monkeypatch.delenv("HOUDINI_WINDOW_CONSOLE")
+    calls = []
+
+    class _Started:
+        def __init__(self, cmd, **options):
+            calls.append(options)
+
+    monkeypatch.setattr(hou_app.subprocess, "Popen", _Started)
+    hou_app.start(inst, env={"ESCALE_PROJECT": "here"})
+    assert calls[0]["env"]["HOUDINI_WINDOW_CONSOLE"] == "1"
+    assert calls[0]["env"]["ESCALE_PROJECT"] == "here"
+
+
 def test_plugin_folder_loads_as_a_package_with_siblings(tmp_path, monkeypatch):
     monkeypatch.setenv("ESCALE_USER_CONFIG", str(tmp_path / "s.yaml"))
     folder = tmp_path / "withhelper"
