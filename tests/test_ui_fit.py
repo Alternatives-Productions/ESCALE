@@ -465,3 +465,73 @@ def test_a_long_file_name_folds_in_the_media_panel(app, win):
         if scroll is page.scroll or not scroll.isVisible() or scroll.widget() is None:
             continue
         assert scroll.widget().width() <= scroll.viewport().width()
+
+
+def test_the_settings_column_scrolls_in_a_short_window(app, win):
+    """Settings > Naming convention lists its chapters in the left column:
+    taller than a small window. A column that could not scroll had every
+    line squeezed to half its height — it scrolls, each line whole."""
+    win.set_page("settings")
+    page = win.settings_page
+    page.show_section("project", "naming")
+    win.resize(win.minimumWidth(), win.minimumHeight())      # as short as the window gets
+    _pump(app, 60)
+    links = list(page.chapter_links.values())
+    assert len(links) > 10
+    assert not [link.text() for link in links if link.height() < link.sizeHint().height()]
+    bar = page.nav_scroll.verticalScrollBar()
+    assert bar.maximum() > 0                                 # more than fits: reached with the bar
+    assert page.nav_scroll.widget().width() <= page.nav_scroll.viewport().width()
+    # reading on, the chapter lit in the column stays in view
+    page.scroll.verticalScrollBar().setValue(page.scroll.verticalScrollBar().maximum())
+    _pump(app, 60)
+    lit = [link for link in links if link.on]
+    assert [link.text() for link in lit] == [links[-1].text()]
+    assert not lit[0].visibleRegion().isEmpty() and bar.value() > 0
+    # ...and the column can still be scrolled by hand while that chapter is read
+    bar.setValue(0)
+    page._spy()
+    _pump(app)
+    assert bar.value() == 0
+    # a section with a short column, and a window with room: nothing to scroll
+    page.show_section("project", "general")
+    win.resize(1500, 940)
+    _pump(app, 60)
+    assert bar.maximum() == 0
+
+
+def test_a_message_is_never_cut(app):
+    """The message at the bottom of the window ("Settings saved"): its
+    width was measured apart from the label, a pixel short — the two words
+    folded on two lines inside a box one line high, both cut. Whatever the
+    text size: a short message is on one line, a long one folds, and the
+    text is always as tall as its lines."""
+    long = ("Houdini 21.0.512 has no Houdini Indie (hindie) in its bin folder - "
+            "choose another one in Settings > User > Applications")
+    try:
+        for size in (12.0, 13.5, 14.5, 16.0, 18.5):
+            theme.apply(app, size)
+            host = QWidget()
+            host.resize(1168, 640)
+            toast = widgets.Toast(host)
+            host.show()
+            for text, kind, action in (("Settings saved", "ok", None),
+                                       ("Saved", "ok", None),
+                                       ("Pick an asset or shot first", "info", None),
+                                       ("Removed ADP_char_spaceMarine", "ok",
+                                        ("Undo", lambda: None)),
+                                       (long, "error", None)):
+                toast.show_message(text, kind=kind, action=action)
+                _pump(app)
+                words = toast._text
+                one_line = words.fontMetrics().height()
+                lines = words.heightForWidth(words.width())
+                assert words.height() >= lines, (size, text)             # nothing cut
+                assert (lines > one_line * 1.5) == (text is long), (size, text)
+                assert toast.width() <= toast.maximumWidth(), (size, text)
+                assert toast.sizeHint().width() <= toast.width(), (size, text)
+                assert toast.geometry().right() < host.width() and toast.x() >= 0
+            host.close()
+            host.deleteLater()
+    finally:
+        theme.apply(app)

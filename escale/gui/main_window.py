@@ -4,7 +4,9 @@ Pages live in ``self.pages`` (id -> widget) on a stacked widget. The core
 pages are fixed; plugin pages (see :mod:`escale.core.plugins`) are mounted
 between Export and Protocol and re-mounted whenever Settings are saved or a
 switch is flipped in the plugin popover. A plugin may also have no page and
-only hook into the shell (``register_opener``, ``register_file_action``).
+only hook into the shell (``register_opener``, ``register_file_action``,
+``register_launcher`` — a software to start from ESCALE's launch menu, see
+:mod:`escale.gui.tray`).
 """
 
 from __future__ import annotations
@@ -100,6 +102,8 @@ CORE_TABS = [("production", "home", "Production"), ("export", "box", "Export"),
 
 class MainWindow(QMainWindow):
     home_requested = Signal()   # back to the landing page
+    launchers_changed = Signal()        # the softwares of the launch menu changed
+    said = Signal(str, str)             # a message was shown: (text, ok | info | error)
 
     def __init__(self, project, user_settings: dict, parent=None):
         super().__init__(parent)
@@ -216,6 +220,11 @@ class MainWindow(QMainWindow):
         self.openers: dict[str, tuple] = {}     # ".hip" -> (callable, label)
         self.file_actions: list[tuple] = []     # (group, label, handler(dept, task))
         self.file_menus: list[tuple] = []       # (group, label, provider(dept, task) -> entries)
+        self.launchers: list[tuple] = []        # (label, handler(), detail() or None)
+        self.app_finders: dict = {}             # "houdini" -> finder() -> [(label, path)]
+        # set by the application: answers True when closing the window only
+        # puts it away (ESCALE stays in the system tray) - see gui/tray.py
+        self.keep_on_close = None
         self._plugin_popover = None
         # production = browser + inspector side by side
         prod = QWidget()
@@ -433,6 +442,12 @@ class MainWindow(QMainWindow):
                 core_user.save(self.user_settings)
         except Exception:
             log.debug("window geometry not saved", exc_info=True)
+        keep = self.keep_on_close
+        if callable(keep) and keep():
+            # "Keep ESCALE running": the window is put away, not closed
+            event.ignore()
+            self.hide()
+            return
         super().closeEvent(event)
 
     # -- pages / plugins ---------------------------------------------------
@@ -463,6 +478,8 @@ class MainWindow(QMainWindow):
         self.openers = {}
         self.file_actions = []
         self.file_menus = []
+        self.launchers = []
+        self.app_finders = {}
         mounted = []
         tabs = []                # plugin pages shown as top tabs (manifest: ``tab: true``)
         for info in core_plugins.enabled(settings=self.user_settings):
@@ -506,6 +523,57 @@ class MainWindow(QMainWindow):
         self._tab_ids = {t[0] for t in CORE_TABS + tabs}
         if self.page not in self.pages:
             self.page = "production"
+        self.launchers_changed.emit()
+
+    def register_launcher(self, label: str, handler, detail=None) -> None:
+        """Add a software to ESCALE's launch menu (the menu of its icon
+        in the system tray): ``handler()`` starts it with the setup of the
+        project that is open — no scene. *detail*, optional, is a callable
+        giving the few words written beside the name (``21.0.512 · Core``)."""
+        self.launchers = [entry for entry in self.launchers if entry[0] != label]
+        self.launchers.append((label, handler, detail))
+        log.debug("launcher %s", label)
+
+    def register_app_finder(self, key: str, finder) -> None:
+        """Let a plugin say where its software is installed on this computer
+        (Settings → User → Applications shows it): ``finder()`` returns
+        ``[(label, path)]``, the one used when the field is left blank first.
+        *key* is the application's name in the settings (``houdini``)."""
+        self.app_finders[str(key)] = finder
+        log.debug("application finder for %s", key)
+
+    def found_applications(self, key: str) -> list:
+        """``[(label, path)]`` — the installs of *key* a plugin found on this
+        computer; empty when no plugin looks for it, or when it fails."""
+        finder = self.app_finders.get(key)
+        if not callable(finder):
+            return []
+        try:
+            return [(str(label), str(path)) for label, path in (finder() or [])]
+        except Exception:  # a plugin's bug must never take the app down
+            log.debug("application finder %s failed", key, exc_info=True)
+            return []
+
+    def launcher_entries(self) -> list:
+        """``[(label, detail, handler)]`` for the launch menu, in the order
+        the plugins gave them. A *detail* that fails is left empty."""
+        out = []
+        for label, handler, detail in self.launchers:
+            words = ""
+            if callable(detail):
+                try:
+                    words = str(detail() or "")
+                except Exception:  # a plugin's bug must never take the app down
+                    log.debug("launcher %s: no detail", label, exc_info=True)
+            out.append((label, words, handler))
+        return out
+
+    def run_launcher(self, handler) -> None:
+        try:
+            handler()
+        except Exception:  # a plugin's bug must never take the app down
+            log.exception("launcher failed")
+            self.toast_error("This software could not be started — see the terminal log (-v)")
 
     def register_opener(self, extensions, handler, label: str = "") -> None:
         """Let a plugin open some file types itself (``handler(path) -> bool``;
@@ -609,6 +677,7 @@ class MainWindow(QMainWindow):
         if kind == "error":
             log.warning("shown to the user: %s", message)
         self._toast.show_message(message, kind=kind, action=action)
+        self.said.emit(str(message), kind)
 
     def toast_error(self, message: str) -> None:
         """It did not work: a red message that stays until it is closed."""
@@ -1424,6 +1493,10 @@ class MainWindow(QMainWindow):
         # the user's own HDA folders (the Houdini plugin adds them to Houdini's)
         self.user_settings["houdini_hda_dirs"] = [
             str(p).strip() for p in user.get("houdini_hda_dirs", []) if str(p).strip()]
+        # which Houdini to start: Core, FX... (the Houdini plugin reads it)
+        product = str(user.get("houdini_product", "") or "auto").strip().lower()
+        self.user_settings["houdini_product"] = product if product in dict(
+            core_user.HOUDINI_PRODUCTS) else "auto"
         was_view = str(self.user_settings.get("preferences", {}).get("default_view", "list"))
         self.user_settings.setdefault("preferences", {}).update(user["preferences"])
         self.user_settings["plugins"] = {
@@ -1436,6 +1509,7 @@ class MainWindow(QMainWindow):
         view = str(self.user_settings["preferences"].get("default_view", "list"))
         if view != was_view and view in ("list", "grid"):
             self.view = view
+        self.launchers_changed.emit()        # the launch menu names the Houdini chosen
 
     def _use_login(self, login: str) -> None:
         """The artist's login changed: the left panel shows it, and "mine"

@@ -11,7 +11,9 @@ from qtpy.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -19,6 +21,7 @@ from qtpy.QtWidgets import (
 from escale.core import plugins as core_plugins
 from escale.core import layout as core_layout
 from escale.core import templates as core_templates
+from escale.core import user_settings as core_user
 from escale.core import variables as core_vars
 from escale.gui import theme
 from escale.gui.dialogs import PillRow, line_edit
@@ -77,6 +80,10 @@ def _field(text: str, widget: QWidget, hint: str = "") -> QWidget:
     return box
 
 
+NAV_W = 208            # the left column: its longest line fits beside the scroll bar too
+NAV_KEEP = 28          # what stays in view above and below the chapter being read
+
+
 class ChapterLink(QPushButton):
     """One chapter of the naming convention, listed under its line of the
     left column: click to go there; the one being read is lit."""
@@ -121,6 +128,7 @@ class SettingsPage(QWidget):
         self.color = None                    # the colour section, when shown
         self.chapter_links: dict = {}        # chapter id -> its line in the left column
         self._chapters_box = None
+        self._lit = None                     # the chapter lit in the left column
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -140,10 +148,21 @@ class SettingsPage(QWidget):
         nav_host = QWidget()
         nav_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         edge(nav_host, "right")
-        nav_host.setFixedWidth(200)
-        self._nav = QVBoxLayout(nav_host)
+        nav_host.setFixedWidth(NAV_W)
+        host_lay = QVBoxLayout(nav_host)
+        host_lay.setContentsMargins(0, 0, 1, 0)          # the hairline stays in sight
+        # the column scrolls when the window is too short for it: with the
+        # convention's chapters listed it is taller than a small window, and
+        # a column that cannot scroll has its lines squeezed, cut in half
+        self.nav_scroll = QScrollArea()
+        self.nav_scroll.setWidgetResizable(True)
+        self.nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        column = QWidget()
+        self._nav = QVBoxLayout(column)
         self._nav.setContentsMargins(12, 14, 12, 14)
         self._nav.setSpacing(14)
+        self.nav_scroll.setWidget(column)
+        host_lay.addWidget(self.nav_scroll)
         body.addWidget(nav_host)
         self.scroll = page_scroll()
         self.scroll.verticalScrollBar().valueChanged.connect(self._spy)
@@ -183,6 +202,8 @@ class SettingsPage(QWidget):
             # the user's own HDA folders, added to Houdini's (the Houdini plugin)
             "houdini_hda_dirs": [str(p) for p in (us.get("houdini_hda_dirs") or [])
                                  if str(p).strip()],
+            # which Houdini to start: Core, FX... (the Houdini plugin)
+            "houdini_product": str(us.get("houdini_product", "") or "auto"),
             "preferences": dict(us.get("preferences", {})),
             # every discovered plugin resolved to its current switch, so a
             # save writes explicit values and a broken manifest keeps its state
@@ -232,6 +253,7 @@ class SettingsPage(QWidget):
         clear_layout(self._nav)
         self.chapter_links = {}
         self._chapters_box = None
+        self._lit = None
         for cat, title, subs in (
                 # plugins are not here: their one door is the plug button of
                 # the left panel
@@ -426,6 +448,13 @@ class SettingsPage(QWidget):
             return
         for anchor, link in self.chapter_links.items():
             link.set_on(anchor == current)
+        if current != self._lit:
+            # the chapter being read stays in view in a column that scrolls —
+            # only when it changes, so the column can still be scrolled by hand
+            self._lit = current
+            link = self.chapter_links.get(current)
+            if link is not None:
+                self.nav_scroll.ensureWidgetVisible(link, 0, NAV_KEEP)
 
     def _convention_changed(self) -> None:
         """Names changed: the lists that show them are read again."""
@@ -510,6 +539,8 @@ class SettingsPage(QWidget):
     def _render_apps(self) -> None:
         sec = _section("Applications")
         sec.addWidget(label("Where each DCC lives on this machine.", "dim"))
+        self._app_edits = {}             # "houdini" -> its field
+        self._found_buttons = {}         # "houdini" -> its "Found…" button
         for key, name in (("houdini", "Houdini"), ("maya", "Maya"),
                           ("nuke", "Nuke"), ("resolve", "Resolve")):
             row = QHBoxLayout()
@@ -518,12 +549,62 @@ class SettingsPage(QWidget):
             edit.textChanged.connect(
                 lambda t, k=key: self._user["dcc"].update({k: t}))
             row.addWidget(edit, 1)
+            hint = ""
+            if key in self.win.app_finders:
+                # a plugin looks for this software itself: say what it found
+                found = self.win.found_applications(key)
+                if found:
+                    edit.setPlaceholderText(found[0][1])
+                    hint = f"left blank: {found[0][0]}, found on this computer, is used"
+                else:
+                    hint = "none found on this computer — use Browse…"
+                pick = btn("Found…", sm=True)
+                pick.setEnabled(bool(found))
+                pick.setToolTip("The installs found on this computer")
+                pick.clicked.connect(
+                    lambda _=False, e=edit, b=pick, f=found: self._pick_found(e, b, f))
+                row.addWidget(pick)
+                self._found_buttons[key] = pick
+            self._app_edits[key] = edit
             browse = btn("Browse…", sm=True)
             browse.clicked.connect(lambda _=False, k=key, e=edit: self._browse(k, e))
             row.addWidget(browse)
-            sec.addWidget(_field(name, self._wrap(row)))
+            sec.addWidget(_field(name, self._wrap(row), hint))
+            if key == "houdini":
+                sec.addWidget(self._houdini_product())
         self._content.addLayout(sec)
         self._render_hda_dirs()
+
+    def found_choices(self, found: list) -> list:
+        """The lines of the *Found…* menu: ``(text, what goes in the field)``
+        — the newest by itself first (the field left blank), then each
+        install found."""
+        return [("Always the newest found (leave blank)", "")] + [
+            (f"{label}  ·  {path}", path) for label, path in found]
+
+    def _pick_found(self, edit, button, found: list) -> None:
+        """*Found…*: the installs a plugin found on this computer; the one
+        chosen is written in the field (saved with *Save changes*)."""
+        menu = QMenu(self)
+        for text, value in self.found_choices(found):
+            menu.addAction(text).triggered.connect(
+                lambda _=False, v=value: edit.setText(v))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+
+    def _houdini_product(self) -> QWidget:
+        """Houdini: which one to start. Each product is its own program and
+        takes its own license; *Automatic* lets Houdini choose."""
+        known = dict(core_user.HOUDINI_PRODUCTS)
+        value = str(self._user.get("houdini_product", "") or "auto").lower()
+        pills = PillRow([(key, text, None) for key, text in core_user.HOUDINI_PRODUCTS],
+                        value if value in known else "auto")
+        pills.changed.connect(lambda v: self._user.update(houdini_product=v))
+        self._houdini_pills = pills
+        row = QHBoxLayout()
+        row.addWidget(pills)
+        row.addStretch(1)
+        return _field("Houdini to start", self._wrap(row),
+                      "the license it takes — Automatic lets Houdini choose")
 
     def _render_hda_dirs(self) -> None:
         """Houdini: the user's own HDA folders. They are **added** to what
@@ -604,6 +685,14 @@ class SettingsPage(QWidget):
         news_row.addStretch(1)
         sec.addWidget(_field("Tell me about updates at start", self._wrap(news_row),
                              "a newer ESCALE, or a newer version of a plugin that is on"))
+        stay = Switch(bool(prefs.get("close_to_tray", False)))
+        stay.changed.connect(lambda on: prefs.update(close_to_tray=bool(on)))
+        stay_row = QHBoxLayout()
+        stay_row.addWidget(stay)
+        stay_row.addStretch(1)
+        sec.addWidget(_field("Keep ESCALE running when I close its window",
+                             self._wrap(stay_row),
+                             "its icon stays in the system tray — right-click it to quit"))
         self._content.addLayout(sec)
 
         sec = _section("Studio")
