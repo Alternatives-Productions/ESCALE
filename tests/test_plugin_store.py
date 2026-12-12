@@ -51,6 +51,58 @@ def test_default_sources_and_setting():
     assert store.source_label(store.GITHUB_CATALOG) == "github.com"
 
 
+def test_no_network_is_said_quietly_a_wrong_address_is_a_warning(monkeypatch, caplog):
+    """A computer that is not connected read "source not reachable" as a
+    warning at every start. No network is not a fault: it is said as plain
+    information. A source that answers no (404) is still a warning, and the
+    Plugins page shows the error in both cases."""
+    import logging
+    import urllib.error
+
+    address = "https://example.org/escale-plugins.yaml"
+
+    def fails_with(exc):
+        def _get(url):
+            raise exc
+        monkeypatch.setattr(store, "_get", _get)
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger=store.__name__):
+            return store.read_source(address)
+
+    for exc in (urllib.error.URLError("no route"), TimeoutError("timed out"),
+                ConnectionResetError("reset")):
+        res = fails_with(exc)
+        assert res.error and res.offline and not res.offers
+        assert [r.levelname for r in caplog.records] == ["INFO"]
+        assert "not reachable" in caplog.records[0].getMessage()
+    res = fails_with(urllib.error.HTTPError(address, 404, "Not Found", None, None))
+    assert "404" in res.error and not res.offline
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    res = fails_with(ValueError("bad"))                    # anything else: a warning too
+    assert res.error and not res.offline and caplog.records[0].levelname == "WARNING"
+    # a folder that is not there is never "no network"
+    gone = store.read_source("/nowhere/at/all")
+    assert gone.error == "folder not found" and not gone.offline
+
+
+def test_the_catalog_of_a_release_is_built_by_itself():
+    """A release without its catalog leaves the Plugins page with nothing
+    online: GitHub builds and attaches it when a release is published."""
+    import yaml
+
+    root = Path(store.__file__).resolve().parents[2]
+    text = (root / ".github" / "workflows" / "plugin-catalog.yml").read_text(encoding="utf-8")
+    flow = yaml.safe_load(text)
+    triggers = flow[True] if True in flow else flow["on"]       # YAML reads a bare "on" as true
+    assert triggers["release"]["types"] == ["published"] and "workflow_dispatch" in triggers
+    assert flow["permissions"] == {"contents": "write"}
+    runs = " ".join(step.get("run", "") for step in flow["jobs"]["attach"]["steps"])
+    assert "tools/build_catalog.py dist/catalog" in runs
+    assert 'gh release upload "$TAG" dist/catalog/*' in runs
+    # the address ESCALE reads is the latest release's file of that name
+    assert store.GITHUB_CATALOG.endswith(f"/releases/latest/download/{store.CATALOG}")
+
+
 def test_folder_source_install_update_uninstall(tmp_path, user):
     share = tmp_path / "share"
     _plugin(share / "houdini", "houdini", "0.1.0")

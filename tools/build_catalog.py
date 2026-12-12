@@ -3,10 +3,12 @@
     python tools/build_catalog.py                      # catalog/* -> dist/catalog
     python tools/build_catalog.py OUT_DIR [PLUGIN_DIR ...]
 
-Upload everything in the output folder to a GitHub release of ESCALE (the
-default online source reads the *latest* release), or copy it to a studio
-share and add that folder as a source on the Plugins page. A share can also
-hold plain plugin folders instead: no build needed then.
+Everything in the output folder goes on a GitHub release of ESCALE (the
+default online source reads the *latest* release). GitHub does it by itself
+each time a release is published (``.github/workflows/plugin-catalog.yml``);
+by hand: ``gh release upload <tag> dist/catalog/* --clobber``. Or copy the
+folder to a studio share and add it as a source on the Plugins page. A share
+can also hold plain plugin folders instead: no build needed then.
 """
 
 from __future__ import annotations

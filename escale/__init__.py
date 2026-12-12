@@ -1,3 +1,3 @@
 """ESCALE - Open-source VFX pipeline management tool."""
 
-__version__ = "0.6.22"
+__version__ = "0.6.23"

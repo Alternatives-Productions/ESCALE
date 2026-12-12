@@ -1,0 +1,44 @@
+# Attaches the plugin catalog to a release, by itself.
+#
+# ESCALE looks for its downloadable plugins, and for news of a newer ESCALE,
+# in the files of the LATEST release: escale-plugins.yaml and one zip per
+# plugin. A release without them leaves the Plugins page with nothing to
+# offer online. So each time a release is published, this builds the catalog
+# from the code of that release (tools/build_catalog.py) and attaches it.
+#
+# By hand, for a release that misses its catalog: Actions > Plugin catalog >
+# Run workflow, and give the release's tag.
+name: Plugin catalog
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the release to attach the catalog to (for example v0.6.23)"
+        required: true
+
+permissions:
+  contents: write            # to add files to the release, nothing else
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the catalog
+        run: |
+          python -m pip install --quiet pyyaml
+          python tools/build_catalog.py dist/catalog
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/catalog/* --clobber

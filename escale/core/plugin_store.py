@@ -146,6 +146,7 @@ class SourceResult:
     location: str
     offers: list = field(default_factory=list)
     error: str = ""
+    offline: bool = False             # the error is "no network", not a fault of the source
     app_version: str = ""             # the ESCALE its catalog was published with, or ""
     app_url: str = ""                 # where to get it
 
@@ -244,9 +245,24 @@ def read_source(location: str) -> SourceResult:
         result.error = str(exc)
     except Exception as exc:                       # offline, 404, bad YAML…
         result.error = f"{type(exc).__name__}: {exc}"
-    if result.error:
+        result.offline = _no_network(location, exc)
+    if result.offline:
+        # no network is not a fault of the source: said, but not as a warning
+        # at every start of a computer that is simply not connected
+        log.info("plugin source %s: not reachable (%s)", location, result.error)
+    elif result.error:
         log.warning("plugin source %s: %s", location, result.error)
     return result
+
+
+def _no_network(location: str, exc: Exception) -> bool:
+    """True when an online source could not be reached at all — no network,
+    no answer in time. An answer that says no (``404``: a wrong address, a
+    release without its catalog) is the source's fault, not the network's."""
+    import urllib.error
+
+    return is_url(location) and isinstance(exc, OSError) \
+        and not isinstance(exc, urllib.error.HTTPError)
 
 
 def read_all(locations) -> list[SourceResult]:
