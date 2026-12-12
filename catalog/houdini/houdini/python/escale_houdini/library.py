@@ -582,6 +582,24 @@ def where_lines(scene_path="") -> list[str]:
     return lines
 
 
+def where_message(lines) -> str:
+    """The lines of *Where am I?* for a window. The console lines its
+    columns up with spaces; a message box has no fixed-width letters, so
+    each ``Label     value`` line becomes ``Label:  value`` there, under the
+    first line said on its own."""
+    import re
+
+    out = []
+    for line in lines:
+        text = str(line)
+        if text.startswith("ESCALE - "):
+            text = text[len("ESCALE - "):]
+            text = text[:1].upper() + text[1:]
+        found = re.match(r"\s+([A-Z][A-Za-z]*) {2,}(\S.*)$", text)
+        out.append(f"{found.group(1)}:  {found.group(2)}" if found else text.strip())
+    return "\n\n".join(["\n".join(out[:1]), "\n".join(out[1:])]).strip()
+
+
 def versions_line() -> str:
     """Which ESCALE and which Houdini plugin this Houdini is running — the
     last line of *Where am I?*. The plugin Houdini runs is a copy made when

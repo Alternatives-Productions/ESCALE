@@ -70,9 +70,9 @@ from escale.gui.settings_page import SettingsPage
 from escale.gui.sidebar import Sidebar
 from escale.gui.viewmodel import ProjectVM, product_format
 from escale.gui import keys, motion, theme
-from escale.gui.widgets import (IconButton, PanelGrip, Toast, TopTabs, btn, fit_to_screen,
-                                hline, label, new_right_panels, restore_geometry, right_panels,
-                                saved_geometry, vstr)
+from escale.gui.widgets import (FoldButton, IconButton, PanelGrip, Toast, TopTabs, btn,
+                                fit_to_screen, hline, label, new_right_panels, restore_geometry,
+                                right_panels, saved_geometry, vstr)
 
 log = logging.getLogger(__name__)
 
@@ -172,8 +172,10 @@ class MainWindow(QMainWindow):
         self._tabs.changed.connect(self.set_page)
         tb.addWidget(self._tabs)
         tb.addStretch(1)
-        # one Refresh for every tab and every plugin page (also F5)
-        self.refresh_btn = IconButton("refresh")
+        # one Refresh for every tab and every plugin page (also F5) — by its
+        # name, in a frame: as a faint icon among two others it was not found.
+        # Short of room, the bar takes the name back (FoldButton)
+        self.refresh_btn = FoldButton("Refresh", "refresh")
         self.refresh_btn.setToolTip(
             "Refresh (F5) — read the project from disk again. Use it when a file or "
             "folder added outside ESCALE, or on a slow share, is not showing yet.")

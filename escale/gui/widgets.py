@@ -873,6 +873,51 @@ def btn(text: str = "", icon_name: str = "", primary: bool = False,
     return b
 
 
+class FoldButton(QPushButton):
+    """A plain button with an icon and its name, for a bar that can run
+    short of room: it is then the first thing to give way — the name goes,
+    the icon and the frame stay (the tooltip still says what it is). The
+    name comes back as soon as there is room for it."""
+
+    def __init__(self, text: str, icon_name: str, parent=None):
+        super().__init__(text, parent)
+        self._label = text
+        self.setAutoDefault(False)
+        set_cls(self, "btn2")
+        self.setIcon(icons.icon(icon_name, theme.INK, 15))
+        self.setIconSize(QSize(15, 15))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # never wider than its name needs, narrower when the bar asks
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+    def _name_width(self) -> int:
+        # measured the way QPushButton measures its own text
+        return self.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, self._label).width()
+
+    def sizeHint(self) -> QSize:                    # noqa: N802 - Qt's name
+        """With the name, whether it is shown now or not."""
+        hint = super().sizeHint()
+        if not self.text():
+            hint.setWidth(hint.width() + self._name_width())
+        return hint
+
+    def minimumSizeHint(self) -> QSize:             # noqa: N802 - Qt's name
+        """The icon alone."""
+        hint = super().sizeHint()
+        if self.text():
+            hint.setWidth(hint.width() - self._name_width())
+        return hint
+
+    def folded(self) -> bool:
+        return not self.text()
+
+    def resizeEvent(self, event) -> None:           # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        want = self._label if self.width() >= self.sizeHint().width() else ""
+        if want != self.text():
+            self.setText(want)                      # the two hints do not move: no loop
+
+
 class IconButton(QPushButton):
     """30x30 icon-only button (.ico-btn), with an 'on' accent state."""
 

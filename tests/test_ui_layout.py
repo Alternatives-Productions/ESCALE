@@ -487,6 +487,56 @@ def test_one_refresh_button_serves_every_tab(app, win, tmp_path):
     win.set_page("production")
 
 
+def test_refresh_is_said_by_its_name_and_folds_when_the_bar_is_short(app, win):
+    """As a faint icon among two others Refresh was not found: it has its
+    name, in a frame. Short of room, the name is the first thing the bar
+    takes back — the icon stays, nothing else is cut."""
+    from qtpy.QtWidgets import QHBoxLayout, QWidget
+
+    from escale.gui.widgets import FoldButton
+
+    button = win.refresh_btn
+    win.resize(1500, 940)
+    _pump(app)
+    assert isinstance(button, FoldButton) and button.text() == "Refresh"
+    assert not button.folded() and button.toolTip().startswith("Refresh (F5)")
+    assert button.height() == win._new_buttons[0].height()      # one bar, one button height
+    win.resize(win.minimumSizeHint().width(), 640)               # as narrow as the window goes
+    _pump(app)
+    top = win._frame_top
+    assert top.width() >= top.layout().minimumSize().width()    # the bar is not cut
+    assert button.folded() == (button.width() < button.sizeHint().width())
+
+    # the folding itself, in a bar of its own
+    host = QWidget()
+    lay = QHBoxLayout(host)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    lay.addStretch(1)
+    fold = FoldButton("Refresh", "refresh")
+    lay.addWidget(fold)
+    other = QWidget()
+    other.setFixedWidth(200)
+    lay.addWidget(other)
+    full, least = fold.sizeHint().width(), fold.minimumSizeHint().width()
+    assert least < full
+    host.resize(200 + full + 50, 40)
+    host.show()
+    _pump(app)
+    assert fold.text() == "Refresh" and fold.width() == full
+    host.resize(200 + full - 1, 40)                              # one pixel short: the name goes
+    _pump(app)
+    assert fold.folded() and not fold.icon().isNull() and fold.width() >= least
+    assert (fold.sizeHint().width(), fold.minimumSizeHint().width()) == (full, least)
+    host.resize(200 + least, 40)
+    _pump(app)
+    assert fold.folded() and fold.width() == least and other.width() == 200
+    host.resize(200 + full, 40)                                  # room again: the name is back
+    _pump(app)
+    assert fold.text() == "Refresh" and fold.width() == full
+    host.close()
+
+
 def test_a_windows_path_cannot_push_a_panel_out_of_the_window(app):
     """A Windows path has no space and no "/" to wrap at: shown raw, it
     made the version cards wider than the right panel (seen on Export)."""
