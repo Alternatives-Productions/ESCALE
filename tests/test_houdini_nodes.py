@@ -526,8 +526,8 @@ def test_the_menu_file_is_written_with_the_start_up_files(tmp_path):
     labels = [n.firstChild.data for n in doc.getElementsByTagName("label")]
     assert labels == ["ESCALE", "Where am I?", "Save As in ESCALE...",
                       "Save Version - Minor Up", "Save Version - Major Up",
-                      "Copy Render Output Path"]
-    for action in ("where", "save_as", "minor", "major", "render_path"):
+                      "Copy Render Output Path", "Reload Project Colours"]
+    for action in ("where", "save_as", "minor", "major", "render_path", "colours"):
         assert f'_escale_menu.run("{action}")' in text
     assert "help_menu" in text and package.MARKER in text
     package.write_startup(tmp_path / "hpath")                     # repeatable

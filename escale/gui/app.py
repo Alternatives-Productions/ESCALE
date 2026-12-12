@@ -8,6 +8,10 @@ in the browser's sidebar leads back to the landing. ``-v`` / ``--verbose``
 On Windows the app tells the taskbar it is "ESCALE", not "Python"
 (:func:`_windows_taskbar_identity`), so its windows group under the ESCALE
 icon when started from ``ESCALE.exe`` (see ``tools/windows/``).
+
+While it runs, ESCALE has an icon in the system tray with a short menu —
+open the window, start a software, quit (:mod:`escale.gui.tray`). Closing
+the window quits, unless the user chose to keep ESCALE running.
 """
 
 from __future__ import annotations
@@ -51,6 +55,8 @@ class _AppFlow:
     def __init__(self):
         self.landing = None
         self.window = None
+        self.tray = None                 # the icon in the system tray, when there is one
+        self._quitting = False
 
     def show_landing(self) -> None:
         from escale.gui.landing import Landing
@@ -60,8 +66,67 @@ class _AppFlow:
         self.landing.project_opened.connect(self.open_project)
         self.landing.show()
         if self.window is not None:
+            self.window.keep_on_close = None     # really closed: another project comes
             self.window.close()
             self.window = None
+        if self.tray is not None:
+            self.tray.set_window(None)
+
+    # -- the system tray ---------------------------------------------------
+
+    def start_tray(self) -> None:
+        from escale.gui import tray
+
+        self.tray = tray.create(self.show_window, self.quit)
+        if self.tray is not None:
+            self.tray.set_window(self.window)
+
+    def keep_on_close(self) -> bool:
+        """Asked by the main window when it is closed: True puts it away
+        and keeps ESCALE running (the user's choice in Preferences) — only
+        where the icon is there to bring it back."""
+        from qtpy.QtWidgets import QApplication
+
+        from escale.gui import tray
+
+        if self._quitting or self.window is None or self.tray is None:
+            return False
+        if not tray.keeps_running(self.window.user_settings) or not self.tray.available():
+            return False
+        log.info("window closed: ESCALE stays in the system tray")
+        QApplication.instance().setQuitOnLastWindowClosed(False)
+        self.tray.tell_still_running()
+        return True
+
+    def show_window(self) -> None:
+        """Bring ESCALE back to the front (the icon, *Open ESCALE*)."""
+        from qtpy.QtWidgets import QApplication
+
+        target = self.window if self.window is not None else self.landing
+        if target is None:
+            self.show_landing()
+            target = self.landing
+        QApplication.instance().setQuitOnLastWindowClosed(True)
+        if target.isMinimized():
+            target.showNormal()
+        target.show()
+        target.raise_()
+        target.activateWindow()
+
+    def quit(self) -> None:
+        """*Quit ESCALE*: for good, whatever the Preferences say."""
+        from qtpy.QtWidgets import QApplication
+
+        log.info("quit from the system tray")
+        self._quitting = True
+        app = QApplication.instance()
+        app.setQuitOnLastWindowClosed(True)
+        for window in (self.window, self.landing):
+            if window is not None:
+                window.close()               # remembers where the window was
+        if self.tray is not None:
+            self.tray.hide()
+        app.quit()
 
     def open_project(self, project) -> None:
         from escale.gui.main_window import MainWindow
@@ -72,7 +137,10 @@ class _AppFlow:
                                    project.root)
         self.window = MainWindow(project, core_user.load())
         self.window.home_requested.connect(self.show_landing)
+        self.window.keep_on_close = self.keep_on_close
         self.window.show()
+        if self.tray is not None:
+            self.tray.set_window(self.window)
         # a little message when a newer ESCALE or plugin is out (once per launch)
         from qtpy.QtCore import QTimer
         QTimer.singleShot(1500, self.window.check_updates)
@@ -110,6 +178,8 @@ def launch(project_path: str | None = None, verbose: bool | None = None) -> int:
     keys.install(app)                # the focus ring, Enter on the focused button
 
     flow = _AppFlow()
+    flow.start_tray()                # the icon beside the clock and its launch menu
+    app.aboutToQuit.connect(lambda: flow.tray is not None and flow.tray.hide())
     project = None
     if project_path:
         try:

@@ -8,7 +8,13 @@ into the shell:
 - a **Houdini** submenu in the right-click menu of the files level
   (Production → department → task): *Create empty scene…* and *Preset
   scenes ▸ <category> ▸ <scene>…*, listing the project's
-  ``00_pipeline/presetScenes/``. Scenes are opened by double-click only.
+  ``00_pipeline/presetScenes/``. Scenes are opened by double-click only;
+- a **Houdini** line in ESCALE's launch menu (``register_launcher``): an
+  empty Houdini started with the project's setup (``launch``).
+
+Which Houdini is started — Core, FX, Indie, Apprentice, or whatever Houdini
+picks by itself — is the user's choice in Settings → User → Applications
+(``houdini_app.PRODUCTS``); it is used for a scene and for the launch menu.
 
 Switching the plugin on also hands Houdini the **ESCALE nodes** (the ESCALE
 Importer, in SOPs and in Solaris): ``activate`` writes one small package
@@ -55,6 +61,12 @@ def _installs(window) -> list:
 def _current(window):
     """The Houdini in use: the Settings path, else $HFS, else the newest found."""
     return houdini_app.pick(_installs(window))
+
+
+def _product(window) -> str:
+    """The Houdini to start (Core, FX…): Settings → User → Applications."""
+    settings = getattr(window, "user_settings", None) or {}
+    return houdini_app.product_id(settings.get(houdini_app.PRODUCT_SETTING))
 
 
 def create_scene(window, dept: str, task: str, preset: Path | None = None) -> None:
@@ -194,12 +206,63 @@ def open_in_houdini(window, path) -> bool:
         _failed(window, _NO_HOUDINI)
         return False
     try:
-        houdini_app.open_scene(inst, path, env=_scene_env(window, path))
+        houdini_app.open_scene(inst, path, env=_scene_env(window, path),
+                               product=_product(window))
     except RuntimeError as exc:
         _failed(window, f"Houdini: {exc}")
         return False
-    window.toast(f"Opening in {inst.label}…")
+    window.toast(f"Opening in {_started(window, inst)}…")
     return True
+
+
+def _started(window, inst) -> str:
+    """``Houdini 21.0.512``, with the product when one was chosen."""
+    product = _product(window)
+    if product == houdini_app.AUTO:
+        return inst.label
+    return f"{inst.label} ({houdini_app.product_label(product)})"
+
+
+def launch(window) -> bool:
+    """Start Houdini with no scene, set up for the project that is open:
+    its variables, its HDA folders, the product chosen in Settings. This is
+    the *Houdini* line of ESCALE's launch menu."""
+    inst = _current(window)
+    if inst is None or not inst.ok:
+        _failed(window, _NO_HOUDINI)
+        return False
+    try:
+        root = window.pvm.project.root
+    except AttributeError:
+        root = None
+    try:
+        houdini_app.start(inst, env=_scene_env(window, None),
+                          product=_product(window), cwd=root)
+    except RuntimeError as exc:
+        _failed(window, f"Houdini: {exc}")
+        return False
+    window.toast(f"Starting {_started(window, inst)}…")
+    return True
+
+
+def found_installs() -> list:
+    """``[(label, folder)]`` — every Houdini found on this computer by
+    itself (``$HFS``, then the usual places, newest first): what is used
+    when the Houdini field of Settings is left blank comes first."""
+    return [(inst.label + (" ($HFS)" if inst.source == "env" else ""), str(inst.root))
+            for inst in houdini_app.find_installs("") if inst.ok]
+
+
+def launcher_detail(window) -> str:
+    """What the launch menu writes beside *Houdini*: the version, the product."""
+    inst = _current(window)
+    if inst is None or not inst.ok:
+        return "not found"
+    version = ".".join(str(n) for n in inst.version)
+    product = _product(window)
+    if product == houdini_app.AUTO:
+        return version
+    return f"{version} · {houdini_app.product_label(product).replace('Houdini ', '')}".strip(" ·")
 
 
 # -- shell hooks -----------------------------------------------------------
@@ -213,6 +276,11 @@ def status(window) -> str:
     if not inst.ok:
         return f"{inst.label} ({where}) — no houdini executable in {inst.root}"
     nodes = len(houdini_package.installed(_versions(window)))
+    product = _product(window)
+    if product != houdini_app.AUTO:
+        where += f", starts as {houdini_app.product_label(product)}"
+        if inst.launcher(product) is None:
+            where += " — not in this install"
     return (f"{inst.label} ({where}) · {inst.root} · ESCALE nodes "
             + (f"in {nodes} Houdini preference folder{'s' if nodes != 1 else ''}"
                if nodes else "not installed"))
@@ -250,3 +318,12 @@ def activate(window) -> None:
         "Preset scenes",
         lambda dept, task: preset_items(window, dept, task),
         group="Houdini")
+    # ESCALE's launch menu (its icon in the system tray): an older ESCALE has none
+    register = getattr(window, "register_launcher", None)
+    if callable(register):
+        register("Houdini", lambda: launch(window),
+                 detail=lambda: launcher_detail(window))
+    # Settings → User → Applications shows the Houdinis found on this computer
+    register = getattr(window, "register_app_finder", None)
+    if callable(register):
+        register("houdini", found_installs)

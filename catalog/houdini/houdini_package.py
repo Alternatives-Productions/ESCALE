@@ -69,6 +69,8 @@ MENU_ITEMS = (
     ("escale_major", "Save Version - Major Up", "major"),
     None,
     ("escale_render_path", "Copy Render Output Path", "render_path"),
+    None,
+    ("escale_colours", "Reload Project Colours", "colours"),
 )
 _MENU_SCRIPT = '''\
 import os, sys
