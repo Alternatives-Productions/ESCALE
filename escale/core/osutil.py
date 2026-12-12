@@ -12,6 +12,10 @@ needs to know which one it runs on, it asks here instead of testing
   on Windows. Nothing elsewhere.
 - :func:`detached` — extra arguments for ``subprocess.Popen`` so an
   application ESCALE opens (Houdini) keeps running on its own.
+- :func:`has_console` and :func:`apart` — when ESCALE runs in a console
+  window on Windows (its debug and dev launchers), an application is
+  started through a helper that has no console, so the application cannot
+  take ESCALE's console for its own and be closed with it.
 
 The Windows flags are written as numbers (the values of
 ``subprocess.CREATE_NO_WINDOW`` and friends) because those names only exist
@@ -62,3 +66,42 @@ def detached() -> dict:
     if is_windows():
         return {"creationflags": DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
+
+
+def has_console() -> bool:
+    """True when this ESCALE runs in a console window on Windows — started
+    by its debug or dev launcher, or from a command prompt. False with the
+    normal launcher (no console), and always elsewhere."""
+    if not is_windows():
+        return False
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.kernel32.GetConsoleWindow())
+    except Exception:
+        return False
+
+
+# What the helper runs: start the command it was given, on its own, and leave.
+_RELAY = ("import subprocess, sys; subprocess.Popen(sys.argv[1:], "
+          "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+          f"creationflags={DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP})")
+
+
+def apart(cmd) -> list[str]:
+    """The command that starts *cmd* with nothing tying it to ESCALE's
+    console. Unchanged when ESCALE has no console.
+
+    A Windows application that finds its parent in a console may take that
+    console for its own messages (Houdini does); Windows then closes it with
+    the console — closing ESCALE's window closed Houdini, unsaved work
+    included. ``detached()`` does not prevent it: the application attaches
+    by itself, after it has started. So the command goes through a helper —
+    the Python ESCALE runs on, in its no-console form — which starts it and
+    leaves: the application's parent has no console to take."""
+    cmd = [str(part) for part in cmd]
+    if not has_console():
+        return cmd
+    python = Path(sys.executable)
+    windowless = python.with_name("pythonw.exe")
+    return [str(windowless if windowless.is_file() else python), "-c", _RELAY, *cmd]

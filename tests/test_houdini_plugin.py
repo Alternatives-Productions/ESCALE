@@ -167,6 +167,49 @@ def test_open_scene_launches_houdini(tmp_path):
     assert hou_app.is_scene("a.HIPNC") and not hou_app.is_scene("a.ma")
 
 
+def test_in_a_console_houdini_is_started_through_the_helper(tmp_path, monkeypatch):
+    """ESCALE in a console window: Houdini goes through the no-console
+    helper, with the same variables and folder; a helper that could not
+    start it is said, a slow one is not an error."""
+    import subprocess
+
+    from escale.core import osutil
+
+    hfs = _fake_install(tmp_path, "21.0.512")
+    (inst,) = hou_app.find_installs(str(hfs), extra_roots=[])
+    scene = tmp_path / "x.hip"
+    scene.write_text("hip")
+    calls = []
+
+    class _Helper:
+        code = 0
+
+        def __init__(self, cmd, **options):
+            calls.append((cmd, options))
+
+        def wait(self, timeout=None):
+            if self.code is None:
+                raise subprocess.TimeoutExpired("helper", timeout)
+            return self.code
+
+    monkeypatch.setattr(osutil, "apart", lambda cmd: ["pythonw.exe", "-c", "relay", *cmd])
+    monkeypatch.setattr(hou_app.subprocess, "Popen", _Helper)
+    hou_app.open_scene(inst, scene, env={"ESCALE_PROJECT": "here"})
+    (cmd, options), = calls
+    assert cmd == ["pythonw.exe", "-c", "relay", str(inst.houdini), str(scene)]
+    assert options["env"]["ESCALE_PROJECT"] == "here" and options["cwd"] == str(tmp_path)
+    _Helper.code = 1
+    with pytest.raises(RuntimeError, match="cannot start"):
+        hou_app.open_scene(inst, scene)
+    _Helper.code = None                                  # still starting after the wait
+    assert hou_app.open_scene(inst, scene) is not None
+    # an ESCALE that has no helper yet (the plugin is a copy, it can be newer): as before
+    monkeypatch.delattr(osutil, "apart")
+    _Helper.code = 1
+    hou_app.open_scene(inst, scene)
+    assert calls[-1][0] == [str(inst.houdini), str(scene)]
+
+
 def test_plugin_folder_loads_as_a_package_with_siblings(tmp_path, monkeypatch):
     monkeypatch.setenv("ESCALE_USER_CONFIG", str(tmp_path / "s.yaml"))
     folder = tmp_path / "withhelper"

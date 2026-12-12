@@ -46,6 +46,32 @@ def test_subprocess_flags(monkeypatch):
     assert flags & osutil.DETACHED_PROCESS and flags & osutil.CREATE_NEW_PROCESS_GROUP
 
 
+def test_an_application_is_started_apart_from_escale_s_console(monkeypatch, tmp_path):
+    """In a console window (the debug and dev launchers on Windows), Houdini
+    took ESCALE's console for its own: closing it closed Houdini. The
+    command then goes through a helper that has no console."""
+    cmd = [tmp_path / "bin" / "houdinifx.exe", "scene.hip"]
+    plain = [str(cmd[0]), "scene.hip"]
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not osutil.has_console() and osutil.apart(cmd) == plain       # never elsewhere
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert not osutil.has_console()            # no console to ask (this is not Windows): none
+    assert osutil.apart(cmd) == plain          # the normal launcher: started as before
+    monkeypatch.setattr(osutil, "has_console", lambda: True)
+    python = tmp_path / "python" / "python.exe"
+    python.parent.mkdir()
+    python.write_text("")
+    monkeypatch.setattr(sys, "executable", str(python))
+    assert osutil.apart(cmd) == [str(python), "-c", osutil._RELAY, *plain]
+    python.with_name("pythonw.exe").write_text("")                       # the no-console Python
+    relayed = osutil.apart(cmd)
+    assert relayed[:2] == [str(python.with_name("pythonw.exe")), "-c"] and relayed[3:] == plain
+    # what the helper runs: the command it was given, on its own, nothing to read or write
+    compile(osutil._RELAY, "relay", "exec")
+    assert "sys.argv[1:]" in osutil._RELAY and "creationflags=520" in osutil._RELAY
+    assert osutil._RELAY.count("subprocess.DEVNULL") == 3
+
+
 def test_no_terminal_logs_to_file(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))

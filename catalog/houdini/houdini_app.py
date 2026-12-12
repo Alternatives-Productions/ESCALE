@@ -22,11 +22,13 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from escale.core import osutil
 from escale.core.osutil import detached, no_window
 
 log = logging.getLogger(__name__)
 
 SCENE_EXTENSIONS = (".hip", ".hipnc", ".hiplc")
+RELAY_WAIT = 10.0            # seconds given to the no-console helper to start Houdini
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 _MAKE_SCENE = Path(__file__).with_name("make_scene.py")
 
@@ -352,15 +354,29 @@ def _start(install: Install, args: list[str], env, product: str, cwd, what: str)
             f"({PRODUCTS[product_id(product)][1][0]}) in {install.bin} - "
             "choose another one in Settings > User > Applications")
     cmd = [str(exe), *args]
+    # ESCALE in a console window (its debug and dev launchers on Windows):
+    # Houdini would take that console for its own and be closed with it.
+    # It is then started through a helper that has none (an ESCALE older
+    # than 0.6.21 has no such helper: started as before)
+    apart = getattr(osutil, "apart", None)
+    relayed = apart(cmd) if apart is not None else cmd
     log.info("opening in %s (%s): %s", install.label, exe.name, what)
     folder = Path(cwd) if cwd else Path.home()
     try:
-        return subprocess.Popen(cmd, env={**_env(install), **(env or {})},
+        proc = subprocess.Popen(relayed, env={**_env(install), **(env or {})},
                                 cwd=str(folder if folder.is_dir() else Path.home()),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 **detached())
     except OSError as exc:
         raise RuntimeError(f"cannot start {exe}: {exc}") from exc
+    if relayed != cmd:                           # the helper leaves at once: did it start Houdini?
+        try:
+            failed = proc.wait(timeout=RELAY_WAIT) != 0
+        except subprocess.TimeoutExpired:        # slow to start, not wrong
+            failed = False
+        if failed:
+            raise RuntimeError(f"cannot start {exe}")
+    return proc
 
 
 def _env(install: Install) -> dict:
