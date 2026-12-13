@@ -111,10 +111,10 @@ def test_save_version_empty_when_no_source(asset):
 
 
 def test_save_version_stores_comment_and_user(asset):
-    save_version(asset, "modeling", "main", ".hip", comment="blockout", user="thomas")
+    save_version(asset, "modeling", "main", ".hip", comment="blockout", user="a.rourke")
     versions = list_versions(asset, "modeling", "main")
     assert versions[0].comment == "blockout"
-    assert versions[0].user == "thomas"
+    assert versions[0].user == "a.rourke"
 
 
 # --- list / get ---

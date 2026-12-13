@@ -143,10 +143,10 @@ def test_saving_follows_the_neighbours(show, tmp_path):
     source = tmp_path / "work.hipnc"
     source.write_text("scene")
     path = save_version(hero, "mod", "Modeling", ".hipnc", source_path=source,
-                        comment="from escale", user="thomas")
+                        comment="from escale", user="a.rourke")
     assert path.name == "hero_Modeling_v0003.hipnc" and path.read_text() == "scene"
     last = list_versions(hero, "mod", "Modeling")[-1]
-    assert (last.version.text, last.comment, last.user) == ("v0003", "from escale", "thomas")
+    assert (last.version.text, last.comment, last.user) == ("v0003", "from escale", "a.rourke")
     # an empty task copies the pattern of another task of the same asset
     hero.create_task("surf", "Look_Dev")
     assert save_version(hero, "surf", "Look_Dev", ".hip").name == "hero_Look_Dev_v0001.hip"
@@ -166,11 +166,11 @@ def test_publishes_are_prism_version_folders(show, tmp_path):
     assert next_version(hero, "modelCache").text == "v0003"
     source = tmp_path / "hero_Modeling_v0003.abc"
     source.write_text("geo")
-    info = publish(hero, "modelCache", [source], comment="third", user="thomas")
+    info = publish(hero, "modelCache", [source], comment="third", user="a.rourke")
     assert info.version.text == "v0003" and info.path.name == "v0003"
     assert [f.name for f in info.files] == ["hero_modelCache_v0003.abc"]
     again = find_publish(hero, "modelCache", "v0003")
-    assert (again.comment, again.user, again.published) == ("third", "thomas", False)
+    assert (again.comment, again.user, again.published) == ("third", "a.rourke", False)
     set_published(hero, "modelCache", "v0002")
     assert [p.published for p in list_publishes(hero, "modelCache")] == [False, True, False]
     assert not (hero.export_path() / "modelCache" / "v03").exists()    # no PROTOCOL folder

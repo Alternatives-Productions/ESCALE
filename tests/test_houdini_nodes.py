@@ -255,10 +255,10 @@ def test_esc_write_rules(show, tmp_path):
     written = work / library.write_name(hero, "usdLookdev", "usd")
     written.write_text("usd")
     result = library.publish_written(project, hero, "usdLookdev", [written],
-                                     comment="first look", user="thomas", tag=True)
+                                     comment="first look", user="a.rourke", tag=True)
     info = result["info"]
     assert (info.version.text, info.comment, info.user, info.published) == \
-        ("v01.001", "first look", "thomas", True)
+        ("v01.001", "first look", "a.rourke", True)
     assert result["file"].startswith("$ESCALE_PROJECT/") and result["file"].endswith("_v001.usd")
     assert info.files[0].parent == hero.export_path() / "usdLookdev" / "v01"
     # a new product name is made on the way; a frame range comes back as $F

@@ -95,9 +95,9 @@ class TestEntityMetadata:
     def test_set_and_get(self, tmp_path):
         entity_path = tmp_path / "some_entity"
         entity_path.mkdir()
-        Config.set_entity_metadata(entity_path, {"created_by": "thomas", "comment": "initial"})
+        Config.set_entity_metadata(entity_path, {"created_by": "a.rourke", "comment": "initial"})
         loaded = Config.get_entity_metadata(entity_path)
-        assert loaded["created_by"] == "thomas"
+        assert loaded["created_by"] == "a.rourke"
         assert loaded["comment"] == "initial"
 
     def test_get_missing_returns_empty(self, tmp_path):
@@ -106,7 +106,7 @@ class TestEntityMetadata:
     def test_set_updates_existing(self, tmp_path):
         entity_path = tmp_path / "some_entity"
         entity_path.mkdir()
-        Config.set_entity_metadata(entity_path, {"created_by": "thomas"})
+        Config.set_entity_metadata(entity_path, {"created_by": "a.rourke"})
         Config.set_entity_metadata(entity_path, {"created_by": "alex", "note": "updated"})
         loaded = Config.get_entity_metadata(entity_path)
         assert loaded["created_by"] == "alex"
