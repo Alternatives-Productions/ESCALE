@@ -440,7 +440,7 @@ def test_legacy_v0003_folder_reads_as_major_zero_minor(asset):
 
 
 def test_legacy_folder_with_minor_files_reads_each_minor(asset):
-    # Thomas's layout: export/abcModeling/v0002/Char_Joel_Modeling_v0001.abc
+    # an older layout: export/abcModeling/v0002/Char_Joel_Modeling_v0001.abc
     _legacy_publish(asset, "abcModeling", "v0002",
                     ["Char_Joel_Modeling_v0001.abc", "Char_Joel_Modeling_v0002.abc"])
     listed = list_publishes(asset, "abcModeling")

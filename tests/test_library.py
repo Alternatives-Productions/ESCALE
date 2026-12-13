@@ -73,7 +73,7 @@ def test_a_renamed_library_folder_is_found(tmp_path):
 def test_import_copies_and_remembers_where_from(project, outside):
     level = library.project_level(project)
     done = library.import_items(level, [outside / "sunset.hdr", outside / "ref_01.jpg"],
-                                category="HDRI", user="thomas", comment="sky pack")
+                                category="HDRI", user="a.rourke", comment="sky pack")
     assert [p.relative_to(level.root).as_posix() for p in done] == [
         "HDRI/sunset.hdr", "HDRI/ref_01.jpg"]
     assert (outside / "sunset.hdr").exists()                       # a copy, not a move
@@ -81,7 +81,7 @@ def test_import_copies_and_remembers_where_from(project, outside):
     assert category == "HDRI" and [i.name for i in items] == ["ref_01.jpg", "sunset.hdr"]
     sunset = items[1]
     assert (sunset.kind, sunset.ext, sunset.user, sunset.comment) == \
-        ("hdri", "hdr", "thomas", "sky pack")
+        ("hdri", "hdr", "a.rourke", "sky pack")
     assert sunset.source == str(outside / "sunset.hdr") and not sunset.linked
     assert library.categories(level) == ["HDRI"] and library.count(level) == 2
 
@@ -121,7 +121,7 @@ def test_frames_and_tiles_are_one_line_and_a_folder_is_a_category(project, outsi
 def test_a_link_copies_nothing(project, outside):
     level = library.sequence_level(project, "sq0010")
     library.import_items(level, [outside / "scan_rock", outside / "notes.pdf"],
-                         category="refs", link=True, user="thomas")
+                         category="refs", link=True, user="a.rourke")
     assert [p.name for p in (level.root / "refs").iterdir()] == [".escale.yaml"]
     (category, items), = library.list_library(level)
     by_name = {i.name: i for i in items}

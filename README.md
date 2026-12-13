@@ -1,103 +1,134 @@
 # ESCALE
 
-Open-source VFX/animation pipeline manager following the **PROTOCOL** naming
-conventions. USD-first, built for a Houdini/Solaris · Maya · NukeX · DaVinci
-Resolve workflow with RenderMan.
+Open-source pipeline manager for VFX and animation teams or to enhance your personal project organization: USD-first, fully customizable and developer friendly, with plugins for your DCCs (Houdini first).
 
-ESCALE gives you a standalone desktop browser, a CLI, and (next) embedded
-DCC panels for navigating project folders, creating correctly-named assets/shots,
-and versioning + publishing scene files automatically.
+![The Production page: an asset, its departments, their statuses and versions](.github/readme/production.png)
+
+## What it does
+
+- **Browse** a production: assets, shots, departments, tasks, versions.
+- **Name things for you**: every file and folder comes from the project's in depth
+  naming convention, which you can read and edit in the app.
+- **Version and publish**: `v01.001` scene saves and publishes, `v0003` renders. Rename and save at the right place for you. Easy import.
+- **Start your software in context**: Houdini today, with the project's variables, colours and nodes. Maya, Nuke and Resolve are planned.
+- **Grow by plugins**: anything optional is a folder you switch on or off. It comes loaded with houdini plugins, allowing dedicated HDA for ESCALE, like an importer/exporter. FX ingester to solaris (wip), Lookdev to animation (wip), Custom render output, Live remote preview with Renderman (wip), AI agent integration in houdini.. and more to come !
+- **A new way to work in USD**: From my years at top end studio like RodeoFX, MPC and WetaFX I worked and developed tools in USD. This software bring a really simple workflow to be able to have optimized and clean usd layering for Houdini Solaris. 
+- **A Pipeline made for you**: It comes with a pipeline already made for you, the one we are using at Alternatives Productions. This pipeline was used by ARTFX Lille students during the 2 years. It is easy enough for personal project and complex enough for a Studio to grab on to it 
+
+https://publish.obsidian.md/theprotocol/ESCALE+DOCUMENTATION/Start+here 
+
+![Settings: the project's naming convention, every kind of name with its pattern and an example](.github/readme/naming-convention.png)
+
 
 ## Status
 
-| Layer | State |
-|-------|-------|
-| `core/` — naming, config, folders, project, entity, versioning, publish, media | ✅ done, 187 tests |
-| `gui/` — standalone PySide6 project browser | ✅ done (this build) |
-| `cli.py` — command line | ✅ done |
-| `plugins/` — Houdini (create + open scenes) ✅ · Maya · Nuke · Resolve | ⏳ in progress |
+Version 0.6.24, public beta: before version 1, things still move. Linux first; Windows works from a folder with `ESCALE.exe` that you build once (see Install) and is less tested.
 
-## Install & run (Windows)
+| Part | State |
+|------|-------|
+| Core (naming, folders, versions, publish) | stable, covered by about 730 automatic tests |
+| Desktop app | working: Production, Export, Media, Settings, Plugins |
+| Command line | working: create a project, assets and shots, list them, print the naming convention |
+| Houdini | working: create and open scenes, the ESCALE menu, the `ESC_` nodes. Some of it is not yet tried in a real Houdini session |
+| Maya, Nuke, Resolve | planned, not started |
 
-Python 3.9+ is required. From the repo root (`D:\SCRIPT\ESCALE`):
+Not tested yet: Houdini versions other than 21, the newest Houdini features in a real session, Windows at display scalings other than 100 %, macOS.
 
-```bat
-py -m pip install -e ".[gui]"
+## Install
+
+Needs Python 3.9 or newer.
+
+**Linux**
+
+```bash
+git clone https://github.com/Alternatives-Productions/ESCALE.git
+cd ESCALE
+python -m pip install -e ".[gui]"
 escale gui
 ```
 
-Or without installing the package:
+**Windows**
 
-```bat
-py -m pip install qtpy PySide6 pyyaml
-py -m escale.gui
-```
+Nothing to install first: the build brings its own Python.
 
-Add `-v` / `--verbose` (or set `ESCALE_VERBOSE=1`) to print what the app does
-to the terminal, with full tracebacks — the first thing to run when something
-misbehaves.
+1. Get the source: `git clone https://github.com/Alternatives-Productions/ESCALE.git`, or *Code > Download ZIP* on GitHub.
+2. Double-click `tools\windows\build.bat` and wait a few minutes. It ends with `Done: ...\dist\ESCALE`.
+3. Copy the `dist\ESCALE` folder where you like and double-click `ESCALE.exe`.
 
-The GUI uses **qtpy**, so it runs on PySide6 standalone and will also embed inside
-Houdini 21 / Maya 2026 (both ship PySide6) when the DCC plugins land.
+Something wrong? Start it with `escale gui -v` to see what the app does in
+the terminal. On Windows, `ESCALE (debug).bat` does the same.
 
-## GUI quick tour
+## Fully documented
 
-- **New Project / Open Project** on the landing page. New scaffolds the PROTOCOL
-  hierarchy (`00_pipeline … 06_environment`, lowercase) — editable in the dialog:
-  rename any folder, add or remove free ones, save your own default layout. The
-  folders ESCALE relies on are *roles* (`config["folders"]`), so a project can name
-  them as it likes; Settings → Folder structure changes an existing project on disk.
-- **Left tree** — assets grouped by category, shots grouped by sequence.
-- **Center grid** — entity cards with thumbnails (from each entity's `Playblasts/`).
-- **Right panel** — pick a department + task, see version history, and:
-  - **Save Version** — reserves the next `vMAJOR.MINOR` scene file
-    (`v01.001`; you pick minor / major, ESCALE picks the number).
-  - **Open / Open Folder** — open a version or the entity folder in your OS.
-  - **Publish…** — copy files into `Export/<product>/v####` using the product
-    types from the spec (`usdModeling`, `abcLayout`, …).
-- **＋ Asset / ＋ Shot** — dialogs with live camelCase / PROTOCOL validation and a
-  real-time name preview (e.g. `ADP_char_battleTank_1A`, `sq0020_sh0010`).
+This software is free and open source. Some part of the code were AI generated, with Claude and my own local AI built with Alternatives Pipeline in mind. All the code is fully documented, The plugin are not compiled and everything is explained to be able to make your owns, or modify the existing ones
 
-The last project you opened reopens automatically on next launch.
+[Read the documentation](https://publish.obsidian.md/theprotocol/ESCALE+DOCUMENTATION/Start+here)
+
+## A Proposed pipeline for Houdini Solaris
+
+ESCALE comes with THE PROTOCOL, the pipeline we use at Alternatives Productions. You can follow it as it is, or change any part of it per project.
+
+- **One folder layout** for every project (`00_pipeline`, `03_production`, `04_ressources`...), which you can rename, extend or trim when you create a project or later.
+- **Departments and tasks.** An asset goes through modeling, rigging, texturing, lookdev and fur. A shot goes through layout, environment, matte painting, CFX, FX, animation, lighting and compositing. Each one has its tasks, its versions and one of eight statuses.
+- **Publishes.** A department hands its work over as a product (`usdModeling`, `abcAnimation`, `usdLookdev`...). The version tagged `PUBLISH` is the one the next department picks up.
+- **USD packages.** The DERIVE plugin assembles the publishes into asset, animation, shot and sequence packages with a node graph: clean layers, paths that work on every machine, no code to write.
+- **Inside Houdini.** The `ESC_import`, `ESC_assetPackage`, `ESC_shotPackage` and `ESC_write` nodes, in SOPs and in Solaris, read and write those publishes at the right place with the right name.
+- **One naming convention** for assets, shots, scenes, textures, materials, HDAs, renders and publishes, on one page of the app (*Settings > Project > Naming convention*).
+
+![The DERIVE plugin: a USD asset package built with nodes, its scene graph under it](.github/readme/derive.png)
 
 ## Plugins
 
-Optional features are plugins — a folder with a `plugin.yaml` manifest and a
-`plugin.py` exposing `create_page(window)` (a page in the sidebar) and/or
-`activate(window)` (hooks into the shell: claim file types, add right-click
-entries to a task folder). Houdini (no page: right-click a task folder →
-*Houdini → Create empty scene* with your own hython, double-click a `.hip`
-to open — any Houdini version), Variables, Macro and USD Layering ship as built-ins under
-`escale/plugins/`; your own go in `~/.config/escale/plugins/`
-(created on first launch, with a README that walks through writing one) or
-any folder listed in `$ESCALE_PLUGIN_PATH`. Switch them on and off in
-**Settings → User → Plugins** or from the plug button at the bottom of the
-sidebar (switches apply at once). See
-[escale/plugins/README.md](escale/plugins/README.md).
+| Plugin | What it adds | How you get it |
+|--------|--------------|----------------|
+| DERIVE | USD packages built with nodes: asset, animation, shot and sequence packages from the department publishes | bundled |
+| Variables | The pipeline's `$TOKENS`: project and user variables as an editable table, handed to the software ESCALE starts | bundled |
+| Houdini | Create and open scenes as versions, an ESCALE menu inside Houdini, the `ESC_` nodes (import, asset and shot packages, write), the project's colours (OCIO) | Plugins page |
+| Library | Resources kept beside the work (HDRIs, texture packs, scans, references) per asset, shot, sequence or project | Plugins page |
+| Macro | A placeholder for now: recording and replaying pipeline actions is planned | Plugins page |
+| AZOTH | An assistant inside Houdini: reads the scene, proposes changes or makes them, works with Claude, OpenAI, Infomaniak or a model on your own machine | Plugins page |
 
-## CLI
+Writing your own: see [escale/plugins/README.md](escale/plugins/README.md).
+https://publish.obsidian.md/theprotocol/ESCALE+DOCUMENTATION/4+Writing+a+plugin/Writing+a+plugin
 
-```bat
-escale create-project --name ADEPT --abbr ADP --root D:\Projects\ADEPT
-escale create-asset  --project D:\Projects\ADEPT --category char --name spaceMarine
-escale create-shot   --project D:\Projects\ADEPT --sequence 10 --shot 10
-escale list-assets   --project D:\Projects\ADEPT
-escale gui           --project D:\Projects\ADEPT
+![The Library plugin: the texture sets of an asset, with the files the naming rule does not recognise](.github/readme/library.png)
+
+## Command line
+
+```bash
+escale create-project --name ADEPT --abbr ADP --root ~/projects/ADEPT
+escale create-asset   --project ~/projects/ADEPT --category char --name spaceMarine
+escale create-shot    --project ~/projects/ADEPT --sequence 10 --shot 10
+escale list-assets    --project ~/projects/ADEPT
+escale list-shots     --project ~/projects/ADEPT
+escale convention     --project ~/projects/ADEPT --html convention.html
+escale gui            --project ~/projects/ADEPT
 ```
 
-## Develop / test
+## For developers
 
-```bat
-py -m pip install -e ".[dev,gui]"
-py -m pytest -q
+have a look at this documentation to explain to you how to modify the software, create new plugins, make it your own: [the ESCALE documentation](https://publish.obsidian.md/theprotocol/ESCALE+DOCUMENTATION/Start+here)
+
+It is sorted by need: using ESCALE, the plugins, making it your own (settings, folders, naming convention), writing a plugin, developing ESCALE (one page per source file), THE PROTOCOL's rules, and the roadmap.
+
+To work on the code:
+
+```bash
+python -m pip install -e ".[dev,gui]"
+python -m pytest -q
+python tools/make_demo.py ~/ESCALEDemo/ADEPT    # a fake production to try things on
 ```
 
-`tools/screenshot_harness.py` renders the GUI offscreen for headless visual QA.
+## What is next
 
-## Naming conventions
+Open work lives in the [issues](https://github.com/Alternatives-Productions/ESCALE/issues). Coming first: the asset pipeline working the same from DERIVE and from Houdini, a local project beside a master project, variants in DERIVE.
 
-The **Protocol** tab in the app is the reference — naming convention (assets,
-shots, scene files, textures, materials, HDAs, renders, publishes), task
-statuses and folder hierarchy — read like a small vault. The notes are plain
-Markdown in [escale/protocol/](escale/protocol/); point the tab at your own
-folder from Settings → Preferences → Protocol folder.
+Found a bug or want something: open an issue, one subject per issue, with what you did, what you expected and what happened (the last lines of `escale gui -v` help a lot). Pull requests are welcome; before version 1, please open an issue first so we can agree on the change before you write it.
+
+## Licence and credits
+
+- Code: MIT, see [LICENSE](LICENSE).
+- Fonts: IBM Plex Sans and Mono, SIL Open Font Licence, bundled with their
+  licence files.
+- Inspired by [Prism Pipeline](https://prism-pipeline.com) work, Years of experience in Studio, and tested by Students 
+- Made by Thomas Spony, ALTE and AZOTH for Alternatives Productions. Parts of the code like the documentation per file, and some core features were written with Claude (Anthropic).
